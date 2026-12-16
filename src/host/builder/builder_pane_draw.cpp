@@ -367,10 +367,12 @@ struct BarItem {
     const char* label;
 };
 
+constexpr float kBarGap = 6.0f;
+
 std::vector<BarItem> bar_items(bool build) {
-    std::vector<BarItem> items = {{"bar:build", chord("B"), "Build"}, {"bar:lock", "", "Lock Layout"}};
+    std::vector<BarItem> items = {{"bar:build", "", "Build"}, {"bar:lock", "", "Lock Layout"}};
     if (build) {
-        items.push_back({"bar:text", chord("T"), "Text"});
+        items.push_back({"bar:text", "", "Text"});
         items.push_back({"bar:undo", chord("Z"), "Undo"});
         items.push_back({"bar:redo", chord("Z", true), "Redo"});
         items.push_back({"bar:save", chord("S"), "Save"});
@@ -380,6 +382,10 @@ std::vector<BarItem> bar_items(bool build) {
 
 }  // namespace
 
+float BuilderPane::compact_bar_width() {
+    return sternbild::key_button_width("Build") + kBarGap + sternbild::key_button_width("More");
+}
+
 void BuilderPane::page_bar(float max_width) {
     if (!draw_) draw_ = std::make_unique<Draw>();
     update();
@@ -387,16 +393,12 @@ void BuilderPane::page_bar(float max_width) {
         if (it->first.rfind("bar:", 0) == 0) it = draw_->items.erase(it);
         else ++it;
     }
-    // Where the bar is too narrow for all of them, only Build stays; the
-    // others keep their keys.
-    std::vector<BarItem> items = bar_items(build_);
-    constexpr float gap = 6.0f;
-    float width = gap * static_cast<float>(items.size() - 1);
+    const auto items = bar_items(build_);
+    float width = kBarGap * static_cast<float>(items.size() - 1);
     for (const auto& item : items) width += sternbild::key_button_width(item.label);
-    if (width > max_width) items.resize(1);
-    for (size_t i = 0; i < items.size(); ++i) {
-        const BarItem& it = items[i];
-        if (i) ImGui::SameLine(0.0f, gap);
+    const bool compact = width > max_width;
+    const float bar_end = ImGui::GetCursorPosX() + max_width;
+    const auto draw_item = [&](const BarItem& it, bool in_popup) {
         bool enabled = true, on = false;
         const char* detail = nullptr;
         const std::string name = it.name;
@@ -413,16 +415,32 @@ void BuilderPane::page_bar(float max_width) {
         const ImRect r(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         draw_->item(it.name, r);
         if (on) ImGui::GetWindowDrawList()->AddRect(r.Min, r.Max, sternbild::col::bronze, 0.0f, 0, 1.0f);
-        if (!clicked) continue;
+        if (!clicked) return;
+        if (in_popup) ImGui::CloseCurrentPopup();
         if (name == "bar:build") set_build_mode(!build_);
         else if (name == "bar:lock") set_layout_locked(!layout_locked());
         else if (name == "bar:text") text_open_ = !text_open_;
         else if (name == "bar:undo") undo();
         else if (name == "bar:redo") redo();
         else if (name == "bar:save") save();
+    };
+    draw_item(items.front(), false);
+    if (compact) {
+        ImGui::SameLine(0.0f, kBarGap);
+        if (sternbild::key_button("", "More")) ImGui::OpenPopup("Builder actions");
+        if (ImGui::BeginPopup("Builder actions")) {
+            for (size_t i = 1; i < items.size(); ++i) draw_item(items[i], true);
+            ImGui::EndPopup();
+        }
+    } else {
+        for (size_t i = 1; i < items.size(); ++i) {
+            ImGui::SameLine(0.0f, kBarGap);
+            draw_item(items[i], false);
+        }
     }
     // The last refusal or failure: its code, with the message in its tooltip.
-    if (build_ && error_ && error_.code != caliper_codes::kBuilderNothing) {
+    if (!compact && build_ && error_ && error_.code != caliper_codes::kBuilderNothing &&
+        ImGui::GetCursorPosX() + 14.0f + ImGui::CalcTextSize(error_.code.c_str()).x <= bar_end) {
         ImGui::SameLine(0.0f, 14.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::faint);
         ImGui::TextUnformatted(error_.code.c_str());
@@ -433,7 +451,6 @@ void BuilderPane::page_bar(float max_width) {
 
 bool BuilderPane::keys(bool escape) {
     const ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_B)) set_build_mode(!build_);
     const bool typing = io.WantTextInput;
     if (!build_) {
         // The dashboard page: undo and redo, so a panel removed there comes back.
@@ -441,9 +458,6 @@ bool BuilderPane::keys(bool escape) {
         else if (!typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undo();
         return false;
     }
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_T)) text_open_ = !text_open_;
-    if (node_editor_enabled() && !typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_G))
-        set_graph_mode(!graph_mode_);
     if (!typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) redo();
     else if (!typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undo();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) save();
@@ -2281,15 +2295,13 @@ void BuilderPane::draw_text_strip(const BlueprintRect& rect) {
             sub = std::to_string(diagnostics_.size()) + (diagnostics_.size() == 1 ? " error" : " errors");
         header_strip(L, dl, head, "Blueprint text", sub);
         {
-            const std::string shortcut = editing_ ? "Esc" : chord("E");
             const std::string label = editing_ ? "Done" : "Edit";
             const float w = button_width(L, label), h = std::round(d.m.header - 6.0f * s);
             const ImRect b(v2(head.Max.x - std::round(6.0f * s) - w, head.Min.y + std::round(3.0f * s)),
                            v2(head.Max.x - std::round(6.0f * s), head.Min.y + std::round(3.0f * s) + h));
-            if (button_at(L, "##text.edit", b, label, open_.has_value(), editing_, shortcut.c_str())) set_editing(!editing_);
+            if (button_at(L, "##text.edit", b, label, open_.has_value(), editing_, editing_ ? "Esc" : nullptr)) set_editing(!editing_);
             d.item("text:edit", b);
         }
-        if (!editing_ && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_E)) set_editing(true);
         const float gutter = std::round(extent(L.mono, L.mono_size, "000").x + 18.0f * s);
         const ImRect body(v2(rect.x, head.Max.y), v2(rect.right(), rect.bottom()));
         const float line_h = std::round(extent(L.mono, L.mono_size, "Ag").y + 2.0f * s);

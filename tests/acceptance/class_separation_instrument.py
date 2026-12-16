@@ -565,7 +565,7 @@ def drive(args) -> dict:
             f"setup dismiss; patience {args.limit_s:g}; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
             f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
-            f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
+            f"wait-file {work / 'switch'}; click page:home; page landing; setup dismiss; "
             f"click section:demos; click demo:mnist; click demo-launch:mnist; page blueprint; touch {work / 'switched'}"
         ),
     })

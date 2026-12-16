@@ -105,7 +105,7 @@ endif()
 # The side chat in the app (chat_pane.cpp, which the caliper target compiles
 # itself), headless over a real AppSession and a headless ImGui context, and
 # in the hidden app with the stub agents (POSIX):
-#   ctest caliper_chat_pane       the settings, the toggle and ⌘L, the column,
+#   ctest caliper_chat_pane       the settings, the toggle, the column,
 #                                 Ask in chat, the approval row, the API line
 #   ctest caliper_side_chat_app   the blueprint page's turn with the cards and Ask in
 #                                 chat, and the acceptance case on a live stream

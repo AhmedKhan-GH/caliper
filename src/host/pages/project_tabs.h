@@ -37,7 +37,6 @@ public:
     };
 
     void refresh(const InstrumentLoader& loader, const BuiltInDemo* demo);
-    std::string shortcut(const std::string& current) const;
     // The strip, when the project has an instrument: `rows` are the saved
     // instruments' marks (original, read-only), null while they load;
     // `current_dirty` says that the open instrument has unsaved changes, the

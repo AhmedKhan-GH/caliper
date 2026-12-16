@@ -67,7 +67,8 @@
 //   cards <n>            wait until the approval cards' strip shows at least n
 //                        waiting cards at its full height (approval_cards.h);
 //                        cards 0 fails at once if any card waits
-//   click <item> [fx fy] a click on a named rectangle of the blueprint page
+//   click <item> [fx fy] a click on a named rectangle such as "page:home",
+//                        "page:detach" on the live page, a control on the blueprint page
 //                        (BlueprintPage::item_rect: "page:browser", "page:run-again") or of the
 //                        builder pane (BuilderPane::item_rect:
 //                        "source:table:metrics", "run:12" (a run of
@@ -130,7 +131,7 @@
 //                        (a page that goes from one complete frame to the
 //                        next, never through a blank one)
 //   browser note <text>|none
-//                        wait until the blueprint page's note about ⌘O Open in
+//                        wait until the blueprint page's note about Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
 //                        none
 //   browser back         the page comes back from the browser to the app: the
@@ -308,9 +309,9 @@ public:
     // The page the app shows ("landing", "blueprint", "live"), and the function
     // a dropped file reaches; the app sets both before each feed().
     void set_page(std::string page) { page_ = std::move(page); }
-    void clear_live_items() { live_items_.clear(); }
-    void remember_live_item(const std::string& name) {
-        live_items_[name] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+    void clear_page_items() { page_items_.clear(); }
+    void remember_page_item(const std::string& name, ImRect rect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}) {
+        if (rect.GetWidth() > 0.0f && rect.GetHeight() > 0.0f) page_items_[name] = rect;
     }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
@@ -1275,7 +1276,7 @@ private:
         BuilderPane* b = page.builder();
         BlueprintRect r;
         float pr[4];
-        if (auto it = live_items_.find(name); page_ == "live" && it != live_items_.end()) {
+        if (auto it = page_items_.find(name); (page_ == "live" || page_ == "instrument") && it != page_items_.end()) {
             const ImRect& item = it->second;
             r = BlueprintRect{item.Min.x, item.Min.y, item.GetWidth(), item.GetHeight()};
         } else if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr))
@@ -1313,7 +1314,7 @@ private:
 #if CALIPER_WITH_BUILDER
     AgentSettings* settings_ = nullptr;
 #endif
-    std::map<std::string, ImRect> live_items_;
+    std::map<std::string, ImRect> page_items_;
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;

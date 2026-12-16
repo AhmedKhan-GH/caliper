@@ -5,8 +5,7 @@
 // component is side_chat.h; this is the app's part of it, owned once by the
 // app and shown on the blueprint page and the live page:
 //
-//   - The toggle. "Chat" with its key, ⌘L (Ctrl+L elsewhere), in the page
-//     bar beside ⌘K Command, outlined in bronze while the pane is open. The
+//   - The toggle. "Chat" in the page bar beside Command, outlined in bronze while the pane is open. The
 //     key works on the pages that have the pane.
 //   - The pane. The right column of the window, claimed as a viewport side
 //     bar after the host's strips (the page bar, the status bar, the jobs tray
@@ -123,11 +122,9 @@ public:
     void toggle() { set_open(!open()); }
 
     // In a page bar (a menu bar): the toggle, at the cursor.
-    void draw_toggle();
+    bool draw_toggle();
     // The toggle's width in the page bar, to align it at the right.
     static float toggle_width();
-    // ⌘L (Ctrl+L elsewhere) toggles the pane; inside a frame.
-    void read_keys();
     // After the page's bars and strips, before its content: the right
     // column as a viewport side bar, with the chat in it, while open.
     void draw_column();

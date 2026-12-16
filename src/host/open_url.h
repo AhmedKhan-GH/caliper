@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // open_url.h: hands a link of Caliper API's browser viewer to the person's
-// default browser, for the blueprint page's ⌘O Open in browser (src/main.cpp).
+// default browser, for the blueprint page's Open in browser action (src/main.cpp).
 //
 // Only a link of this machine's loopback API is opened:
 // http://127.0.0.1:<port>/v0/blueprint?..., of the characters a link of the

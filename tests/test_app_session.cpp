@@ -1868,7 +1868,7 @@ TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whethe
     CHECK(blueprint_key_action(true, false, true) == A::panel_prompt);    // the inline prompt in the panel
     CHECK(blueprint_key_action(true, false, false) == A::page_command);   // the page's command input
     CHECK(blueprint_key_action(false, true, true) == A::unfocus);         // Escape gives the focus up first
-    CHECK(blueprint_key_action(false, true, false) == A::home);           // then goes Home
+    CHECK(blueprint_key_action(false, true, false) == A::none);            // no focused panel
     CHECK(blueprint_key_action(false, false, true) == A::none);
     CHECK(blueprint_key_action(true, true, true) == A::panel_prompt);     // both in one frame: the command key
 }

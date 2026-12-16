@@ -12,7 +12,7 @@
 //                 ⌘, Agent. No instrument is current here, so no instrument
 //                 shows in the bars
 //   rail          the Caliper icon in full colour, CALIPER and the version, and
-//                 the four sections, ⌘1–⌘4 (JetBrains Welcome screen):
+//                 the four sections:
 //                   Projects     the recent projects (recent_projects.h), newest
 //                                first, with New Project, Open Project and
 //                                Attach Session. Home also offers the shipped
@@ -62,7 +62,7 @@ struct BlueprintInstrumentFacts {
 
 class LandingScreen {
 public:
-    // The rail's sections, in rail order (⌘1–⌘4).
+    // The rail's sections, in rail order.
     enum class Section { projects, demos, instruments, sessions };
 
     // The live session the app is attached to. It stays attached while the
@@ -312,7 +312,7 @@ private:
     void draw_instruments(const Context& ctx);
     void draw_inspector(const Context& ctx);
     // The selected instrument's actions: ⏎ Open or Launch, the file actions,
-    // ⌘R Restart, Stop or the reason it cannot launch.
+    // Restart, Stop or the reason it cannot launch.
     void draw_launch_footer(int index, const Context& ctx);
     void draw_row_status(const caliper_host::InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx);
     void remember_item(const std::string& name);

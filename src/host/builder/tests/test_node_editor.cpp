@@ -277,16 +277,6 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
         CHECK_FALSE(pane.item_rect("bar:canvas", &r));
         CHECK_FALSE(pane.item_rect("graph:canvas", &r));
 
-        // Pressing Cmd/Ctrl+G does nothing when disabled.
-        ImGuiIO& io = ImGui::GetIO();
-        const ImGuiKey mod = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
-        io.AddKeyEvent(mod, true);
-        io.AddKeyEvent(ImGuiKey_G, true);
-        ui.draw_frame(pane, true);
-        io.AddKeyEvent(ImGuiKey_G, false);
-        io.AddKeyEvent(mod, false);
-        ui.draw_frame(pane, true);
-        CHECK_FALSE(pane.graph_mode());
         CHECK(pane.sent().empty());
         CHECK(raw->mutating_calls == 0);
     }
@@ -306,7 +296,7 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
     }
 }
 
-TEST_CASE("node_editor: enabled gate buttons and Cmd/Ctrl+G shortcut") {
+TEST_CASE("node_editor: Canvas and Graph buttons switch the editor") {
     const blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
     BuilderPane::Options opts;
     opts.node_editor = true;
@@ -324,25 +314,11 @@ TEST_CASE("node_editor: enabled gate buttons and Cmd/Ctrl+G shortcut") {
     CHECK(canvas_btn.w > 10.0f);
     CHECK(graph_btn.w > 10.0f);
 
-    // Toggle via Cmd/Ctrl+G in Build mode.
-    ImGuiIO& io = ImGui::GetIO();
-    const ImGuiKey mod = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
-    io.AddKeyEvent(mod, true);
-    io.AddKeyEvent(ImGuiKey_G, true);
-    ui.draw_frame(pane, true);
+    ui.click_point(pane, graph_btn.x + graph_btn.w * 0.5f, graph_btn.y + graph_btn.h * 0.5f);
     CHECK(pane.graph_mode());
-    io.AddKeyEvent(ImGuiKey_G, false);
-    io.AddKeyEvent(mod, false);
-    ui.draw_frame(pane, true);
-
-    // Toggle back via Cmd/Ctrl+G.
-    io.AddKeyEvent(mod, true);
-    io.AddKeyEvent(ImGuiKey_G, true);
-    ui.draw_frame(pane, true);
+    REQUIRE(pane.item_rect("bar:canvas", &canvas_btn));
+    ui.click_point(pane, canvas_btn.x + canvas_btn.w * 0.5f, canvas_btn.y + canvas_btn.h * 0.5f);
     CHECK_FALSE(pane.graph_mode());
-    io.AddKeyEvent(ImGuiKey_G, false);
-    io.AddKeyEvent(mod, false);
-    ui.draw_frame(pane, true);
     CHECK(pane.sent().empty());
 }
 

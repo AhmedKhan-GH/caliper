@@ -57,7 +57,7 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
     // status bar while it is open, unless the page is chromeless
     // (CALIPER_CHROMELESS=1), which promises the instrument the whole window.
     if (!chromeless) {
-        if (draw_bars(loader, instrument, renderer_name)) r.home = true;
+        draw_bars(loader, instrument, renderer_name, r);
         if (tray) tray->draw();
     }
 
@@ -96,13 +96,13 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
 }
 
 // The instrument page's chrome: the page bar over the work area and the status
-// bar under it. True when the page bar's Home was clicked.
-bool InstrumentPage::draw_bars(const InstrumentLoader& loader, int instrument,
-                               const char* renderer_name) {
-    bool home = false;
+// bar under it.
+void InstrumentPage::draw_bars(const InstrumentLoader& loader, int instrument,
+                               const char* renderer_name, Result& result) {
     // The instrument bar shows Home, the instrument's name and any watchdog warning.
     if (begin_page_bar()) {
-        if (sternbild::key_button("Esc", "Home")) home = true;
+        result.home = sternbild::key_button("", "Home");
+        result.home_rect = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         ImGui::Separator();
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
         ImGui::TextUnformatted(loader.at(instrument).manifest.name.c_str());
@@ -134,7 +134,6 @@ bool InstrumentPage::draw_bars(const InstrumentLoader& loader, int instrument,
         sternbild::status_item(jobs);
     }
     sternbild::status_bar_end();
-    return home;
 }
 
 void JobsTray::note_failures(const std::vector<JobSystem::JobView>& views,

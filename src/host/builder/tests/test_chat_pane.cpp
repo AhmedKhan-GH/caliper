@@ -192,7 +192,7 @@ TEST_CASE("chat pane: the settings file holds the agent and the custom command, 
     CHECK(r.chat.agent.empty());
 }
 
-TEST_CASE("chat pane: the toggle and ⌘L, and the column that leaves the canvas the rest of the page") {
+TEST_CASE("chat pane: the Chat button and the column that leaves the canvas the rest of the page") {
     const fs::path dir = fresh("chat-pane-toggle");
     fs::create_directories(dir / "empty");
     const std::string path = (dir / "side-chat.json").string();
@@ -235,14 +235,24 @@ TEST_CASE("chat pane: the toggle and ⌘L, and the column that leaves the canvas
     CHECK(column->Pos.y == doctest::Approx(Ui::kPageBar));
     CHECK(column->Pos.y + column->Size.y == doctest::Approx(Ui::kH - Ui::kStatusBar - Ui::kStrip));
 
-    // ⌘L (Ctrl+L elsewhere) closes it, and the canvas takes the width back.
+    // Press and release the page bar control. The canvas takes the width back.
+    ImVec2 toggle_center;
+    const auto draw_toggle = [&] {
+        ImGui::Begin("Page controls");
+        pane.draw_toggle();
+        const auto min = ImGui::GetItemRectMin();
+        const auto max = ImGui::GetItemRectMax();
+        toggle_center = ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+        ImGui::End();
+    };
+    ui.frame(draw_toggle);
     ImGuiIO& io = ImGui::GetIO();
-    const ImGuiKey mod = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
-    io.AddKeyEvent(mod, true);
-    io.AddKeyEvent(ImGuiKey_L, true);
-    ui.frame([&] { pane.read_keys(); });
-    io.AddKeyEvent(ImGuiKey_L, false);
-    io.AddKeyEvent(mod, false);
+    io.AddMousePosEvent(toggle_center.x, toggle_center.y);
+    ui.frame(draw_toggle);
+    io.AddMouseButtonEvent(0, true);
+    ui.frame(draw_toggle);
+    io.AddMouseButtonEvent(0, false);
+    ui.frame(draw_toggle);
     CHECK_FALSE(pane.open());
     ui.frame([&] {
         pane.draw_column();

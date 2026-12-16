@@ -641,8 +641,8 @@ public:
 
         // CALIPER_CHROMELESS=1, for recordings: the instrument page draws
         // neither its page bar nor its status bar, so the dock space and the
-        // instrument's windows fill the whole window. Esc still goes Home;
-        // the landing and the live page keep their bars.
+        // instrument's windows fill the whole window. The landing and the live
+        // page keep their bars.
         if (const char* c = std::getenv(caliper_env::kChromeless))
             chromeless_ = std::strcmp(c, "1") == 0;
 
@@ -854,6 +854,9 @@ public:
             });
             auto zoom = desktop_settings_.zoom();
             zoom_shortcuts(zoom);
+            if (!popup_open_prev_ && !save_prompt_.waiting() &&
+                ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_W))
+                request_window_close();
             desktop_settings_.set_zoom(zoom);
 #if !CALIPER_WITH_BUILDER
             if (const auto& note = desktop_settings_.note(); note != desktop_settings_note_) {
@@ -1035,10 +1038,7 @@ public:
             } else if (page_ == AppPage::Live) {
                 draw_live_page();
             } else if (page_ == AppPage::Blueprint) {
-                // The open blueprint in the work area the strips leave; Home and
-                // esc go back to the landing after the frame is rendered.
-                // Escape gives a focused panel's focus up first and goes
-                // Home only when no panel has it (blueprint_key_action).
+                // Home goes back to the landing after the frame is rendered.
                 bool go_back = false;
                 // Dev hook: CALIPER_HOME_AFTER=<sec>, as on the other pages:
                 // Home once, N sec after the blueprint page opened.
@@ -1048,10 +1048,10 @@ public:
                     if (page_t0 < 0) page_t0 = glfwGetTime();
                     if (!fired && glfwGetTime() - page_t0 >= std::atof(ha)) go_back = fired = true;
                 }
-                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, esc_home_pressed(), &save_prompt_).home || go_back)
+                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, blueprint_escape_pressed(), &save_prompt_).home || go_back)
                     pending_blueprint_home_ = true;
             } else if (page_ == AppPage::Instrument) {
-                bool go_back = esc_home_pressed();
+                bool go_back = false;
 
                 // Dev hook: CALIPER_HOME_AFTER=<sec> forces Home once, N sec
                 // after the instrument page opened — reproduces "click Home
@@ -1078,6 +1078,7 @@ public:
                 const caliper_host::InstrumentPage::Result page = page_view_.draw(
                     *loader_, active_instrument_, fi, renderer_->name(), chromeless_,
                     &jobs_tray_);
+                if (blueprint_ui_) blueprint_ui_->remember_page_item("page:home", page.home_rect);
                 if (page.home) go_back = true;
 
                 if (!page.alive) {            // quarantined mid-frame
@@ -1174,7 +1175,7 @@ public:
                 },
                 [this](uint64_t t, int status, const std::string& why) { capture_error(t, status, why); });
 
-            // Deferred Home and Detach (⌘D) of the live page, for the same
+            // Deferred Home and Detach of the live page, for the same
             // reason as the instrument teardown below: the views' textures and
             // imports are released only after the frame that drew them has
             // been rendered.
@@ -1594,7 +1595,7 @@ public:
         chh.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
         chat_->start(std::move(co), std::move(chh));
         blueprint_page_->set_chat(chat_.get());
-        // ⌘O Open in browser on the blueprint page, and the names of a live view's
+        // Open in browser on the blueprint page, and the names of a live view's
         // dims for the builder's Properties.
         blueprint_page_->set_open_in_browser([this](const std::string& instrument) { return open_in_browser(instrument); });
         blueprint_page_->set_dim_names([this](const std::string& id) { return providers_.dim_names(id); });
@@ -1651,7 +1652,7 @@ public:
         return api_.running();
     }
 
-    // ⌘O Open in browser on the blueprint page: the saved instrument `instrument`
+    // Open in browser on the blueprint page: the saved instrument `instrument`
     // (its workspace id) in the person's default browser, at the blueprint page of
     // Caliper API with a single-use launch code, which the page exchanges for
     // the browser session (api_server.h, THE BROWSER SESSION). Without --api the API starts for
@@ -1785,7 +1786,12 @@ private:
 #ifdef __APPLE__
     bool desktop_menu_enabled(caliper_host::DesktopMenu::Action action) {
         using Action = caliper_host::DesktopMenu::Action;
-        if (glfwWindowShouldClose(window_) || save_prompt_.waiting()) return false;
+        if (glfwWindowShouldClose(window_)) return false;
+        const auto zoom = desktop_settings_.zoom();
+        if (action == Action::zoom_in) return zoom.half_steps < zoom.maximum;
+        if (action == Action::zoom_out) return zoom.half_steps > zoom.minimum;
+        if (action == Action::zoom_reset) return zoom.half_steps != zoom.default_steps;
+        if (save_prompt_.waiting()) return false;
 
         const bool home = page_ == AppPage::Landing;
         const auto* text = ImGui::GetInputTextState(ImGui::GetActiveID());
@@ -1799,6 +1805,7 @@ private:
                 !ImGui::IsWindowChildOf(ui.ActiveIdWindow, modal, false, false))
                 return false;
         }
+        if (action == Action::close) return true;
         if (history && text)
             return !(text->Flags & (ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_NoUndoRedo));
 
@@ -1808,7 +1815,14 @@ private:
             return agent_settings_.is_open() || !agent_settings_open();
         if (agent_settings_open()) return false;
         if (page_ == AppPage::Blueprint) {
-            if (action == Action::command) return true;
+            if (action == Action::command || action == Action::find)
+                return blueprint_page_->widget_state() == "idle" || blueprint_page_->widget_state() == "applied";
+            if (action == Action::save) {
+                auto* builder = blueprint_page_->builder();
+                const auto widget = blueprint_page_->widget_state();
+                return builder && builder->build_mode() && builder->open_blueprint() &&
+                    (widget == "idle" || widget == "applied");
+            }
             if (ImGui::GetIO().WantTextInput) return false;
             const int entry = blueprint_entry_.empty() ? -1 : loader_->find(blueprint_entry_);
             if (entry >= 0 && workspace_instrument_id(loader_->at(entry)).empty()) return false;
@@ -1822,7 +1836,7 @@ private:
         }
 #endif
         return home && (action == Action::open_project || action == Action::attach_session ||
-                        action == Action::command || (action == Action::live_page && live_.attached()));
+                        action == Action::find || action == Action::command || (action == Action::live_page && live_.attached()));
     }
 #endif
 
@@ -2427,7 +2441,7 @@ private:
 
     // Home from the live page, after the frame that drew its views. The
     // session stays attached, its views polled for the catalog's live
-    // sources, until the person detaches it (⌘D Detach on the live page) or
+    // sources, until the person detaches it (Detach on the live page) or
     // attaches another; Live Page (F5) on the landing comes back to it.
     void leave_live_page() {
         page_ = AppPage::Landing;
@@ -2444,7 +2458,7 @@ private:
         set_live_title();
     }
 
-    // ⌘D Detach on the live page, after the frame that drew its views: the
+    // Detach on the live page, after the frame that drew its views: the
     // only way the person ends an attachment, apart from attaching another
     // session. The live page goes Home; the blueprint's live sources go offline.
     void detach_live() {
@@ -2545,7 +2559,12 @@ private:
             ws_id, [this] { open_blueprint_page(); });
     }
 
-    // The window's close request (its close button, ⌘Q, the input driver's
+    void request_window_close() {
+        glfwSetWindowShouldClose(window_, GLFW_TRUE);
+        on_close_request();
+    }
+
+    // The window's close request (its close button, ⌘W, ⌘Q, the input driver's
     // `close`), which GLFW makes after it has set the close flag: with unsaved
     // changes in the open blueprint it asks first, and the window closes after
     // Save or Don't Save. While the session's worker runs a command the open
@@ -3015,12 +3034,6 @@ private:
         glfwSetWindowTitle(window_, app_window_title(loader_->at(idx).manifest.name).c_str());
     }
 
-    // Esc goes Home (instrument and live pages) only when it is not cancelling
-    // something else: a text field being edited (an instrument's search box) or
-    // an open popup gets Esc first, as in any desktop app. Both reads are of
-    // the previous frame on purpose: WantTextInput is computed from last
-    // frame's active field, and ImGui closes a popup on Esc inside NewFrame(),
-    // before this code can see it open.
     // The widget agent's settings take Escape while they are open.
     bool agent_settings_open() const {
 #if CALIPER_WITH_BUILDER
@@ -3031,9 +3044,11 @@ private:
 #endif
     }
 
-    bool esc_home_pressed() const {
+    // Text editing and popups take Escape before the blueprint selection.
+    // ImGui can close a popup in NewFrame, so also check the previous frame.
+    bool blueprint_escape_pressed() const {
         const bool esc_free =
-            !page_view_.captures_escape(*loader_, active_instrument_) && !ImGui::GetIO().WantTextInput &&
+            !ImGui::GetIO().WantTextInput &&
             !popup_open_prev_ && !agent_settings_open() &&
             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
                                              ImGuiPopupFlags_AnyPopupLevel);
@@ -3293,15 +3308,12 @@ private:
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);
         blueprint_ui_->set_browser_back([this] { take_back_from_browser(); });
-        blueprint_ui_->set_close([this] {   // as GLFW does: the flag, then the request
-            glfwSetWindowShouldClose(window_, GLFW_TRUE);
-            on_close_request();
-        });
+        blueprint_ui_->set_close([this] { request_window_close(); });
 #if CALIPER_WITH_BUILDER
         blueprint_ui_->set_agent_settings(&agent_settings_);
 #endif
         blueprint_ui_->feed(*blueprint_page_, *session_, chat_.get());
-        blueprint_ui_->clear_live_items();
+        blueprint_ui_->clear_page_items();
         if (blueprint_ui_->take_shot_request()) captures_.add(caliper_host::BlueprintUiDriver::kShotTicket);
         for (const std::string& line : blueprint_ui_->take_log()) caliper_host::StderrLine() << "[ui] " << line;
         if (blueprint_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -3403,7 +3415,7 @@ private:
     // The attachment's transitions as Activity rows (and one stderr line
     // each, like [autoattach], for headless runs): attached; session ended
     // (the script exited or died, and the page keeps its last frames);
-    // detached (⌘D Detach, another session attached, or quitting).
+    // detached (Detach, another session attached, or quitting).
     void note_live_events() {
         using Event = caliper_live::Attachment::Event;
         for (const Event ev : live_.take_events()) {
@@ -3455,12 +3467,12 @@ private:
     // the instrument page's (they tile into the work area on first appearance
     // and can be moved, resized or docked; the layout persists in imgui.ini),
     // under the same page bar and status bar. Home goes to the landing with
-    // the session still attached; ⌘D Detach ends the attachment. Both act after
+    // the session still attached; Detach ends the attachment. Both act after
     // the frame.
     void draw_live_page() {
         const auto& st = live_.status();
-        bool go_back = esc_home_pressed();
-        bool detach = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D) && !agent_settings_open();
+        bool go_back = false;
+        bool detach = false;
         // Dev hook: CALIPER_HOME_AFTER=<sec>, as on the instrument page: Home
         // once, N sec after the live page first opened; the session stays
         // attached, and the live page opened again (F5) stays.
@@ -3477,12 +3489,55 @@ private:
         // in parchment, as the jobs tray writes FAILED (bronze stays for focus
         // and selection).
         if (caliper_host::begin_page_bar()) {
-            if (sternbild::key_button("Esc", "Home")) go_back = true;
-#ifdef __APPLE__
-            if (sternbild::key_button("\xe2\x8c\x98" "D", "Detach")) detach = true;   // ⌘D
+            if (sternbild::key_button("", "Home")) go_back = true;
+            if (blueprint_ui_) blueprint_ui_->remember_page_item("page:home");
+            if (sternbild::key_button("", "Detach")) detach = true;
+            if (blueprint_ui_) blueprint_ui_->remember_page_item("page:detach");
+
+            const bool show_chat = caliper_host::ChatPane::built();
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+            const bool show_demo = can_open_live_mnist();
 #else
-            if (sternbild::key_button("Ctrl D", "Detach")) detach = true;
+            const bool show_demo = false;
 #endif
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float chat_width = show_chat ? caliper_host::ChatPane::toggle_width() + gap : 0.0f;
+            const float demo_width = show_demo ? sternbild::key_button_width("Open MNIST Demo") + gap : 0.0f;
+            const char* state = st.alive ? (st.pending ? "waiting for the session to start" : "live")
+                                         : "SESSION ENDED";
+            const float status_width = ImGui::CalcTextSize(live_script_.c_str()).x + ImGui::CalcTextSize(state).x +
+                (st.alive ? 0.0f : ImGui::CalcTextSize("the script has exited; its last frames stay").x) + 8.0f + 6.0f * gap;
+            const float end = ImGui::GetWindowContentRegionMax().x - sternbild::metric::pad;
+            const bool compact = ImGui::GetCursorPosX() + chat_width + demo_width + status_width > end;
+
+            const auto draw_actions = [&](bool in_popup) {
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+                if (show_demo) {
+                    if (!compact) ImGui::Separator();
+                    if (sternbild::word_button("Open MNIST Demo")) {
+                        if (in_popup) ImGui::CloseCurrentPopup();
+                        save_prompt_.ask("open MNIST", [this, session = st.session] {
+                            pending_mnist_session_ = session;
+                        });
+                    }
+                    if (blueprint_ui_) blueprint_ui_->remember_page_item("live:mnist");
+                }
+#endif
+                if (show_chat) {
+                    if (!compact && end - chat_width > ImGui::GetCursorPosX())
+                        ImGui::SetCursorPosX(end - chat_width);
+                    if (chat_->draw_toggle() && in_popup) ImGui::CloseCurrentPopup();
+                }
+            };
+            if (compact && ImGui::GetCursorPosX() + chat_width + demo_width > end) {
+                if (sternbild::key_button("", "Actions")) ImGui::OpenPopup("Live actions");
+                if (ImGui::BeginPopup("Live actions")) {
+                    draw_actions(true);
+                    ImGui::EndPopup();
+                }
+            } else if (compact) {
+                draw_actions(false);
+            }
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
             ImGui::TextUnformatted(live_script_.c_str());
@@ -3520,28 +3575,9 @@ private:
                 ImGui::TextUnformatted("live");
                 ImGui::PopStyleColor();
             }
-#if CALIPER_WITH_BUILDER && defined(__APPLE__)
-            if (can_open_live_mnist()) {
-                ImGui::Separator();
-                if (sternbild::word_button("Open MNIST Demo")) {
-                    save_prompt_.ask("open MNIST", [this, session = st.session] {
-                        pending_mnist_session_ = session;
-                    });
-                }
-                if (blueprint_ui_) blueprint_ui_->remember_live_item("live:mnist");
-            }
-#endif
-            // ⌘L Chat at the right end: the side chat, which can build a blueprint
-            // over this stream's live sources.
-            if (caliper_host::ChatPane::built()) {
-                const float right = ImGui::GetWindowContentRegionMax().x - caliper_host::ChatPane::toggle_width() -
-                                    sternbild::metric::pad;
-                if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
-                chat_->draw_toggle();
-            }
+            if (!compact) draw_actions(false);
             ImGui::EndMainMenuBar();
         }
-        chat_->read_keys();
 
         // The run bar (wire protocol 3.1) under the page bar, for a stream:
         // the run state, pause, resume and step, the script's parameters and
@@ -3750,7 +3786,7 @@ private:
     std::string live_script_;
     int32_t live_pid_ = 0;
     bool pending_live_home_ = false;  // Home from the live page: the landing after render
-    bool pending_detach_ = false;     // ⌘D Detach on the live page: detach after render
+    bool pending_detach_ = false;     // Detach on the live page: detach after render
     std::string live_url_;            // the attached stream's link (attach_stream), "" otherwise
     std::unique_ptr<caliper_host::BlueprintPage> blueprint_page_ =
         std::make_unique<caliper_host::BlueprintPage>();  // the session's open blueprint (instrument.open)

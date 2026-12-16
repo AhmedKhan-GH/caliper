@@ -61,7 +61,7 @@ namespace {
 // The acceptance by hand, as one input script.
 std::string acceptance_script(const std::string& data) {
     const std::string steps[] = {
-        "wait 60",
+        "page landing",
         "drop " + data + "/run42_metrics.parquet " + data + "/attn.safetensors",
         "page blueprint",
         "pane source table:run42_metrics",
@@ -108,12 +108,11 @@ std::string acceptance_script(const std::string& data) {
         // whose Enter shows the open instrument without a second read of its
         // file; then F3 and the saved instrument's tab read it again from the
         // file, with Don't Save for the empty Untitled.
-        "key cmd+s", "dialog Save Instrument", "key enter", "wait 20",
-        "key escape", "wait 5", "key escape",
-        "page landing", "wait 30",
-        "key cmd+k", "wait 5", "type ws", "wait 5", "key enter",
-        "page blueprint", "key f3", "wait 10", "click tab:run-42", "save dont-save", "tab run-42",
-        "wait 40", "leave", "wait 10", "shot app-builder-6-reopened",
+        "key cmd+s", "dialog Save Instrument", "key enter", "tab ready run-42",
+        "click page:home", "page landing", "landing recent ws:OPEN",
+        "key cmd+k", "type ws", "command-line ws", "key enter",
+        "page blueprint", "key f3", "item canvas present", "click tab:run-42", "save dont-save", "tab run-42",
+        "leave", "shot app-builder-6-reopened",
         "quit"};
     std::string out;
     for (const auto& s : steps) out += (out.empty() ? "" : "; ") + s;
@@ -348,12 +347,12 @@ TEST_CASE("builder app: opening a project from the command line leaves it empty,
     const std::string root = fresh_dir("builder-app-new");
     for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
     const std::string script =
-        "wait 60; page landing; "
-        "key cmd+k; type ws; key enter; page blueprint; key f3; wait 10; key escape; page landing; wait 10; "
+        "page landing; landing recent ws:OPEN; "
+        "key cmd+k; type ws; key enter; page blueprint; key f3; item canvas present; click page:home; page landing; "
         "command-line none; "
         // The first instrument was never saved, so the second New Instrument asks first.
-        "key cmd+k; type ws; key enter; page blueprint; key f3; save dont-save; page blueprint; wait 10; key escape; "
-        "page landing; wait 10; command-line none; "
+        "key cmd+k; type ws; key enter; page blueprint; key f3; save dont-save; page blueprint; item canvas present; click page:home; "
+        "page landing; command-line none; "
         "quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
@@ -472,7 +471,7 @@ TEST_CASE("builder app: the workspace's pieces in Sources" * doctest::test_suite
     }
     const std::string key = "piece:workspace/glow@1";
     const std::string script =
-        "wait 60; page blueprint; key cmd+b; pane source " + key +
+        "page blueprint; click bar:build; pane source " + key +
         "; click filter; type glow; click source:" + key + " 0.3 0.5; leave; shot pieces-" + window +
         "; click actions:" + key + "; click piece:show; click piece:file:draw.wgsl; click piece:close; "
         "menu source:" + key + "; click piece:fork; click piece:name; key cmd+a; type glow_local; click piece:confirm-fork; "
@@ -755,13 +754,13 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and o
     write_parquet(data + "/run42_metrics.parquet",
                   "SELECT range AS step, 0.1 + 2.0 * exp(-range / 50.0) AS loss FROM range(100)");
     const std::string script =
-        "wait 60; page landing; landing recent ws:OPEN; "
+        "page landing; landing recent ws:OPEN; "
         "key enter; page blueprint; tabs none; key f3; page blueprint; "
         "click prop:blueprint.title; key cmd+a; type Training run; key enter; "
         "drop " + data + "/run42_metrics.parquet; pane source table:run42_metrics; "
         "click source:table:run42_metrics 0.6 0.5; click primitive:series; pane focus series; "
-        "key cmd+s; dialog Save Instrument; key enter; wait 20; key escape; wait 5; key escape; page landing; wait 20; "
-        "landing recent ws:OPEN; leave; wait 5; shot home; "
+        "key cmd+s; dialog Save Instrument; key enter; tab ready training-run; click page:home; page landing; "
+        "landing recent ws:OPEN; leave; shot home; "
         "key enter; page blueprint; tabs training-run; tab training-run; quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
@@ -805,16 +804,16 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
                                                     "kind = 'blueprint'\nblueprint = 'board.blueprint.toml'\n";
     std::ofstream(board + "/board.blueprint.toml") << "caliper_blueprint = 4\n[instrument]\ntitle = 'Board'\n";
     const auto run = run_app(exe, root,
-        "wait 60; page landing; landing recent ws:OPEN; "
-        "key f2; landing choose " + root + "/beta; page blueprint; tabs board; tab board; key escape; page landing; "
+        "page landing; landing recent ws:OPEN; "
+        "key f2; landing choose " + root + "/beta; page blueprint; tabs board; tab board; click page:home; page landing; "
         "landing recent beta:OPEN,ws; "
         "click button:new-project; click new-project:name; type gamma; click new-project:location; type " + root +
-        "; click new-project:create; page blueprint; tabs none; key escape; page landing; "
+        "; click new-project:create; page blueprint; tabs none; click page:home; page landing; "
         "landing recent gamma:OPEN,beta,ws; "
         // New Project over unsaved changes asks first, and Cancel makes no folder.
-        "key enter; page blueprint; key f3; hold empty:new-instrument until canvas; key escape; page landing; "
+        "key enter; page blueprint; key f3; hold empty:new-instrument until canvas; click page:home; page landing; "
         "click button:new-project; click new-project:name; type delta; click new-project:location; type " + root +
-        "; click new-project:create; save until; save cancel; wait 10; page landing; landing recent gamma:OPEN,beta,ws; quit");
+        "; click new-project:create; save until; save cancel; page landing; landing recent gamma:OPEN,beta,ws; quit");
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {
@@ -882,30 +881,30 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "key enter; dialog Open as Copy; key escape; menu tab:meter; click tab-menu:open-copy; "
         "dialog Open as Copy; type Meter; key enter; dialog Open as Copy; key escape; "
         "menu tab:meter; click tab-menu:open-copy; dialog Open as Copy; key enter; page blueprint; "
-        "tab meter_copy; click tab:meter; tab meter; key cmd+2; tab meter_copy; "
-        "key cmd+b; click prop:blueprint.description; type Tab edit; key enter; "
-        "click tab:meter; save cancel; tab meter_copy; key cmd+1; save save; tab meter; key cmd+2; tab meter_copy; "
+        "tab meter_copy; click tab:meter; tab meter; click tab:meter_copy; tab meter_copy; "
+        "click bar:build; click prop:blueprint.description; type Tab edit; key enter; "
+        "click tab:meter; save cancel; tab meter_copy; click tab:meter; save save; tab meter; click tab:meter_copy; tab meter_copy; "
         // Don't Save submits the tab open between frames. Home arrives before the queue drains.
-        "key cmd+b; click prop:blueprint.description; type Discard this; key enter; "
-        "click tab:meter; save dont-save; key escape; page landing; key enter; page blueprint; "
+        "click bar:build; click prop:blueprint.description; type Discard this; key enter; "
+        "click tab:meter; save dont-save; click page:home; page landing; key enter; page blueprint; "
         "tab marks meter_copy none; tab ready meter_copy; menu tab:meter_copy; "
         "click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy none; tab ready meter_copy_copy; "
         "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; tab ready spare; "
         "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; tab ready meter_copy_copy_2; "
         "menu tab:spare; click tab-menu:remove; dialog Remove; key enter; "
-        "click tab:meter; tab meter; key cmd+b; "
+        "click tab:meter; tab meter; click bar:build; "
         "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; tab marks meter Original · unsaved; "
         // Home while another process holds the workspace's lock: the start screen
         // lists no project instruments, so it has no loading state. Enter on the
         // open project shows its page at once, with the loading cover until the
         // page can read the instrument, and then the instrument with its marks.
-        "touch " + busy + "; wait-file " + held + "; key escape; page landing; "
+        "touch " + busy + "; wait-file " + held + "; click page:home; page landing; "
         "key enter; page blueprint; hold load:cover until load:cover; touch " + displayed + "; "
-        "tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
-        "key escape; page landing; key enter; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
-        "key escape; page landing; key enter; page blueprint; tab marks meter Original · unsaved; "
-        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; tab ready edited; "
-        "tab marks meter Original; click tab:meter; tab meter; key cmd+b; click prop:blueprint.title; key cmd+a; "
+        "tab marks meter Original · unsaved; click bar:build; key cmd+z; "
+        "click page:home; page landing; key enter; page blueprint; tab marks meter Original; click bar:build; key cmd+shift+z; "
+        "click page:home; page landing; key enter; page blueprint; tab marks meter Original · unsaved; "
+        "click bar:build; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; tab ready edited; "
+        "tab marks meter Original; click tab:meter; tab meter; click bar:build; click prop:blueprint.title; key cmd+a; "
         "type Before Leave; key enter; tab marks meter Original · unsaved; click page:new-instrument; "
         "save save; dialog Save as Copy; type retained; key enter; page blueprint; tab marks retained none; tab ready retained; quit");
         ended = true;
@@ -955,7 +954,7 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
     CHECK(read_text(files + "retained/retained.blueprint.toml").find("Before Leave") != std::string::npos);
 }
 
-// ⌘O Open in browser on a saved dashboard, in an app started without --api:
+// Open in browser on a saved dashboard, in an app started without --api:
 // the app starts Caliper API on loopback as the side chat does, and gives the
 // link of the browser session to the test hook in place of the browser. The
 // link carries a single-use launch code, never the person's session token,
@@ -1095,7 +1094,7 @@ TEST_CASE("builder app: Open in browser gives a browser session's link, with the
     CHECK_FALSE(std::filesystem::exists(link_file));
 }
 
-// The app holds one browser session at most. A second ⌘O Open in browser
+// The app holds one browser session at most. A second Open in browser
 // ends the session of the first link, the page's return to the app (the
 // driver's `browser back`, which the app's plate will send) ends the second,
 // and quit takes the API with it. Each ended token is refused at once.
@@ -1198,7 +1197,7 @@ TEST_CASE("builder app: the browser session ends at a new link, at the page's re
     CHECK(run.err.find(second) == std::string::npos);
 }
 
-// ⌘O Open in browser whose link cannot be handed over (here the test hook's
+// Open in browser when the app cannot hand over a link (here the test hook's
 // file cannot be written) gives no link out, so it stops the API that it
 // alone started, and its API file goes with it, while the app runs on.
 TEST_CASE("builder app: Open in browser stops the API it started when no link is handed over" *
@@ -1311,8 +1310,8 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
     std::ofstream(root + "/agent.jsonl")
         << R"({"name":"blueprint.new","origin":"agent","args":{"title":"Agent board"}})" << "\n";
     const auto run = run_app(exe, root,
-                             "wait 30; page instrument; wait-file " + results + "; wait 30; page instrument; leave; wait 5; "
-                             "shot instrument; key escape; page landing; wait 10; key enter; page blueprint; wait 10; shot back; quit",
+                             "page instrument; wait-file " + results + "; page instrument; leave; "
+                             "shot instrument; click page:home; page landing; key enter; page blueprint; item bar:build present; shot back; quit",
                              {{caliper_env::kAutolaunch, instrument},
                               {caliper_env::kCommandScript, root + "/agent.jsonl"},
                               {caliper_env::kCommandResults, results}});
@@ -1328,7 +1327,7 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
     CHECK(run.err.find("[ui] done") != std::string::npos);
 }
 
-// ⌘O opens the saved file, so once a link is out and the dashboard has
+// Open in browser opens the saved file, so once a link is out and the dashboard has
 // unsaved changes, the page says that the browser shows the saved instrument.
 TEST_CASE("builder app: with unsaved changes the page says the browser shows the saved instrument" *
           doctest::test_suite("app")) {
@@ -1338,10 +1337,10 @@ TEST_CASE("builder app: with unsaved changes the page says the browser shows the
     saved_dashboard(root);
     const std::string link = root + "/link.txt";
     const auto run = run_app(exe, root,
-                             "wait 60; page blueprint; wait 20; browser note none; click page:browser; wait-file " + link +
-                                 "; browser note none; key cmd+b; wait 10; click prop:blueprint.title; key cmd+a; "
+                             "page blueprint; browser note none; click page:browser; wait-file " + link +
+                                 "; browser note none; click bar:build; click prop:blueprint.title; key cmd+a; "
                                  "type Run 43; key enter; browser note the browser shows the saved instrument; "
-                                 "leave; wait 5; shot note; quit",
+                                 "leave; shot note; quit",
                              {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kTestOpenUrl, link}});
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());

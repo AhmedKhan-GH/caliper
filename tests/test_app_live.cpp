@@ -13,7 +13,7 @@
 // The other cases drive the hidden app's landing screen and live page through
 // CALIPER_TEST_BLUEPRINT_UI beside one or two producers: F4 listing a stream from
 // its stream file, the attachment kept across Home and the blueprint page until
-// ⌘D Detach, a second stream replacing the first, a stream that ends while
+// Detach, a second stream replacing the first, a stream that ends while
 // the landing shows, quitting while attached, and files dropped on the live
 // page. The "app save" cases drive "Save changes to <name>?" the same way:
 // F3 New dashboard, opening another dashboard from the landing, and closing
@@ -372,10 +372,10 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     const std::string back_shot = shot_name(env, "home-attached");
     const std::string live_shot = shot_name(env, "live-detach");
     const std::string script =
-        "page live;key escape;page landing;wait 10;shot " + back_shot + ";touch " + t.str("home") +
-        ";wait-file " + t.str("blueprint-ready") + ";page blueprint;key escape;page landing;touch " + t.str("home2") +
-        ";wait-file " + t.str("back") + ";key escape;page landing;key f5;page live;wait 20;shot " + live_shot + ";touch " +
-        t.str("live2") + ";wait-file " + t.str("detach") + ";key cmd+d;page landing;touch " + t.str("detached");
+        "page live;click page:home;page landing;wait 10;shot " + back_shot + ";touch " + t.str("home") +
+        ";wait-file " + t.str("blueprint-ready") + ";page blueprint;click page:home;page landing;touch " + t.str("home2") +
+        ";wait-file " + t.str("back") + ";click page:home;page landing;key f5;page live;wait 20;shot " + live_shot + ";touch " +
+        t.str("live2") + ";wait-file " + t.str("detach") + ";click page:detach;page landing;touch " + t.str("detached");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -433,7 +433,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
     CHECK(renders_change());
 
-    // F5 on the landing returns to the live page of the attached stream; ⌘D
+    // F5 on the landing returns to the live page of the attached stream;
     // Detach there ends it, and the blueprint's live panel goes offline.
     const Image last_live = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     std::ofstream(t.str("back")).put('\n');
@@ -466,9 +466,9 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     // the workspace is busy. F5 returns to the first stream for Detach.
     start_producer(second, env, t.str("data"));
     const std::string script =
-        "page live;key escape;page landing;key f4;wait 10;touch " + t.str("listed") +
+        "page live;click page:home;page landing;key f4;wait 10;touch " + t.str("listed") +
         ";wait-file " + t.str("queue") +
-        ";worker busy;key enter;page landing;key f5;page live;worker busy;key cmd+d;page landing;"
+        ";worker busy;key enter;page landing;key f5;page live;worker busy;click page:detach;page landing;"
         "worker busy;worker idle;page landing;touch " + t.str("idle");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -515,8 +515,8 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     Proc first;
     const std::string link = start_producer(first, env);
     const std::string ended_shot = shot_name(env, "home-ended");
-    const std::string script = "page live;key escape;page landing;wait-file " + t.str("second-ready") +
-                               ";key f4;wait 10;key enter;page live;wait 10;key escape;page landing;touch " +
+    const std::string script = "page live;click page:home;page landing;wait-file " + t.str("second-ready") +
+                               ";key f4;wait 10;key enter;page live;wait 10;click page:home;page landing;touch " +
                                t.str("home") + ";wait-file " + t.str("ended") + ";wait 20;shot " + ended_shot +
                                ";touch " + t.str("shot");
     Proc app;
@@ -585,7 +585,7 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     fs::create_directories(t.str("user-instruments"));
     Proc producer;
     const std::string link = start_producer(producer, env);
-    const std::string script = "page live;key escape;page landing;wait-file " + t.str("r0") +
+    const std::string script = "page live;click page:home;page landing;wait-file " + t.str("r0") +
                                ";key f4;wait 10;key enter;wait 30;touch " + t.str("r1");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -690,9 +690,9 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     // from the live page goes into it; saved, a third drop starts another.
     const std::string script =
         "page live;drop " + t.str("runs_a.csv") + ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
-        "wait 20;shot " + drop_shot + ";touch " + t.str("first") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " +
+        "wait 20;shot " + drop_shot + ";touch " + t.str("first") + ";click page:home;page landing;key f5;page live;drop " +
         t.str("runs_b.csv") + ";page blueprint;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
-        t.str("saved") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " + t.str("runs_c.csv") +
+        t.str("saved") + ";click page:home;page landing;key f5;page live;drop " + t.str("runs_c.csv") +
         ";page blueprint;pane source table:runs_c;touch " + t.str("third");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -1025,7 +1025,7 @@ TEST_CASE("app save: opening another instrument from its tab over unsaved change
     fs::create_directories(t.str("data"));
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
-    const std::string home = "key escape;wait 5;key escape;page landing;";
+    const std::string home = "click page:home;page landing;";
     const std::string script = "wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
                                t.str("b1") + ";save save;page blueprint;tab two;wait 10;touch " + t.str("b2") + ";wait-file " +
                                t.str("b2go") + ";" + home + "key enter;page blueprint;wait 30;touch " + t.str("b3");

@@ -92,22 +92,14 @@ struct KeyCap {
     const char* ascii;
     ImWchar probe;        // codepoint of `symbol` to test; 0 = plain ASCII
 };
-constexpr KeyCap kKeyUp      = {"\xe2\x86\x91", "UP", 0x2191};                 // ↑
-constexpr KeyCap kKeyDown    = {"\xe2\x86\x93", "DN", 0x2193};                 // ↓
+constexpr KeyCap kKeyUp      = {"\xe2\x86\x91", "Up Arrow", 0x2191};
+constexpr KeyCap kKeyDown    = {"\xe2\x86\x93", "Down Arrow", 0x2193};
 #ifdef __APPLE__
 constexpr KeyCap kKeyCommand = {"\xe2\x8c\x98K", "Cmd K", 0x2318};             // ⌘K
-constexpr KeyCap kKeyPane[4] = {{"\xe2\x8c\x98" "1", "Cmd 1", 0x2318},         // ⌘1
-                                {"\xe2\x8c\x98" "2", "Cmd 2", 0x2318},
-                                {"\xe2\x8c\x98" "3", "Cmd 3", 0x2318},
-                                {"\xe2\x8c\x98" "4", "Cmd 4", 0x2318}};
-constexpr KeyCap kKeyRestart = {"\xe2\x8c\x98R", "Cmd R", 0x2318};             // ⌘R
 constexpr KeyCap kKeyAgent   = {"\xe2\x8c\x98,", "Cmd ,", 0x2318};             // ⌘,
 #else
 constexpr KeyCap kKeyCommand = {"Ctrl K", "Ctrl K", 0};
-constexpr KeyCap kKeyRestart = {"Ctrl R", "Ctrl R", 0};
 constexpr KeyCap kKeyAgent   = {"Ctrl ,", "Ctrl ,", 0};
-constexpr KeyCap kKeyPane[4] = {{"Ctrl 1", "Ctrl 1", 0}, {"Ctrl 2", "Ctrl 2", 0},
-                                {"Ctrl 3", "Ctrl 3", 0}, {"Ctrl 4", "Ctrl 4", 0}};
 #endif
 constexpr KeyCap kKeyEscape  = {"Esc", "Esc", 0};
 // The command-line prompt (teal light, as the site draws its carets), not a
@@ -382,7 +374,6 @@ int running_jobs() {
 
 constexpr size_t kLogCap = 500;   // the log keeps the latest lines only
 
-// ⌘1–⌘4 select the rail's sections in this order (kKeyPane).
 constexpr const char* kSectionNames[4] = {"Projects", "Demos", "Instruments", "Sessions"};
 constexpr const char* kSectionIds[4] = {"projects", "demos", "instruments", "sessions"};
 
@@ -836,15 +827,6 @@ void LandingScreen::draw(const Context& ctx) {
     keep_selections(ctx);
 
     const bool popup = any_popup_open();
-    // ⌘1–⌘4 select a section (JetBrains Welcome screen); the same Cmd/Ctrl
-    // chord logic as ⌘K.
-    static const ImGuiKey section_keys[4] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
-    for (int i = 0; i < 4; ++i)
-        if (!popup && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | section_keys[i])) section_ = (Section)i;
-    // ⌘R: the Inspector's Restart, while the selected instrument offers it.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_R) && ctx.loader && section_ == Section::instruments &&
-        ctx.loader->restartable(sel_instrument_))
-        pending_restart_ = sel_instrument_;
     // F2: Open Project, from anywhere on the landing.
     if (ctx.open_project_folder && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !popup) open_dialog_ = true;
     // F4: Attach Session, from anywhere on the landing.
@@ -1061,7 +1043,8 @@ void LandingScreen::draw_command_bar() {
     // ⌘K on macOS, Ctrl+K elsewhere: ImGui swaps Cmd and Ctrl at the event
     // level when io.ConfigMacOSXBehaviors is set (the Apple default), so
     // ImGuiMod_Ctrl is the Command key there and one chord serves both.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K))
+    if (!any_popup_open() && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K) ||
+                             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)))
         focus_command_ = true;
 
     // The rail shows the logo, so the bar starts with the command line.
@@ -1104,6 +1087,11 @@ void LandingScreen::draw_command_bar() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
     remember_item("command:search");
+#ifdef __APPLE__
+    sternbild::item_help("\xe2\x8c\x98" "F");
+#else
+    sternbild::item_help("Ctrl F");
+#endif
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1133,8 +1121,8 @@ void LandingScreen::draw_command_bar() {
     if (!wrap) {
         ImGui::SameLine(0.0f, metric::gap);
         const float avail = ImGui::GetContentRegionAvail().x;
-        const float arrows_w = metric::pad * 1.5f + key_button_width(key(kKeyUp), true) +
-                               key_button_width(key(kKeyDown), true);
+        const float arrows_w = metric::pad * 1.5f + key_button_width("Previous") +
+                               key_button_width("Next");
         updown_fits = avail >= base_w + arrows_w;
         const float block_w = base_w + (updown_fits ? arrows_w : 0.0f);
         if (avail > block_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
@@ -1204,10 +1192,10 @@ void LandingScreen::draw_command_bar() {
                                                             : false;
         const char* none = "no rows to select";
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button(key(kKeyUp), nullptr, any, any ? "Previous item" : none))
+        if (sternbild::key_button(key(kKeyUp), "Previous", any, any ? nullptr : none))
             select_step_ -= 1;
         ImGui::SameLine(0.0f, metric::pad * 0.5f);
-        if (sternbild::key_button(key(kKeyDown), nullptr, any, any ? "Next item" : none))
+        if (sternbild::key_button(key(kKeyDown), "Next", any, any ? nullptr : none))
             select_step_ += 1;
     }
     // esc: clear the filter, as Esc does from the line. With no filter there
@@ -1458,7 +1446,7 @@ void LandingScreen::draw_body(const Context& ctx) {
     ImGui::End();
 }
 
-// The rail shows the app icon, version and section shortcuts. The active
+// The rail shows the app icon, version and section buttons. The active
 // section shares the selection colors of the lists.
 void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1502,7 +1490,6 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         dl->AddText(ImVec2(mn.x + tokens::space::s4, std::floor(mn.y + (kRailRow - th) * 0.5f)),
                     selected || hovered ? col::parchment : col::secondary, kSectionNames[i]);
         ImGui::PopFont();
-        sternbild::item_help(key(kKeyPane[i]));
         y += kRailRow;
     }
 }
@@ -2314,8 +2301,8 @@ void LandingScreen::draw_inspector(const Context& ctx) {
 // row cannot launch, with the reason beside it in faint (honesty: a disabled
 // control says why); one line, cut with an ellipsis, since the STATUS row
 // carries the full text. A quarantined instrument says instead what brings it
-// back: after a C++ exception (the stack unwound, nothing is corrupt) a ⌘R
-// Restart key button that unloads and relaunches it; after a signal (memory
+// back: after a C++ exception (the stack unwound, nothing is corrupt) the
+// Restart button that unloads and relaunches it; after a signal (memory
 // may be corrupt) only a restart of Caliper itself.
 void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
     const InstrumentLoader* loader = ctx.loader;
@@ -2334,7 +2321,7 @@ void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
         // key_button sits on the plate's text baseline, so the two share a
         // line without any offset here.
         ImGui::SameLine(0.0f, metric::gap);
-        if (sternbild::key_button(key(kKeyRestart), "Restart"))
+        if (sternbild::key_button("", "Restart"))
             pending_restart_ = index;
     } else if (e.process && ctx.stop_instrument && e.status != InstrumentStatus::Active) {
         ImGui::SameLine(0.0f, metric::gap);
@@ -2861,7 +2848,7 @@ void draw_host_status_items(const char* renderer_name) {
 // Status bar (VS Code / JetBrains): the machine at a glance, always in the
 // same place: backend, device, memory, what is installed. Facts only: every
 // action is a key button in the command bar or a section, so none appears
-// twice (the sections' ⌘1–⌘4 are the rail's rows, which show the section on click).
+// twice.
 void LandingScreen::draw_status_bar(const Context& ctx) {
     const auto& dev = caliper_host::device_info();
     static const uint64_t total_memory = physical_memory_bytes();
