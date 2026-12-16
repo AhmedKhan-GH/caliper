@@ -95,8 +95,11 @@ OFF_ON_WINDOWS = (
 
 
 def off_on_windows(rel: str) -> bool:
-    # The host also uses these workspace file operations when the builder is off.
+    # The host also uses these workspace file operations when the builder is off,
+    # and the Windows Vulkan producer builds caliper_builder_programs standalone.
     if rel in {"src/builder/workspace_files.cpp", "src/host/builder/demo_files.cpp"}:
+        return False
+    if rel.startswith("src/builder/programs/") and not rel.startswith("src/builder/programs/tests/"):
         return False
     return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in OFF_ON_WINDOWS)
 
@@ -108,12 +111,34 @@ WINDOWS_ONLY = {
     "src/host/device_query_cuda.cpp": "src/host/instrument_loader.cpp",
     "src/host/renderer/cuda_driver.cpp": "src/host/instrument_loader.cpp",
     "src/host/gfx/vulkan_win32.cpp": "src/host/gfx/core.cpp",
+    "src/host/gfx/vulkan_device.cpp": "src/host/gfx/core.cpp",
+    "src/host/gfx/vulkan_backend.cpp": "src/host/gfx/core.cpp",
     "src/host/producer/cuda_storage.cpp": "src/host/gfx/core.cpp",
+    "src/host/producer/cuda_pool.cpp": "src/host/gfx/core.cpp",
+    "src/host/producer/producer_vulkan.cpp": "src/host/producer/tests/test_producer.cpp",
     "src/host/producer/tests/test_cuda_storage.cpp": "src/host/producer/tests/test_producer.cpp",
+    "src/host/producer/tests/test_producer_vulkan.cpp": "src/host/producer/tests/test_producer.cpp",
+    "src/host/gfx/tests/test_vulkan.cpp": "src/host/producer/tests/test_producer.cpp",
+    "python/src/_producer.cpp": "src/host/producer/tests/test_producer.cpp",
     "src/host/live/live_unsupported.cpp": "src/host/live/live_controls.cpp",
     "src/host/renderer/vulkan_renderer.cpp": "src/host/core_lifecycle.cpp",
     "examples/embed_host/main_win32.cpp": "tests/test_embed.cpp",
     "tests/sdk_install_probe/probe.cpp": "tests/test_sugar.cpp",
+}
+WINDOWS_EXTRA_FLAGS = {
+    "src/host/producer/producer_vulkan.cpp": [
+        "-I" + os.path.join(ROOT, "tools/shaders/caliper-wgsl/include"),
+        "-I" + os.path.join(ROOT, "src/builder/include"),
+        "-DCALIPER_PRODUCER_HAVE_WGSL=1",
+        "-DCALIPER_PRODUCER_HAVE_SANDBOX=1",
+    ],
+    "src/host/gfx/tests/test_vulkan.cpp": [
+        "-I" + os.path.join(ROOT, "tools/shaders/caliper-wgsl/include"),
+    ],
+    "python/src/_producer.cpp": [
+        "-I" + os.path.join(ROOT, "python/src"),
+        "-I" + os.path.join(ROOT, "src"),
+    ],
 }
 # tests/sdk_install_probe/no_embed/no_embed.cpp is left out: it is built to fail
 # (an instrument that includes <caliper/embed.h> must not compile).
@@ -155,9 +180,12 @@ specstrings.h sal.h winerror.h winnt.h minwindef.h basetsd.h errhandlingapi.h fi
 heapapi.h libloaderapi.h memoryapi.h namedpipeapi.h profileapi.h securitybaseapi.h stringapiset.h
 GL/gl.h GL/glu.h powerbase.h windowsx.h""".split()
 # Headers the Windows build generates or fetches (FetchContent volk and Vulkan-Headers, glslang
-# SPIR-V headers, the PTX header) and that the macOS build does not have.
+# SPIR-V headers, the PTX header, nanobind Python extension headers) and that the macOS build
+# does not have or keeps outside the repo tree.
 WINDOWS_GENERATED = """volk.h vulkan/vulkan.h vulkan/vulkan_core.h vulkan/vulkan_win32.h
 vulkan/vk_platform.h colormap_spv.h cmap_direct_ptx.h
+nanobind/nanobind.h nanobind/stl/array.h nanobind/stl/optional.h nanobind/stl/pair.h
+nanobind/stl/string.h nanobind/stl/tuple.h nanobind/stl/vector.h
 zlib.h""".split()   # zlib.h: the core build provides zlib on Windows (ZLIB::ZLIB)
 # macOS-only or POSIX-only headers that MSVC lacks.
 POISON = """unistd.h libproc.h pthread.h sched.h semaphore.h dlfcn.h spawn.h poll.h netdb.h dirent.h
@@ -324,7 +352,7 @@ def translation_units(build: str) -> list[tuple[str, list[str], str]]:
         if donor not in by_rel:
             sys.exit(f"the donor {donor} of {rel} is not in compile_commands.json")
         fl, std = flags_of(by_rel[donor], build)
-        units.append((rel, fl, std))
+        units.append((rel, fl + WINDOWS_EXTRA_FLAGS.get(rel, []), std))
     afl, astd = [], "c++17"
     for donor in INSTRUMENT_DONORS:
         if donor not in by_rel:

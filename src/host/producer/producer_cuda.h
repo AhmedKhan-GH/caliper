@@ -1,4 +1,4 @@
-// Private Linux producer interface. Public producer ABI 6 keeps its Metal handle contract.
+// Private CUDA/Vulkan producer interface. Public producer ABI 6 keeps its Metal handle contract.
 #pragma once
 
 #include "producer/caliper_producer.h"
@@ -9,7 +9,7 @@
 
 namespace caliper_gfx { struct VulkanDevice; }
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 
 struct Output {
     std::shared_ptr<CudaAllocation> owner;
@@ -34,4 +34,4 @@ caliper_producer_status read_output(caliper_producer* runtime, uint32_t program,
 caliper_producer_status read_resource(caliper_producer* runtime, uint32_t program, const char* name,
                                       Resource* resource, caliper_producer_error* error);
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda

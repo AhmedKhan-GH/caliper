@@ -1,15 +1,29 @@
+#ifdef _WIN32
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#endif
+
 #include "gfx/vulkan_device.h"
 
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace caliper_gfx {
 namespace {
 
 constexpr auto kHost = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+#ifdef _WIN32
+constexpr auto kForeignHost = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT;
+#endif
 constexpr auto kCoherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+bool is_single_bit(uint32_t mask) noexcept {
+    return mask != 0 && (mask & (mask - 1)) == 0;
+}
 
 bool fail(std::string* error, const char* why, VkResult result = VK_SUCCESS) {
     if (error) {
@@ -29,13 +43,13 @@ VKAPI_ATTR VkBool32 VKAPI_CALL report(VkDebugUtilsMessageSeverityFlagBitsEXT, Vk
 }  // namespace
 
 VulkanDevice::~VulkanDevice() {
-    if (device) vk.vkDestroyDevice(device, nullptr);
-    if (messenger_) destroy_messenger_(instance, messenger_, nullptr);
-    if (instance) destroy_instance_(instance, nullptr);
+    if (device && vk.vkDestroyDevice) vk.vkDestroyDevice(device, nullptr);
+    if (messenger_ && destroy_messenger_) destroy_messenger_(instance, messenger_, nullptr);
+    if (instance && destroy_instance_) destroy_instance_(instance, nullptr);
 }
 
-std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
-                                                 std::string* error, bool validation) {
+std::shared_ptr<VulkanDevice> VulkanDevice::create(const VulkanAdapterMatch* match,
+                                                   std::string* error, bool validation) {
     // This version of volk loads instance functions into global variables. Serialize
     // that step and retain the entry points that a device needs after creation.
     static std::mutex loader;
@@ -45,6 +59,8 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
         fail(error, why, result);
         return {};
     };
+    if (match && match->luid_valid && !is_single_bit(match->node_mask))
+        return reject("The CUDA adapter WDDM node mask must have a single bit set.");
     if (loaded != VK_SUCCESS || volkGetInstanceVersion() < VK_API_VERSION_1_1)
         return reject("The producer needs a Vulkan 1.1 loader.", loaded);
 
@@ -78,6 +94,8 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     volkLoadInstanceOnly(d->instance);
     d->destroy_instance_ = vkDestroyInstance;
     d->external_properties_ = vkGetPhysicalDeviceExternalBufferProperties;
+    if (!vkGetPhysicalDeviceProperties2 || !d->external_properties_)
+        return reject("Vulkan 1.1 physical device property queries are unavailable.");
     if (validation) {
         d->destroy_messenger_ = vkDestroyDebugUtilsMessengerEXT;
         if (!vkCreateDebugUtilsMessengerEXT || !d->destroy_messenger_)
@@ -86,12 +104,38 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
         if (r != VK_SUCCESS) return reject("Vulkan could not start validation.", r);
     }
 
+    uint32_t group_count = 0;
+    if (!vkEnumeratePhysicalDeviceGroups)
+        return reject("Vulkan 1.1 vkEnumeratePhysicalDeviceGroups is unavailable.");
+    r = vkEnumeratePhysicalDeviceGroups(d->instance, &group_count, nullptr);
+    if (r != VK_SUCCESS) return reject("Vulkan could not count physical device groups.", r);
+    std::vector<VkPhysicalDeviceGroupProperties> groups(group_count);
+    for (auto& group : groups) group.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
+    if (group_count > 0) {
+        r = vkEnumeratePhysicalDeviceGroups(d->instance, &group_count, groups.data());
+        if (r != VK_SUCCESS) return reject("Vulkan could not enumerate physical device groups.", r);
+    }
+    const auto is_singleton_group = [&](VkPhysicalDevice phys) -> bool {
+        bool found = false;
+        for (const auto& group : groups) {
+            for (uint32_t p = 0; p < group.physicalDeviceCount; ++p) {
+                if (group.physicalDevices[p] == phys) {
+                    if (group.physicalDeviceCount != 1) return false;
+                    found = true;
+                }
+            }
+        }
+        return found;
+    };
+
     uint32_t n = 0;
     r = vkEnumeratePhysicalDevices(d->instance, &n, nullptr);
     if (r != VK_SUCCESS || !n) return reject("Vulkan found no physical device.", r);
     std::vector<VkPhysicalDevice> devices(n);
     r = vkEnumeratePhysicalDevices(d->instance, &n, devices.data());
     if (r != VK_SUCCESS) return reject("Vulkan could not enumerate physical devices.", r);
+
+    const char* match_failure = nullptr;
     for (uint32_t i = 0; i < n; ++i) {
         VkPhysicalDeviceIDProperties id{};
         id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
@@ -99,44 +143,121 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
         props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
         props.pNext = &id;
         vkGetPhysicalDeviceProperties2(devices[i], &props);
-        if (std::memcmp(id.deviceUUID, uuid.data(), uuid.size()) != 0) continue;
+
+        if (match) {
+            if (std::memcmp(id.deviceUUID, match->uuid.data(), match->uuid.size()) != 0) continue;
+            if (!is_singleton_group(devices[i])) {
+                match_failure = "CUDA interop needs a single-device Vulkan physical device group.";
+                continue;
+            }
+            if (id.deviceLUIDValid == VK_TRUE || match->luid_valid) {
+                if (id.deviceLUIDValid != VK_TRUE || !match->luid_valid ||
+                    std::memcmp(id.deviceLUID, match->luid.data(), match->luid.size()) != 0 ||
+                    id.deviceNodeMask != match->node_mask || !is_single_bit(id.deviceNodeMask)) {
+                    match_failure = "The Vulkan WDDM LUID or single-bit node mask does not match the CUDA adapter.";
+                    continue;
+                }
+            }
+            d->physical = devices[i];
+            d->uuid = match->uuid;
+            d->properties = props.properties;
+            d->singleton_group = true;
+            d->luid_valid = (id.deviceLUIDValid == VK_TRUE);
+            if (d->luid_valid) {
+                std::memcpy(d->luid.data(), id.deviceLUID, d->luid.size());
+                d->node_mask = id.deviceNodeMask;
+            }
+            break;
+        }
+
+        // Pure-Vulkan headless selection: pick the first Vulkan 1.1+ compute-capable device.
+        if (props.properties.apiVersion < VK_API_VERSION_1_1) continue;
+        uint32_t qcount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &qcount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(qcount);
+        if (qcount > 0) vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &qcount, families.data());
+        uint32_t compute_family = qcount;
+        for (uint32_t q = 0; q < qcount; ++q) {
+            if (families[q].queueFlags & VK_QUEUE_COMPUTE_BIT) {
+                compute_family = q;
+                break;
+            }
+        }
+        if (compute_family == qcount) continue;
         d->physical = devices[i];
-        d->uuid = uuid;
+        std::memcpy(d->uuid.data(), id.deviceUUID, d->uuid.size());
         d->properties = props.properties;
+        d->singleton_group = is_singleton_group(devices[i]);
+        d->luid_valid = (id.deviceLUIDValid == VK_TRUE);
+        if (d->luid_valid) {
+            std::memcpy(d->luid.data(), id.deviceLUID, d->luid.size());
+            d->node_mask = id.deviceNodeMask;
+        }
+        d->family = compute_family;
         break;
     }
-    if (!d->physical) return reject("No Vulkan device matches the CUDA device UUID.");
+    if (!d->physical) {
+        if (match) return reject(match_failure ? match_failure : "No Vulkan device matches the CUDA device UUID.");
+        return reject("Vulkan found no compute-capable Vulkan 1.1 physical device.");
+    }
     if (d->properties.apiVersion < VK_API_VERSION_1_1)
         return reject("The matched CUDA device needs Vulkan 1.1.");
-    const char* host = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+
     r = vkEnumerateDeviceExtensionProperties(d->physical, nullptr, &n, nullptr);
     if (r != VK_SUCCESS) return reject("Vulkan could not count device extensions.", r);
     std::vector<VkExtensionProperties> extensions(n);
     r = vkEnumerateDeviceExtensionProperties(d->physical, nullptr, &n, extensions.data());
     if (r != VK_SUCCESS) return reject("Vulkan could not enumerate device extensions.", r);
     const auto supports = [&](const char* name) {
+        if (!name) return false;
         for (uint32_t i = 0; i < n; ++i)
             if (!std::strcmp(extensions[i].extensionName, name)) return true;
         return false;
     };
-    if (!supports(host)) return reject("The matched device lacks VK_EXT_external_memory_host.");
-    const char* enabled[] = {host, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-                             VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
-    d->external_fd = supports(enabled[1]) && supports(enabled[2]);
-    VkPhysicalDeviceExternalMemoryHostPropertiesEXT alignment{};
-    alignment.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
-    VkPhysicalDeviceProperties2 props{};
-    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    props.pNext = &alignment;
-    vkGetPhysicalDeviceProperties2(d->physical, &props);
-    d->host_alignment = alignment.minImportedHostPointerAlignment;
-    if (!d->host_alignment) return reject("Vulkan reported no host allocation alignment.");
+
+    const char* const host_ext = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+    const bool has_host_ext = supports(host_ext);
+    if (match && !has_host_ext)
+        return reject("The matched device lacks VK_EXT_external_memory_host.");
+
+    std::vector<const char*> enabled;
+    if (has_host_ext) {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT alignment{};
+        alignment.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 props{};
+        props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props.pNext = &alignment;
+        vkGetPhysicalDeviceProperties2(d->physical, &props);
+        d->host_alignment = alignment.minImportedHostPointerAlignment;
+        if (match && !d->host_alignment)
+            return reject("Vulkan reported no host allocation alignment.");
+        if (d->host_alignment) enabled.push_back(host_ext);
+    }
+
+#if defined(_WIN32)
+    const char* const ext_mem_name = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+    const char* const ext_sem_name = VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
+#elif defined(__linux__)
+    const char* const ext_mem_name = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+    const char* const ext_sem_name = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+#else
+    const char* const ext_mem_name = nullptr;
+    const char* const ext_sem_name = nullptr;
+#endif
+    d->external_memory = supports(ext_mem_name) && supports(ext_sem_name);
+    if (d->external_memory) {
+        enabled.push_back(ext_mem_name);
+        enabled.push_back(ext_sem_name);
+    }
+
     vkGetPhysicalDeviceMemoryProperties(d->physical, &d->memory_);
-    vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, nullptr);
-    std::vector<VkQueueFamilyProperties> families(n);
-    vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, families.data());
-    while (d->family < n && !(families[d->family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++d->family;
-    if (d->family == n) return reject("The matched Vulkan device has no compute queue.");
+    if (match) {
+        vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, nullptr);
+        std::vector<VkQueueFamilyProperties> families(n);
+        vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, families.data());
+        while (d->family < n && !(families[d->family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++d->family;
+        if (d->family == n) return reject("The matched Vulkan device has no compute queue.");
+    }
     const float priority = 1;
     VkDeviceQueueCreateInfo queue{};
     queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -147,15 +268,58 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     create.queueCreateInfoCount = 1;
     create.pQueueCreateInfos = &queue;
-    create.enabledExtensionCount = d->external_fd ? 3 : 1;
-    create.ppEnabledExtensionNames = enabled;
+    create.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
+    create.ppEnabledExtensionNames = enabled.empty() ? nullptr : enabled.data();
     r = vkCreateDevice(d->physical, &create, nullptr, &d->device);
-    if (r != VK_SUCCESS) return reject("Vulkan could not create the matched compute device.", r);
+    if (r != VK_SUCCESS) return reject("Vulkan could not create the compute device.", r);
     volkLoadDeviceTable(&d->vk, d->device);
-    if (!d->vk.vkGetMemoryHostPointerPropertiesEXT)
-        return reject("Vulkan could not load the external memory query.");
+    if (!d->vk.vkGetBufferMemoryRequirements2)
+        return reject("Vulkan 1.1 vkGetBufferMemoryRequirements2 is unavailable.");
+    if (d->host_alignment && !d->vk.vkGetMemoryHostPointerPropertiesEXT) {
+        if (match) return reject("Vulkan could not load the external memory query.");
+        d->host_alignment = 0;
+    }
+    if (d->external_memory) {
+#if defined(_WIN32)
+        if (!d->vk.vkGetMemoryWin32HandleKHR || !d->vk.vkGetSemaphoreWin32HandleKHR)
+            d->external_memory = false;
+#elif defined(__linux__)
+        if (!d->vk.vkGetMemoryFdKHR || !d->vk.vkGetSemaphoreFdKHR)
+            d->external_memory = false;
+#else
+        d->external_memory = false;
+#endif
+    }
     d->vk.vkGetDeviceQueue(d->device, d->family, 0, &d->queue);
     return d;
+}
+
+std::shared_ptr<VulkanDevice> make_vulkan_device(const VulkanAdapterMatch& match,
+                                                 std::string* error, bool validation) {
+    return VulkanDevice::create(&match, error, validation);
+}
+
+std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
+                                                 const std::array<uint8_t, VK_LUID_SIZE>* luid,
+                                                 uint32_t node_mask,
+                                                 std::string* error, bool validation) {
+    VulkanAdapterMatch match{};
+    match.uuid = uuid;
+    if (luid) {
+        match.luid = *luid;
+        match.node_mask = node_mask;
+        match.luid_valid = true;
+    }
+    return make_vulkan_device(match, error, validation);
+}
+
+std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
+                                                 std::string* error, bool validation) {
+    return make_vulkan_device(uuid, nullptr, 0, error, validation);
+}
+
+std::shared_ptr<VulkanDevice> make_headless_vulkan_device(std::string* error, bool validation) {
+    return VulkanDevice::create(nullptr, error, validation);
 }
 
 VulkanBuffer::VulkanBuffer(VulkanBuffer&& other) noexcept {
@@ -181,7 +345,7 @@ VulkanBuffer::~VulkanBuffer() {
 }
 
 bool VulkanDevice::allocate(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage, std::string* error) {
-    return make_buffer(out, bytes, usage, nullptr, error);
+    return make_buffer(out, bytes, usage, nullptr, kHost, error);
 }
 
 bool VulkanDevice::retain_buffer(VulkanBuffer& out, const ExternalBuffer& ext, std::string* error) {
@@ -200,31 +364,68 @@ bool VulkanDevice::retain_buffer(VulkanBuffer& out, const ExternalBuffer& ext, s
 }
 
 bool VulkanDevice::import_host(VulkanBuffer& out, const ExternalBuffer& ext, std::string* error) {
+    if (!host_alignment || !vk.vkGetMemoryHostPointerPropertiesEXT || !external_properties_)
+        return fail(error, "The Vulkan device lacks host memory import support.");
     if (ext.kind != ExternalKind::HostMemory || !ext.owner || !ext.handle || ext.transient)
         return fail(error, "Vulkan needs a retained host allocation.");
     if (!ext.size || reinterpret_cast<uintptr_t>(ext.handle) % host_alignment || ext.size % host_alignment)
         return fail(error, "The CPU address and allocation size must meet the Vulkan import alignment.");
     if (ext.usage != kStorage) return fail(error, "The producer imports only storage buffers.");
-    return make_buffer(out, ext.size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &ext, error);
+#ifdef _WIN32
+    std::string primary_error;
+    if (make_buffer(out, ext.size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &ext, kHost, &primary_error))
+        return true;
+    std::string foreign_error;
+    if (make_buffer(out, ext.size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &ext, kForeignHost, &foreign_error))
+        return true;
+    if (error) {
+        if (!primary_error.empty() && !foreign_error.empty()) {
+            *error = "HOST_ALLOCATION_BIT_EXT failed: " + primary_error +
+                     "; HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT failed: " + foreign_error;
+        } else {
+            *error = !primary_error.empty() ? primary_error : foreign_error;
+        }
+    }
+    return false;
+#else
+    return make_buffer(out, ext.size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &ext, kHost, error);
+#endif
 }
 
 bool VulkanDevice::make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage,
-                               const ExternalBuffer* ext, std::string* error) {
+                               const ExternalBuffer* ext, VkExternalMemoryHandleTypeFlagBits host_handle_type,
+                               std::string* error) {
     VkExternalMemoryBufferCreateInfo external{};
     external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
-    external.handleTypes = kHost;
+    external.handleTypes = host_handle_type;
+    uint32_t host_memory_type_bits = ~uint32_t(0);
     if (ext) {
+        if (!external_properties_)
+            return fail(error, "Vulkan 1.1 external buffer properties query is unavailable.");
         VkPhysicalDeviceExternalBufferInfo query{};
         query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
         query.usage = usage;
-        query.handleType = kHost;
+        query.handleType = host_handle_type;
         VkExternalBufferProperties result{};
         result.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
         external_properties_(physical, &query, &result);
         const auto& p = result.externalMemoryProperties;
-        if (!(p.compatibleHandleTypes & kHost) || !(p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+        if (!(p.compatibleHandleTypes & host_handle_type) ||
+            !(p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
             (p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
             return fail(error, "The Vulkan device cannot import host storage for this usage.");
+        VkMemoryHostPointerPropertiesEXT host_props{};
+        host_props.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+        const VkResult probe = vk.vkGetMemoryHostPointerPropertiesEXT(device, host_handle_type, ext->handle, &host_props);
+        if (probe != VK_SUCCESS) return fail(error, "Vulkan refused this host pointer.", probe);
+        host_memory_type_bits = host_props.memoryTypeBits;
+        uint32_t coherent_type = 0;
+        while (coherent_type < memory_.memoryTypeCount &&
+               (!(host_memory_type_bits & (1u << coherent_type)) ||
+                (memory_.memoryTypes[coherent_type].propertyFlags & kCoherent) != kCoherent))
+            ++coherent_type;
+        if (coherent_type == memory_.memoryTypeCount)
+            return fail(error, "No coherent host-visible memory type fits this host pointer.");
     }
     VulkanBuffer b;
     b.device_ = this;
@@ -245,6 +446,8 @@ bool VulkanDevice::make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUs
     VkBufferMemoryRequirementsInfo2 query{};
     query.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
     query.buffer = b.buffer;
+    if (!vk.vkGetBufferMemoryRequirements2)
+        return fail(error, "Vulkan 1.1 vkGetBufferMemoryRequirements2 is unavailable.");
     vk.vkGetBufferMemoryRequirements2(device, &query, &req);
     VkMemoryAllocateInfo alloc{};
     alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -255,13 +458,9 @@ bool VulkanDevice::make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUs
     if (ext) {
         if (dedicated.requiresDedicatedAllocation || alloc.allocationSize > ext->size)
             return fail(error, "Vulkan needs a dedicated allocation or more bytes than this mapping supplies.");
-        VkMemoryHostPointerPropertiesEXT p{};
-        p.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
-        r = vk.vkGetMemoryHostPointerPropertiesEXT(device, kHost, ext->handle, &p);
-        if (r != VK_SUCCESS) return fail(error, "Vulkan refused this host pointer.", r);
-        types &= p.memoryTypeBits;
+        types &= host_memory_type_bits;
         host.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
-        host.handleType = kHost;
+        host.handleType = host_handle_type;
         host.pHostPointer = ext->handle;
         alloc.pNext = &host;
         alloc.allocationSize = ext->size;

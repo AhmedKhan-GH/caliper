@@ -1,4 +1,4 @@
-// Private CUDA storage for the Linux producer. This header adds no public ABI.
+// Private CUDA storage for the Vulkan producer. This header adds no public ABI.
 #pragma once
 
 #include "producer/caliper_producer.h"
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 
 class CudaPoolSegment;
 
@@ -84,6 +84,10 @@ public:
 
     int device_ordinal() const;
     const std::array<uint8_t, 16>& uuid() const;
+    bool unified_memory() const noexcept;
+    bool luid_valid() const noexcept;
+    const std::array<uint8_t, 8>& luid() const noexcept;
+    uint32_t node_mask() const noexcept;
     std::shared_ptr<CudaAllocation> allocate(uint64_t logical_bytes, uint64_t host_alignment,
                                             std::string* error);
     // The caller verifies the segment's device, UUID and CUDA range before registration.
@@ -116,4 +120,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda

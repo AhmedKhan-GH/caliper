@@ -13,7 +13,7 @@
 #include <utility>
 
 namespace {
-using namespace caliper_producer_linux;
+using namespace caliper_producer_cuda;
 
 CudaAllocationInfo allocation(uint64_t bytes = 4096) {
     CudaAllocationInfo info;
@@ -244,5 +244,32 @@ TEST_CASE("Win32Handle ownership and CUDA runtime loader behave safely on Window
         CHECK_FALSE(static_cast<bool>(CudaStorage::create(0, &error)));
         CHECK_FALSE(error.empty());
     }
+}
+
+TEST_CASE("Win32 virtual memory helpers return aligned zeroed pages") {
+    const uint64_t granularity = caliper_gfx::win32_allocation_granularity();
+    REQUIRE(granularity >= 4096);
+    CHECK((granularity & (granularity - 1)) == 0);
+
+    CHECK(caliper_gfx::win32_virtual_alloc(0) == nullptr);
+    caliper_gfx::win32_virtual_free(nullptr);
+
+    void* pages = caliper_gfx::win32_virtual_alloc(static_cast<std::size_t>(granularity));
+    REQUIRE(pages != nullptr);
+    CHECK(reinterpret_cast<uintptr_t>(pages) % granularity == 0);
+    auto* bytes = static_cast<uint8_t*>(pages);
+    bool all_zero = true;
+    for (uint64_t i = 0; i < granularity; ++i) {
+        if (bytes[i] != 0) {
+            all_zero = false;
+            break;
+        }
+    }
+    CHECK(all_zero);
+    bytes[0] = 0x5au;
+    bytes[granularity - 1] = 0xa5u;
+    CHECK(bytes[0] == 0x5au);
+    CHECK(bytes[granularity - 1] == 0xa5u);
+    caliper_gfx::win32_virtual_free(pages);
 }
 #endif

@@ -23,7 +23,7 @@
 #include "producer/caliper_producer_derive.h"
 
 #if defined(CALIPER_PRODUCER_VULKAN)
-#include "producer/producer_linux.h"
+#include "producer/producer_cuda.h"
 #include "producer/cuda_pool.h"
 #include "gfx/vulkan_device.h"
 #endif
@@ -161,9 +161,9 @@ nb::object output_capsule(id<MTLBuffer> buffer, uint64_t byte_offset, bool metal
 
 #else
 
-using caliper_producer_linux::CudaAllocation;
-using caliper_producer_linux::CudaStorage;
-using caliper_producer_linux::CudaTensorView;
+using caliper_producer_cuda::CudaAllocation;
+using caliper_producer_cuda::CudaStorage;
+using caliper_producer_cuda::CudaTensorView;
 
 struct CudaDeviceState {
     std::shared_ptr<CudaStorage> storage;
@@ -212,7 +212,8 @@ std::shared_ptr<CudaDeviceState> cuda_state(int ordinal) {
     // Host allocations survive device loss. Existing pools keep their original device.
     auto storage = previous == devices.end() ? CudaStorage::create(ordinal, &error) : (*previous)->storage;
     if (!storage) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
-    auto device = caliper_gfx::make_vulkan_device(storage->uuid(), &error);
+    auto device = caliper_gfx::make_vulkan_device(
+        storage->uuid(), storage->luid_valid() ? &storage->luid() : nullptr, storage->node_mask(), &error);
     if (!device) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
     auto state = std::make_shared<CudaDeviceState>();
     state->storage = std::move(storage);
@@ -301,7 +302,7 @@ void* cuda_pool_allocate(size_t bytes, int ordinal, void*) noexcept {
             if (!state->error.empty() || !registry.error.empty()) return nullptr;
         }
         std::string error;
-        auto segment = caliper_producer_linux::CudaPoolSegment::create(state->cuda->device, ordinal, bytes, &error);
+        auto segment = caliper_producer_cuda::CudaPoolSegment::create(state->cuda->device, ordinal, bytes, &error);
         if (!segment) throw std::runtime_error(error);
         if (segment->device() != state->cuda->device->device || !segment->cuda_base() ||
             segment->size() < bytes || segment->cuda_base() > std::numeric_limits<uint64_t>::max() - segment->size())
@@ -458,7 +459,7 @@ uint64_t cuda_generation(nb::object tensor) {
     nb::object capsule = cuda_capsule_of(std::move(tensor));
     CudaTensorView view = cuda_view(*tensor_of_capsule(capsule));
     auto state = cuda_state(view.device_ordinal);
-    caliper_producer_linux::CudaImport imported;
+    caliper_producer_cuda::CudaImport imported;
     std::string error;
     if (!state->storage->resolve(view, retain_capsule(capsule),
                                 state->device->properties.limits.minStorageBufferOffsetAlignment,
@@ -589,7 +590,7 @@ public:
         ready(view.device_ordinal);
         uint32_t handle = 0;
         caliper_producer_error e{};
-        const auto s = caliper_producer_linux::import_tensor(rt_, name.c_str(), view,
+        const auto s = caliper_producer_cuda::import_tensor(rt_, name.c_str(), view,
                                                             retain_capsule(capsule), &handle, &e);
         if (s != CALIPER_PRODUCER_OK) {
             ++imports_refused_;
@@ -792,9 +793,9 @@ public:
     nb::tuple resource(uint32_t program, const std::string& name) {
         alive();
 #if defined(CALIPER_PRODUCER_VULKAN)
-        caliper_producer_linux::Resource resource;
+        caliper_producer_cuda::Resource resource;
         caliper_producer_error e{};
-        const auto status = caliper_producer_linux::read_resource(rt_, program, name.c_str(), &resource, &e);
+        const auto status = caliper_producer_cuda::read_resource(rt_, program, name.c_str(), &resource, &e);
         if (status != CALIPER_PRODUCER_OK) raise(status, e);
         const auto& o = resource.metadata;
         nb::bytes data(resource.bytes.empty() ? "" : reinterpret_cast<const char*>(resource.bytes.data()),
@@ -871,9 +872,9 @@ public:
         if (!cuda && device != "cpu")
             raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramOutputMismatch,
                   "device is 'cuda' or 'cpu'.");
-        caliper_producer_linux::Output output;
+        caliper_producer_cuda::Output output;
         caliper_producer_error e{};
-        const auto status = caliper_producer_linux::read_output(rt_, program, name.c_str(), &output, &e);
+        const auto status = caliper_producer_cuda::read_output(rt_, program, name.c_str(), &output, &e);
         if (status != CALIPER_PRODUCER_OK) raise(status, e);
         const auto& o = output.metadata;
 #else
@@ -999,7 +1000,7 @@ private:
         }
         cuda_ = cuda_state(ordinal >= 0 ? ordinal : 0);
         caliper_producer_error error{};
-        const auto status = caliper_producer_linux::create(cuda_->storage, cuda_->device, &rt_, &error);
+        const auto status = caliper_producer_cuda::create(cuda_->storage, cuda_->device, &rt_, &error);
         if (status != CALIPER_PRODUCER_OK) raise(status, error);
 #else
         (void)ordinal;
@@ -1028,7 +1029,7 @@ NB_MODULE(_producer, m) {
     m.attr("ABI_VERSION") = caliper_producer_abi_version();
 #if defined(CALIPER_PRODUCER_VULKAN)
     m.def("cuda_empty", &cuda_empty, nb::arg("shape"), nb::arg("dtype"), nb::arg("device_index") = 0,
-          "Allocate a CUDA holder that the Linux producer can import in place.");
+          "Allocate a CUDA holder that the Vulkan producer can import in place.");
     m.def("cuda_generation", &cuda_generation, nb::arg("tensor"),
           "Validate a CUDA view and return its allocation generation.");
     m.def("collect_cuda", &collect_cuda, "Drain and release retired allocations on their owner thread.");

@@ -83,6 +83,35 @@ bool process_handle_count(uint32_t* out_count) noexcept {
 #endif
 }
 
+uint64_t win32_allocation_granularity() noexcept {
+#ifdef _WIN32
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    return static_cast<uint64_t>(info.dwAllocationGranularity);
+#else
+    return 0;
+#endif
+}
+
+void* win32_virtual_alloc(std::size_t bytes) noexcept {
+#ifdef _WIN32
+    if (bytes == 0) return nullptr;
+    return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    (void)bytes;
+    return nullptr;
+#endif
+}
+
+void win32_virtual_free(void* address) noexcept {
+#ifdef _WIN32
+    if (address == nullptr) return;
+    VirtualFree(address, 0, MEM_RELEASE);
+#else
+    (void)address;
+#endif
+}
+
 Win32Handle export_memory_win32_handle(const VolkDeviceTable& vk, VkDevice device,
                                        VkDeviceMemory memory,
                                        VkExternalMemoryHandleTypeFlagBits handle_type,

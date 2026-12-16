@@ -1179,6 +1179,19 @@ if(CALIPER_WITH_BUILDER)
     include(src/host/builder/builder_pane.cmake)
 endif()
 
+# Standalone caliper_builder_programs for Vulkan producer and win_amd64 wheel
+# builds when CALIPER_WITH_BUILDER is OFF (the default on Windows).
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND CALIPER_WITH_VULKAN
+   AND NOT TARGET caliper_builder_programs)
+    caliper_fetch_nlohmann_json()
+    set(CALIPER_BUILDER_INCLUDE_ROOT "${CMAKE_SOURCE_DIR}/src/builder/include")
+    if(NOT COMMAND caliper_builder_add_tests)
+        macro(caliper_builder_add_tests)
+        endmacro()
+    endif()
+    add_subdirectory(src/builder/programs)
+endif()
+
 # The producer runtime of GPU programs (src/host/producer, caliper_producer.h,
 # design/gpu-programs.md), which the native module caliper._producer links, with
 # its tests.

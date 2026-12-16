@@ -9,6 +9,7 @@
 #endif
 #include <vulkan/vulkan_core.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -73,6 +74,15 @@ void* current_module_handle() noexcept;
 
 // Queries GetProcessHandleCount for the current process.
 bool process_handle_count(uint32_t* out_count) noexcept;
+
+// Returns SYSTEM_INFO::dwAllocationGranularity (64 KiB on Windows), or 0 on non-Win32.
+uint64_t win32_allocation_granularity() noexcept;
+
+// Allocates zero-initialized read/write virtual pages via VirtualAlloc.
+void* win32_virtual_alloc(std::size_t bytes) noexcept;
+
+// Releases an allocation returned by win32_virtual_alloc via VirtualFree. No-op on nullptr.
+void win32_virtual_free(void* address) noexcept;
 
 // Exports a Vulkan memory object as an owned Win32 NT handle via vkGetMemoryWin32HandleKHR.
 Win32Handle export_memory_win32_handle(const VolkDeviceTable& vk, VkDevice device,

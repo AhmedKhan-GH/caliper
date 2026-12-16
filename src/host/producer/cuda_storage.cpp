@@ -12,9 +12,11 @@
 
 #if defined(__linux__)
 #include <unistd.h>
+#elif defined(_WIN32)
+#include "gfx/vulkan_win32.h"
 #endif
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 namespace {
 
 bool fail(std::string* error, std::string message) {
@@ -35,6 +37,14 @@ bool multiply(uint64_t a, uint64_t b, uint64_t* out) {
 }
 
 bool power_of_two(uint64_t value) { return value && !(value & (value - 1)); }
+
+void free_host_pages(void* address) noexcept {
+#if defined(_WIN32)
+    caliper_gfx::win32_virtual_free(address);
+#else
+    std::free(address);
+#endif
+}
 
 uint32_t element_bytes(uint32_t dtype) {
     switch (dtype) {
@@ -143,6 +153,10 @@ struct CudaStorage::Impl {
     cu::CUcontext context = nullptr;
     int ordinal = -1;
     std::array<uint8_t, 16> uuid{};
+    bool unified_memory = false;
+    std::array<uint8_t, 8> luid{};
+    uint32_t node_mask = 0;
+    bool luid_valid = false;
     std::thread::id thread = std::this_thread::get_id();
     struct AllocationRecord {
         std::weak_ptr<CudaAllocation> owner;
@@ -181,9 +195,10 @@ std::shared_ptr<CudaStorage> CudaStorage::create(int device_ordinal, std::string
     impl->driver = &driver;
     impl->ordinal = device_ordinal;
     if (!cuda_ok(driver, driver.cuDeviceGet(&impl->device, device_ordinal), "cuDeviceGet", error)) return {};
-    // The first three attributes are the Linux shared physical pool contract.
-    const int attributes[] = {18, 88, 100, 19, 41, 99};
-    for (const int attribute : attributes) {
+    // Require host-mapped unified virtual addressing and host registration on all platforms.
+    // CU_DEVICE_ATTRIBUTE_{CAN_MAP_HOST_MEMORY=19, UNIFIED_ADDRESSING=41, HOST_REGISTER_SUPPORTED=99}.
+    const int required_attributes[] = {19, 41, 99};
+    for (const int attribute : required_attributes) {
         int value = 0;
         if (!cuda_ok(driver, driver.cuDeviceGetAttribute(&value, attribute, impl->device),
                      "cuDeviceGetAttribute", error)) return {};
@@ -192,9 +207,45 @@ std::shared_ptr<CudaStorage> CudaStorage::create(int device_ordinal, std::string
             return {};
         }
     }
+    // Probe unified-memory flags separately; discrete WDDM GPUs return 0 for {18, 88, 100}.
+    // CU_DEVICE_ATTRIBUTE_{INTEGRATED=18, PAGEABLE_MEMORY_ACCESS=88,
+    //                      PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES=100}.
+    bool unified = true;
+    const int unified_attributes[] = {18, 88, 100};
+    for (const int attribute : unified_attributes) {
+        int value = 0;
+        if (driver.cuDeviceGetAttribute(&value, attribute, impl->device) != cu::CUDA_SUCCESS || value != 1) {
+            unified = false;
+        }
+    }
+    impl->unified_memory = unified;
     cu::CUuuid uuid{};
     if (!cuda_ok(driver, driver.cuDeviceGetUuid(&uuid, impl->device), "cuDeviceGetUuid", error)) return {};
     std::memcpy(impl->uuid.data(), uuid.bytes, impl->uuid.size());
+    if (driver.cuDeviceGetLuid != nullptr) {
+        char raw_luid[8] = {};
+        unsigned int raw_node_mask = 0;
+        const cu::CUresult luid_result = driver.cuDeviceGetLuid(raw_luid, &raw_node_mask, impl->device);
+        if (luid_result == cu::CUDA_SUCCESS) {
+            if (raw_node_mask == 0 || (raw_node_mask & (raw_node_mask - 1)) != 0) {
+                fail(error, "The CUDA device reported a multi-node or empty WDDM node mask.");
+                return {};
+            }
+            std::memcpy(impl->luid.data(), raw_luid, impl->luid.size());
+            impl->node_mask = static_cast<uint32_t>(raw_node_mask);
+            impl->luid_valid = true;
+        } else {
+#if defined(_WIN32)
+            cuda_ok(driver, luid_result, "cuDeviceGetLuid", error);
+            return {};
+#endif
+        }
+    } else {
+#if defined(_WIN32)
+        fail(error, "The CUDA driver does not provide cuDeviceGetLuid on Windows.");
+        return {};
+#endif
+    }
     if (!cuda_ok(driver, driver.cuDevicePrimaryCtxRetain(&impl->context, impl->device),
                  "cuDevicePrimaryCtxRetain", error)) return {};
     return std::shared_ptr<CudaStorage>(new CudaStorage(std::move(impl)));
@@ -202,6 +253,10 @@ std::shared_ptr<CudaStorage> CudaStorage::create(int device_ordinal, std::string
 
 int CudaStorage::device_ordinal() const { return impl_->ordinal; }
 const std::array<uint8_t, 16>& CudaStorage::uuid() const { return impl_->uuid; }
+bool CudaStorage::unified_memory() const noexcept { return impl_->unified_memory; }
+bool CudaStorage::luid_valid() const noexcept { return impl_->luid_valid; }
+const std::array<uint8_t, 8>& CudaStorage::luid() const noexcept { return impl_->luid; }
+uint32_t CudaStorage::node_mask() const noexcept { return impl_->node_mask; }
 
 bool CudaStorage::check_thread(std::string* error) const {
     if (std::this_thread::get_id() != impl_->thread)
@@ -231,14 +286,18 @@ bool CudaStorage::range_available(uint64_t cuda_base, uint64_t bytes, std::strin
 std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, uint64_t host_alignment,
                                                    std::string* error) {
     if (!check_thread(error) || !collect(error)) return {};
+#if defined(__linux__) || defined(_WIN32)
 #if defined(__linux__)
     const long page_size = sysconf(_SC_PAGESIZE);
-    if (!logical_bytes || !power_of_two(host_alignment) || page_size <= 0 ||
-        !power_of_two(uint64_t(page_size))) {
+    const uint64_t granularity = page_size > 0 ? uint64_t(page_size) : 0;
+#else
+    const uint64_t granularity = caliper_gfx::win32_allocation_granularity();
+#endif
+    if (!logical_bytes || !power_of_two(host_alignment) || !power_of_two(granularity)) {
         fail(error, "The CUDA host allocation size or alignment is invalid.");
         return {};
     }
-    const uint64_t alignment = std::max(host_alignment, uint64_t(page_size));
+    const uint64_t alignment = std::max(host_alignment, granularity);
     uint64_t allocation_bytes = 0;
     if (!add(logical_bytes, alignment - 1, &allocation_bytes) ||
         (allocation_bytes &= ~(alignment - 1)) > std::numeric_limits<size_t>::max() ||
@@ -247,12 +306,25 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
         return {};
     }
     void* host = nullptr;
+#if defined(__linux__)
     if (posix_memalign(&host, size_t(alignment), size_t(allocation_bytes)) != 0) {
         fail(error, "The CUDA host allocation failed.");
         return {};
     }
-    std::unique_ptr<void, decltype(&std::free)> host_guard(host, &std::free);
+    std::unique_ptr<void, decltype(&free_host_pages)> host_guard(host, &free_host_pages);
     std::memset(host, 0, size_t(allocation_bytes));
+#else
+    host = caliper_gfx::win32_virtual_alloc(size_t(allocation_bytes));
+    if (!host) {
+        fail(error, "The CUDA host allocation failed.");
+        return {};
+    }
+    std::unique_ptr<void, decltype(&free_host_pages)> host_guard(host, &free_host_pages);
+    if (reinterpret_cast<uintptr_t>(host) % alignment != 0) {
+        fail(error, "The Windows virtual allocation did not meet the required host alignment.");
+        return {};
+    }
+#endif
     CudaAllocationInfo info{host, 0, allocation_bytes, impl_->next_generation++, impl_->ordinal, impl_->uuid};
     auto* raw = new CudaAllocation(info, shared_from_this());
     host_guard.release();
@@ -283,7 +355,7 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
 #else
     (void)logical_bytes;
     (void)host_alignment;
-    fail(error, "Registered producer storage requires Linux.");
+    fail(error, "Registered CUDA host storage requires Linux or Windows.");
     return {};
 #endif
 }
@@ -367,7 +439,7 @@ bool CudaStorage::collect(std::string* error) {
         if (found != impl_->allocations.end() && found->second.generation == retired->info_.generation &&
             found->second.owner.expired())
             impl_->allocations.erase(found);
-        if (!retired->info_.segment) std::free(retired->info_.host_base);
+        if (!retired->info_.segment) free_host_pages(retired->info_.host_base);
         {
             std::lock_guard<std::mutex> lock(impl_->retired_mutex);
             impl_->retired_bytes -= retired->info_.allocation_bytes;
@@ -441,4 +513,4 @@ bool CudaStorage::copy_to_host(const std::shared_ptr<CudaAllocation>& allocation
         "cuMemcpyDtoH", error);
 }
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda
