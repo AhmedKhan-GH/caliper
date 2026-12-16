@@ -15,6 +15,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -43,6 +44,7 @@ APPROVALS = (["approve blueprint.new mcp", "approve run.start mcp", "approve run
              + ["approve panel.create mcp"] * 3 + ["approve source.add mcp"] * 2
              + ["approve piece.update mcp"] * 2 + ["approve program.create mcp"] * 5)
 LOSS = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
+LOSS_SAMPLES = 5
 
 
 class Fail(Exception):
@@ -332,8 +334,25 @@ class Check:
     def runs(self):
         return {r["id"]: r for r in self.mcp.body("run_list", {}).get("runs", [])}
 
+    def run_state(self):
+        return self.mcp.body("run_state", {"run": self.run})
+
     def step_of_run(self):
-        return self.mcp.body("run_state", {"run": self.run}).get("step") or 0
+        return self.run_state().get("step") or 0
+
+    def run_pause(self, op):
+        """Approve one request and wait for the model to publish the requested state."""
+        before = self.step_of_run() if op == "step" else 0
+        with (self.work / "approvals.txt").open("a") as decisions:
+            decisions.write("approve run.pause mcp\n")
+        self.mcp.body("run_pause", {"run": self.run, "op": op})
+        expected = "running" if op == "resume" else "paused"
+
+        def acknowledged():
+            run = self.run_state()
+            return run["state"] == expected and (run.get("step") or 0) > before
+
+        self.until(f"the run acknowledges {op} as {expected}", acknowledged)
 
     def wait_run_exit(self, run):
         self.run = None
@@ -362,12 +381,13 @@ class Check:
                 out.append((int(m.group(1)), float(m.group(2))))
         return out
 
-    def loss_after(self, step, count=5):
-        """The first `count` losses that the run printed after `step`, once it printed them."""
-        def enough():
+    def loss_after(self, step):
+        """Step the paused run until it prints the loss samples for this phase."""
+        while True:
             got = [x for x in self.losses() if x[0] > step]
-            return got[:count] if len(got) >= count else None
-        return self.until(f"{count} losses after step {step}", enough)
+            if len(got) >= LOSS_SAMPLES:
+                return got[:LOSS_SAMPLES]
+            self.run_pause("step")
 
     def wait_draw(self, program, *, step=None, after=None):
         def drawn():
@@ -454,23 +474,28 @@ class Check:
         names = [p.get("point") for p in pts.get("points", [])]
         if w["point"] not in names:
             raise Fail(f"intervene_points lacks {w['point']}: {names[:20]}")
-        min_step = w.get("min_step", 0)
-        if min_step > 0:
-            self.until(f"run reaches step {min_step} before ablation", lambda: self.step_of_run() >= min_step)
-        base = self.loss_after(self.step_of_run(), 5)
+        # Ablation leaves only the classifier bias. Uniform predictions on ten digits have loss log(10).
+        ready_loss = math.log(10) / w["raise_factor"]
+        while True:
+            base = self.losses()[-LOSS_SAMPLES:]
+            if len(base) == LOSS_SAMPLES and all(loss < ready_loss for _, loss in base):
+                break
+            self.run_pause("step")
         self.read_events()
         before = self.cursor
         m.body("intervene_set", {"point": w["point"], "op": "ablate"})
         on = self.event("the ablation applied", {"kind": "run", "change": "intervene", "point": w["point"],
-                                                  "op": "ablate"}, after=before)
+                                                 "op": "ablate"}, after=before)
         on_step = on.get("step") or self.step_of_run()
-        during = self.loss_after(on_step, 5)
+        during = self.loss_after(on_step)
         self.capture(w["capture"])
+        self.read_events()
+        before = self.cursor
         m.body("intervene_clear", {"point": w["point"]})
         off = self.event("the ablation cleared", {"kind": "run", "change": "intervene", "point": w["point"],
-                                                   "op": None}, after=on["seq"])
+                                                  "op": None}, after=before)
         off_step = off.get("step") or self.step_of_run()
-        after = self.loss_after(off_step, 5)
+        after = self.loss_after(off_step)
         mean = lambda xs: sum(v for _, v in xs) / len(xs)
         res = {"mean_before": mean(base), "mean_during": mean(during), "mean_after": mean(after),
                "on_step": on_step, "off_step": off_step}
@@ -533,9 +558,18 @@ class Check:
             return
         if "wait_program" in s:
             w = s["wait_program"]
-            st = self.until(f"{w['id']} is {w['states']}",
-                            lambda: (lambda x: x if x and x.get("state") in w["states"] and
-                                     (x.get("runs") or 0) >= w["runs"] else None)(self.status(w["id"])),
+
+            def published(after=None):
+                status = self.status(w["id"])
+                if not status or status.get("state") not in w["states"]:
+                    return None
+                step = status.get("last_step")
+                return status if step is not None and (after is None or step > after) else None
+
+            first = self.until(f"{w['id']} publishes its output", published, program=w["id"])
+            if self.run_state()["state"] == "paused":
+                self.run_pause("step")
+            st = self.until(f"{w['id']} publishes a later step", lambda: published(first["last_step"]),
                             program=w["id"])
             self.result[name] = st
             return
@@ -640,6 +674,9 @@ class Check:
             left = [p for p in sorted(self.pids) if alive(p)]
             if left:
                 raise Fail(f"child processes are left after the run exited: {left}")
+            return
+        if s.get("tool") == "run_pause":
+            self.run_pause(s["arguments"]["op"])
             return
         args = self.with_wgsl(s, dict(s.get("arguments", {})))
         if s["tool"] == "run_start":
