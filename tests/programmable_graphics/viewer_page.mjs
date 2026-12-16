@@ -79,6 +79,31 @@ export function installPanelPixelProbe({ rectKey, tolerance }) {
   };
 }
 
+// Record the adapter that creates the page module's WebGPU device.
+function installAdapterProbe() {
+  if (!globalThis.GPUAdapter) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    const { vendor, architecture, device: id, description, isFallbackAdapter } = this.info;
+    window.__viewerAdapter = { vendor, architecture, device: id, description, isFallbackAdapter };
+    return device;
+  };
+}
+
+async function readLinuxAdapter(page, project) {
+  const adapter = await page.evaluate(() => window.__viewerAdapter ?? null);
+  const hardware = project === 'webgpu';
+  const matches = hardware
+    ? adapter?.vendor === 'nvidia' && adapter.isFallbackAdapter === false
+    : adapter?.isFallbackAdapter === true && /swiftshader/i.test(adapter.architecture);
+  if (!matches) {
+    const expected = hardware ? 'a hardware NVIDIA adapter' : 'the SwiftShader adapter';
+    throw new Error(`Expected ${expected}, got ${JSON.stringify(adapter)}`);
+  }
+  return adapter;
+}
+
 async function readPrograms(page, out) {
   await page.waitForFunction(() => {
     const programs = window.caliperBlueprint?.debugState().page.programs ?? [];
@@ -149,10 +174,14 @@ async function main() {
   const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
   const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
   const session = process.argv.includes('--session');
+  const linux = process.platform === 'linux';
   const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
   const flags = {
-    webgpu: ['--enable-unsafe-webgpu', '--use-angle=metal'],
-    swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader'],
+    webgpu: linux
+      ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=vulkan', '--disable-vulkan-surface']
+      : ['--enable-unsafe-webgpu', '--use-angle=metal'],
+    swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader',
+      ...(linux ? ['--use-webgpu-adapter=swiftshader'] : [])],
   }[project];
   const input = arg('url') ? null : createInterface({ input: process.stdin, crlfDelay: Infinity });
   const messages = input?.[Symbol.asyncIterator]();
@@ -172,11 +201,13 @@ async function main() {
     page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
+    if (linux && mode !== 'not-open') await page.addInitScript(installAdapterProbe);
     await page.goto(url);
     if (mode === 'not-open') {
       await readNotOpen(page, out);
     } else {
       await readPrograms(page, out);
+      if (linux) out.adapter = await readLinuxAdapter(page, project);
       if (verifySession) out.session = await verifySession(instrument, true);
       if (mode === 'session') {
         emit({ ...out, console: lines.slice(-20) });

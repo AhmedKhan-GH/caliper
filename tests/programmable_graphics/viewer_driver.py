@@ -115,7 +115,7 @@ def check_programs(project, got):
         n = (got.get("counts") or {}).get(panel, 0)
         if n < MIN_PIXELS:
             raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
-    return {k: got.get(k) for k in ("counts", "programs", "session") if k in got}
+    return {k: got.get(k) for k in ("counts", "programs", "session", "adapter") if k in got}
 
 
 def check_not_open(got):
@@ -126,12 +126,12 @@ def check_not_open(got):
     return got
 
 
-def build(r, c):
+def build(r, c, device):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
-        "args": ["--device", "mps", "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
+        "args": ["--device", device, "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
     })
     c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
     c.until("the run is running and attached",
@@ -210,13 +210,19 @@ for name in sys.argv[1:]:
         raise Skip(detail)
     if pre.returncode != 0:
         raise Fail(f"Python dependency check failed (exit {pre.returncode}): {detail}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+    if sys.platform == "linux":
+        device = "cuda"
+        available = "torch.cuda.is_available()"
+    else:
+        device = "mps"
+        available = "torch.backends.mps.is_available()"
+    gpu = subprocess.run([a.python, "-c", f"import torch; raise SystemExit(0 if {available} else 3)"],
                          env=env, capture_output=True, text=True)
     if gpu.returncode == 3:
-        raise Skip("PyTorch MPS is unavailable on this machine")
+        raise Skip(f"PyTorch {device.upper()} is unavailable on this machine")
     if gpu.returncode != 0:
         detail = gpu.stderr.strip() or gpu.stdout.strip()
-        raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
+        raise Fail(f"PyTorch {device.upper()} probe failed (exit {gpu.returncode}): {detail}")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     work.mkdir(parents=True, mode=0o700)
@@ -265,7 +271,7 @@ for name in sys.argv[1:]:
         c = gp.Check(mcp, ws, work, work / "captures", HERE)
         c.app, c.mcp_path = a.app, a.mcp
         r = d.Run(c, approvals, transcript)
-        saved_id = build(r, c)
+        saved_id = build(r, c, device)
         if not a.session:
             url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for i, project in enumerate(projects):
