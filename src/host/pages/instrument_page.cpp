@@ -38,15 +38,7 @@ CaliperHost instrument_host_proto() {
     return proto;
 }
 
-bool begin_page_bar() {
-    const float bar_pad_y =
-        (sternbild::metric::command_bar - ImGui::GetFontSize()) * 0.5f;
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                        ImVec2(ImGui::GetStyle().FramePadding.x, bar_pad_y));
-    const bool open = ImGui::BeginMainMenuBar();
-    ImGui::PopStyleVar();
-    return open;
-}
+bool begin_page_bar() { return sternbild::page_bar_begin(); }
 
 InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instrument,
                                             const CaliperFrameInfo& fi,

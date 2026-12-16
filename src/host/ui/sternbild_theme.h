@@ -244,6 +244,9 @@ ImU32 row_text(bool selected, ImU32 rest = col::parchment);
 float command_bar_width();
 void command_bar_begin(int extra_rows = 0);
 void command_bar_end();
+// The page bar of the instrument pages, in the app and in Caliper Web: a main menu bar one frame
+// tall, with the command bar's height. Call ImGui::EndMainMenuBar() when it returns true.
+bool page_bar_begin();
 void status_bar_begin();
 void status_bar_end();
 void tray_bar_begin(float height);

@@ -61,6 +61,17 @@ After the tunnel opens, attach Caliper App on macOS with `caliper --url <http-ur
 
 The network sender binds exclusively to `127.0.0.1` and accepts loopback connections only. HTTP requests must supply a loopback `Host` header, and WebSocket upgrades must supply both a valid session token and an allowed loopback `Origin` header.
 
+The shared HTTP listener uses the [nginx 1.28.0 defaults](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c).
+It allows 60 seconds for the complete request head and 60 seconds between body reads or response writes.
+An incomplete head or idle body receives HTTP 408.
+The listener applies the head limit before it can identify a WebSocket upgrade.
+
+The WebSocket client allows 10 seconds for TCP connect and HTTP upgrade together.
+Close allows 10 seconds for the peer after queued local output and the close frame leave the socket queue.
+These values match [websockets 15.0.1](https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html).
+Queue age has no cutoff.
+A blocked socket write uses the [nginx send timeout](https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout) of 60 seconds, and each successful write resets that interval.
+
 | Limit | Default Value |
 |---|---|
 | Bind Address | `127.0.0.1` (loopback only) |

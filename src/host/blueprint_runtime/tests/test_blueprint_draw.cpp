@@ -6,6 +6,7 @@
 #include "pages/load_progress.h"
 #include "../../../caliper_codes.gen.h"
 #include "pages/view_loading.h"
+#include "pages/loading_run.h"
 #include "../../env_gen.h"
 #include "ui_piece/ui_imgui.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
@@ -1481,6 +1482,29 @@ TEST_CASE("draw: a text panel shows its text and its value") {
     // Two lines: the text, then the value in the large mono.
     CHECK(d.img.runs([](uint32_t p) { return (p & 0xff) > 120; }, b.x0, b.x1, b.y0, b.y1) == 2);
     CHECK(d.img.count(bright, b.x0, b.y0, b.x1, b.y1).n > 100);
+}
+
+TEST_CASE("draw: a page's own surface replaces a loading card's, as Caliper Web's page gives one") {
+    if (!canvas()) return;
+    caliper::SourceGate gate;
+    gate.total = 1;
+    gate.missing = "f";
+    gate.unavailable = true;
+    gate.sources["f"] = caliper::SourceState::unavailable;
+    const LoadSurface instead{"Instrument not open in the app", "shows data when it is open in the app", 0, 0, false, true};
+    const Image own = render(640, 400, [&](const ImRect& area) {
+        LoadingRun run(nullptr);
+        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+    });
+    const Image given = render(640, 400, [&](const ImRect& area) {
+        LoadingRun run(nullptr, instead);
+        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+    });
+    const Image direct = render(640, 400, [&](const ImRect& area) {
+        caliper_ui::draw_load_surface(area.Min, area.Max, instead, caliper_ui::sternbild_ui_look());
+    });
+    CHECK(given.px == direct.px);
+    CHECK(given.px != own.px);
 }
 
 TEST_CASE("draw: an unavailable and an empty panel show their state and no plot") {

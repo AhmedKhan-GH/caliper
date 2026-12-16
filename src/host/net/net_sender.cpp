@@ -855,7 +855,7 @@ void NetSender::loop() {
             if (b && server_->is_open(id)) server_->send(id, b);
         }
     }
-    server_->shutdown(CALIPER_NET_CLOSE_GOING_AWAY, 2000);
+    server_->shutdown(CALIPER_NET_CLOSE_GOING_AWAY);
     std::lock_guard<std::mutex> g(mu_);
     loop_done_ = true;
     if (listen_done_) {
@@ -1747,8 +1747,10 @@ void NetSender::up_loop() {
             client_->close(CALIPER_NET_CLOSE_GOING_AWAY, "shutdown");
         }
         if (up_stop_.load()) {
-            const uint64_t end = caliper_net::monotonic_ms() + 1000;
-            while (client_->state() != Client::State::Closed && monotonic_ms() < end) client_->poll(20);
+            // A stop during setup must also finish the opening connection.
+            client_->close(CALIPER_NET_CLOSE_GOING_AWAY, "shutdown");
+            // A synchronous connect failure leaves no connection to drain.
+            while (client_->state() == Client::State::Closing) client_->poll(-1);
         }
         {
             std::lock_guard<std::mutex> g(mu_);

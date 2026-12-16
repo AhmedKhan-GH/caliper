@@ -1,19 +1,16 @@
-// The blueprint page on a dashboard of the MNIST probe dashboard's shape (the layout, sources
-// and control that the MNIST dashboard tests build), against the mock of the app: the
-// layout fills the window over the row of its control (the native layout's control rows),
-// the chart's eight lines take the app's palette in the app's order under their sources'
-// names with a legend, and the button shows the run's state, disabled, with the reason on
-// a hover.
+import { test, expect, type Page } from '@playwright/test';
+import {
+  PAGE_CANVAS, canvasPixels, clickCanvas, countColor, f64, mockApp, openBlueprint, pageState, panelData,
+  rng, settled, snapshot, tensorSlot, type Json, type MockApp,
+} from './blueprint-mock.js';
+import { DELTA_E_JND, deltaEab } from './color.js';
+import { CATEGORICAL, HOUSE_PIGMENTS, TOKENS } from '../src/render/palette.gen.js';
 
-import { test, expect } from '@playwright/test';
-import { f64, mockApp, openBlueprint, pixel, ready, rng, type Json, type MockApp } from './blueprint-mock.js';
-import { CATEGORICAL, HOUSE_PIGMENTS } from '../src/render/palette.gen.js';
-
-test.beforeEach(({}, info) => test.skip(info.project.name !== 'swiftshader', 'the blueprint page draws with Canvas 2D: one project is enough'));
+test.beforeEach(({}, info) => test.skip(info.project.name !== 'swiftshader', 'the production page uses the software WebGPU adapter here'));
 
 const LINES = ['digit_0', 'digit_1', 'digit_2', 'digit_3', 'digit_4', 'digit_5', 'digit_6', 'digit_7'];
 
-export const MNIST_DASHBOARD: Json = {
+const MNIST_DASHBOARD: Json = {
   caliper_blueprint: 4,
   instrument: { title: 'MNIST Probe Dashboard' },
   state: [{ id: 'digit', type: 'integer', default: 0, min: 0, max: 9, title: 'Digit' }],
@@ -43,118 +40,126 @@ export const MNIST_DASHBOARD: Json = {
         { tabs: ['acc_curve', 'loss_curve'] }] }] }, 'samples'] }, 'ablate'] },
 };
 
-/** panel.data of the dashboard: the window sources' lines as the app names them, and the toggle's state. */
-export function mnistDashboardData(): Record<string, Json> {
-  const r = rng(7), n = 60;
-  const step = Array.from({ length: n }, (_, i) => 10 + 9 * i);
-  const line = (binding: string, name: string, f: (i: number) => number) => {
-    const y = step.map((_, i) => f(i));
-    return { binding, name, row: null, count: n, last: y[n - 1], x: f64(step), y: f64(y) };
-  };
-  const series = (id: string, lines: Json[]) => ready(id, 'series', { x_index: false, x_name: lines[0].name, steps: n, lines });
-  return {
-    class_scores: series('class_scores', LINES.map((l, k) => line(`${l}.value`, l, (i) => 0.03 + 0.005 * k + (k === 0 ? i / 1500 : 0) + 0.004 * r()))),
-    acc_curve: series('acc_curve', [line('acc_window.value', 'acc_window', (i) => 0.2 + 0.7 * Math.tanh(i / 12) + 0.02 * r())]),
-    loss_curve: series('loss_curve', [line('loss_window.value', 'loss_window', (i) => 2.3 - 1.8 * Math.tanh(i / 20))]),
-    digits: ready('digits', 'scene', { scene: null, programs: [] }),
-    samples: ready('samples', 'scene', { scene: null, programs: [] }),
-    ablate: { panel: 'ablate', primitive: 'control', version: 'c1', unchanged: false, error: null, state: null, bounds: [],
-      data: { id: 'ablate', kind: 'button', title: 'Ablate Filter conv1#3', bind: 'action:ablate', value: null,
-        text: 'Ablate Filter conv1#3', enabled: false,
-        why: 'Caliper Web only reads: use Caliper App to change this control.' } },
-  };
+function mnistPanels(): Json[] {
+  const random = rng(7);
+  const steps = Array.from({ length: 60 }, (_, i) => 10 + 9 * i);
+  const line = (id: string, f: (i: number) => number, index = 0) =>
+    tensorSlot('y', `${id}.value`, f64(steps.map((_, i) => f(i))), { index, steps: f64(steps) });
+  const x = (id: string) => tensorSlot('x', `${id}.step`, f64(steps));
+  return [
+    panelData('digits', 'scene'),
+    panelData('samples', 'scene'),
+    panelData('class_scores', 'series', [x('digit_0'), ...LINES.map((id, k) =>
+      line(id, (i) => 0.03 + 0.005 * k + (k === 0 ? i / 1500 : 0) + 0.004 * random(), k))]),
+    panelData('acc_curve', 'series', [x('acc_window'), line('acc_window', (i) => 0.2 + 0.7 * Math.tanh(i / 12) + 0.02 * random())]),
+    panelData('loss_curve', 'series', [x('loss_window'), line('loss_window', (i) => 2.3 - 1.8 * Math.tanh(i / 20))]),
+  ];
 }
 
-const rgb = (c: readonly number[]) => `rgb(${c[0]},${c[1]},${c[2]})`;
-const near = (a: number[], b: readonly number[], tol = 3) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) <= tol);
-
-async function open(page: import('@playwright/test').Page): Promise<MockApp & { state: Json }> {
-  const app: MockApp = { blueprints: { mnist_dashboard: MNIST_DASHBOARD }, data: { mnist_dashboard: mnistDashboardData() }, requests: [] };
+async function open(page: Page) {
+  const instrument = 'mnist_dashboard';
+  const panels = mnistPanels();
+  const run_state = { attached: true, script: 'mnist.py', control: true, why_not: '', state: 'running', step: 541,
+    params: [], actions: [{ name: 'ablate', help: '', running: false, queued: false }] };
+  const app: MockApp = { snapshots: { [instrument]: (args) => snapshot(instrument, MNIST_DASHBOARD, {
+    ...(args.known_blueprint === 'b1' ? { blueprint: undefined } : {}),
+    frame: args.known_frame === 'f1' ? undefined : { panels, run_state },
+  }) }, requests: [] };
   await mockApp(page, app);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openBlueprint(page, 'mnist_dashboard');
-  await page.waitForFunction(() => {
-    const s = (window as any).caliperBlueprint?.debugState();
-    return s && s.controls.length === 1 && s.controls[0].text !== '' && Object.keys(s.lines).length === 2;
-  }, null, { timeout: 15_000 });
-  await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
-  return { ...app, state: await page.evaluate(() => (window as any).caliperBlueprint.debugState()) };
+  await openBlueprint(page, instrument);
+  return { app, s: await settled(page, 4) };
 }
 
-test('the MNIST dashboard fills the window over its control row, and the button shows the run state, disabled', async ({ page }) => {
-  const { state, requests } = await open(page);
-  const area = await page.evaluate(() => {
-    const r = document.getElementById('area')!.getBoundingClientRect();
-    return { top: r.top, w: r.width, h: r.height };
+test('the dashboard fills the instrument area above its read-only control row', async ({ page }) => {
+  const { app, s } = await open(page);
+  const [x, y, w, h] = s.page.area;
+  const control = s.page.controls.ablate;
+  expect(control).toMatchObject({
+    kind: 'button', text: 'Ablate Filter conv1#3', enabled: false,
+    why: 'Caliper Web only reads: use Caliper App to change this control.',
+    rect: { x, y: y + h - 30, w, h: 30 },
   });
-  const ctl = state.controls[0];
-  expect(ctl.id).toBe('ablate');
-  expect(ctl.kind).toBe('button');
-  // One control row (two lines of the 15 px face) at the bottom; the panels take everything above it.
-  expect(ctl.rect).toEqual({ x: 0, y: area.h - 30, w: area.w, h: 30 });
-  const samples = state.panels.find((p: Json) => p.id === 'samples');
-  expect(samples.rect.y + samples.rect.h + 1).toBe(ctl.rect.y);
-  const acc = state.panels.find((p: Json) => p.id === 'acc_curve');
-  expect(acc.rect.y + acc.rect.h + 1).toBe(ctl.rect.y);
-  // The lower half is the panels' ground, not the rule colour of an empty share.
-  expect(near(await pixel(page, area.w * 0.75, area.h * 0.7), [24, 23, 21])).toBe(true);
-  expect(near(await pixel(page, area.w * 0.75, ctl.rect.y + 3), [24, 23, 21])).toBe(true);
-  // The button's state, disabled: plate frame over the control row.
-  expect(ctl.enabled).toBe(false);
-  expect(ctl.text).toContain('Ablate Filter conv1#3');
-  expect(ctl.why).toContain('only reads');
-  // A hover over the control says why the viewer cannot change it.
-  await page.mouse.move(400, area.top + ctl.rect.y + 15);
-  await expect.poll(() => page.evaluate(() => document.getElementById('canvas')!.title)).toContain('only reads');
-  // The control's state came from panel.data, a read; nothing else was asked.
-  expect(requests.some((r) => r.name === 'panel.data' && r.args.panel === 'ablate')).toBe(true);
-  expect(requests.every((r) => r.name === 'panel.data' || r.name === 'blueprint.get')).toBe(true);
+  for (const id of ['samples', 'acc_curve']) {
+    const rect = s.page.panels[id].rect;
+    expect(rect.y + rect.h + 1).toBe(control.rect.y);
+  }
+  const px = await canvasPixels(page);
+  expect(px.at(x + Math.round(w * 0.75), y + Math.round(h * 0.7)).slice(0, 3)).toEqual([...TOKENS.ground]);
+  expect(px.at(x + 2, control.rect.y + 3).slice(0, 3)).toEqual([...TOKENS.ground]);
+  await clickCanvas(page, control.rect);
+  expect(app.requests.filter((r) => !r.name.startsWith('GET ')).map((r) => r.name)).toContain('page.snapshot');
+  expect(app.requests.every((r) => r.name === 'page.snapshot' || r.name.startsWith('GET '))).toBe(true);
 });
 
-test('the chart lines take the app palette in its order, named by their sources, with a legend', async ({ page }) => {
-  const { state, requests } = await open(page);
-  const scores = state.lines.class_scores as { name: string; color: string }[];
-  expect(scores.map((l) => l.name)).toEqual(LINES);
-  // The app's key: the binding names first ("value", entry 0), then each line's name at its first draw, in
-  // layout order: the eight digit series take entries 1 to 8, the accuracy curve entry 9.
+test('the chart draws the eight named series and the next palette color goes to accuracy', async ({ page }) => {
+  const { app, s } = await open(page);
+  await expect(page.locator(PAGE_CANVAS)).toHaveCount(1);
+  const scores = s.page.panels.class_scores;
+  expect(scores.info).toBe('60 steps  8 lines');
+  expect(scores.lines).toEqual(LINES);
+  const accuracy = s.page.panels.acc_curve;
+  expect(accuracy.info).toMatch(/^60 steps  last /);
+  expect(accuracy.lines).toEqual(['acc_window']);
   const palette = [...HOUSE_PIGMENTS, ...CATEGORICAL];
-  expect(scores.map((l) => l.color)).toEqual(palette.slice(1, 9).map(rgb));
-  expect(state.lines.acc_curve[0]).toEqual({ name: 'acc_window', color: rgb(palette[9]) });
-  // Every line has its own colour.
-  expect(new Set(scores.map((l) => l.color)).size).toBe(8);
-  // The page sent only the viewer's reads.
-  expect([...new Set(requests.map((r) => r.name))].sort()).toEqual(['blueprint.get', 'panel.data']);
-  // The legend's swatches: the eight colours appear in the chart's top right.
-  const chart = state.panels.find((p: Json) => p.id === 'class_scores').rect;
-  const seen = await page.evaluate(([x0, y0, w, h]) => {
-    const c = document.getElementById('canvas') as HTMLCanvasElement, d = window.devicePixelRatio || 1;
-    const g = c.getContext('2d')!.getImageData(Math.round(x0 * d), Math.round(y0 * d), Math.round(w * d), Math.round(h * d)).data;
-    const out = new Set<string>();
-    for (let i = 0; i < g.length; i += 4) out.add(`rgb(${g[i]},${g[i + 1]},${g[i + 2]})`);
-    return [...out];
-  }, [chart.x + chart.w / 2, chart.y, chart.w / 2, chart.h / 2]);
-  for (const c of palette.slice(1, 9).map(rgb)) expect(seen).toContain(c);
+  const chart = scores.contentRect;
+  const legend = { x: chart.x + chart.w / 2, y: chart.y, w: chart.w / 2, h: chart.h };
+  const pixels = await canvasPixels(page);
+  for (const color of palette.slice(1, 9)) expect(countColor(pixels, color, legend)).toBeGreaterThan(0);
+  expect(countColor(pixels, palette[9], accuracy.contentRect)).toBeGreaterThan(0);
+  expect(app.requests.every((r) => r.name === 'page.snapshot' || r.name.startsWith('GET '))).toBe(true);
 });
 
-test('a dashboard that the app does not have open says so, and an offline source of an open one says Source offline', async ({ page }) => {
-  const offline = { panel: 'class_scores', primitive: 'series', version: '', unchanged: false, bounds: [], state: null, data: null,
-    error: { code: 'resolve.unavailable', message: 'The live source live:probe.logits is not attached.', where: 'digit_0' } };
-  const data = { ...mnistDashboardData(), class_scores: offline };
-  const app: MockApp = { blueprints: { mnist_dashboard: MNIST_DASHBOARD }, data: { mnist_dashboard: data }, requests: [], openInApp: { mnist_dashboard: false } };
+test('a saved dashboard distinguishes Not Open from an offline source', async ({ page }) => {
+  let openInApp = false;
+  const instrument = 'mnist_dashboard';
+  const offline = panelData('class_scores', 'series', [], { error: {
+    code: 'resolve.unavailable', message: 'The live source live:probe.logits is not attached.', where: 'digit_0',
+  } });
+  const panels = mnistPanels().map((panel) => panel.panel === 'class_scores' ? offline : panel);
+  const app: MockApp = { snapshots: { [instrument]: (args) => {
+    const frameVersion = openInApp ? 'f2' : 'f1';
+    return snapshot(instrument, MNIST_DASHBOARD, {
+      ...(args.known_blueprint === 'b1' ? { blueprint: undefined } : {}),
+      open_in_app: openInApp, frame_version: frameVersion,
+      frame: args.known_frame === frameVersion && openInApp ? undefined : { panels },
+    });
+  } }, requests: [] };
   await mockApp(page, app);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openBlueprint(page, 'mnist_dashboard');
-  const state = (s: Json) => s.panels.find((p: Json) => p.id === 'class_scores')?.state;
-  await expect.poll(async () => state(await page.evaluate(() => (window as any).caliperBlueprint.debugState()))).toBe('Instrument not open in the app');
-  let s = await page.evaluate(() => (window as any).caliperBlueprint.debugState());
-  expect(s.notOpen).toBe(true);
-  expect(s.banner).toBe('The app does not have this instrument open. It shows data when the instrument is open in the app.');
-  await expect(page.locator('#banner')).toBeVisible();
-  // The person opens it in the app: the banner goes, and an offline source says so plainly.
-  app.openInApp = { mnist_dashboard: true };
-  await expect.poll(async () => state(await page.evaluate(() => (window as any).caliperBlueprint.debugState()))).toBe('Source offline');
-  s = await page.evaluate(() => (window as any).caliperBlueprint.debugState());
-  expect(s.notOpen).toBe(false);
-  expect(s.banner).toBe('');
-  await expect(page.locator('#banner')).toBeHidden();
+  await openBlueprint(page, instrument);
+  const state = async () => (await pageState(page)).page.panels?.class_scores?.state;
+  await expect.poll(state).toBe('Instrument not open in the app');
+  const before = await pageState(page);
+  expect(before.notOpen).toBe(true);
+  expect(before.banner).toBe('The app does not have this instrument open. It shows data when the instrument is open in the app.');
+  const [left, top, width] = before.page.area;
+  const bottom = before.page.panels.digits.rect.y;
+  const right = left + width;
+  expect(bottom).toBeGreaterThan(top);
+  const pixels = await canvasPixels(page);
+  expect(pixels.at(Math.floor(right) - 1, Math.floor((top + bottom) / 2)).slice(0, 3)).toEqual([...TOKENS.plate]);
+
+  // ImGui blends glyph coverage over the plate. Measure the visible ink in fully covered pixel equivalents.
+  const [plateRed, plateGreen, plateBlue] = TOKENS.plate;
+  const [inkRed, inkGreen, inkBlue] = TOKENS.secondary;
+  let inkCoverage = 0;
+  for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+    for (let x = Math.ceil(left); x < Math.floor(right); x++) {
+      const [red, green, blue] = pixels.at(x, y);
+      const coverage = (red - plateRed) / (inkRed - plateRed);
+      if (coverage <= 0 || coverage > 1) continue;
+      const expectedGreen = Math.round(plateGreen + coverage * (inkGreen - plateGreen));
+      const expectedBlue = Math.round(plateBlue + coverage * (inkBlue - plateBlue));
+      if (deltaEab(red, green, blue, red, expectedGreen, expectedBlue) <= DELTA_E_JND) inkCoverage += coverage;
+    }
+  }
+  expect(inkCoverage).toBeGreaterThan(50);
+
+  openInApp = true;
+  await expect.poll(state).toBe('Source offline');
+  const after = await pageState(page);
+  expect(after.notOpen).toBe(false);
+  expect(after.banner).toBe('');
+  expect(after.page.panels.digits.rect.y).toBe(after.page.area[1]);
 });

@@ -36,16 +36,17 @@ struct Served {
     std::string token = generate_session_token();
     int port = 0;
 
-    explicit Served(const std::string& name, CommandServerOptions options = {}) {
-        s = open_session(fresh_dir(name) + "/workspace");
+    explicit Served(const std::string& name, CommandServerOptions options = {}, bool auto_drain = true,
+                    SessionOptions session_options = {}) {
+        s = open_session(fresh_dir(name) + "/workspace", std::move(session_options));
         options.token = token;
         server = std::make_unique<CommandServer>(s->queue(), options);
         REQUIRE(server->start().ok());
         port = server->port();
-        drainer = std::thread([this] {
+        if (auto_drain) drainer = std::thread([this] {
             while (!stop.load()) {
                 s->queue().drain();
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::yield();
             }
         });
     }
@@ -53,7 +54,7 @@ struct Served {
         s->queue().shutdown();
         server->stop();
         stop.store(true);
-        drainer.join();
+        if (drainer.joinable()) drainer.join();
     }
 
     HttpReply post(const std::string& name, const json& args, const std::vector<std::string>& extra = {}) {
@@ -191,10 +192,7 @@ TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
 }
 
 TEST_CASE("each check of a request answers with its status") {
-    CommandServerOptions options;
-    options.head_timeout_ms = 300;
-    options.body_timeout_ms = 300;
-    Served sv("server-checks", options);
+    Served sv("server-checks");
     const std::string host = "Host: 127.0.0.1:" + std::to_string(sv.port) + "\r\n";
     const std::string auth = "Authorization: Bearer " + sv.token + "\r\n";
 
@@ -269,25 +267,46 @@ TEST_CASE("each check of a request answers with its status") {
     CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
                                 "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n")
               .status == 501);
-    // A client that sends half a head, or half a body, gets 408.
-    CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host, 5000, false).status == 408);
-    CHECK(http_raw(sv.port, "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host + auth +
-                                "Content-Type: application/json\r\nContent-Length: 10\r\n\r\n{}",
-                   5000, false)
-              .status == 408);
     // A client that goes away before its head is complete gets nothing.
     CHECK(http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n" + host).status == 0);
     // Every request of this test got an answer but the last, whose client went
-    // away before its head was complete: 42 of the 43.
-    CHECK(sv.server->served() == 42);
+    // away before its head was complete: 40 of the 41.
+    CHECK(sv.server->served() == 40);
+}
+
+TEST_CASE("HTTP input expiry answers 408 and output expiry closes the connection") {
+    CommandServerOptions options;
+    SUBCASE("the complete head has one limit") { options.head_timeout_ms = 0; }
+    SUBCASE("an incomplete body exhausts its read interval") { options.body_timeout_ms = 0; }
+    SUBCASE("an exhausted output interval sends no response") { options.write_timeout_ms = 0; }
+    Served sv("server-io-expiry", options);
+    const std::string host = "Host: 127.0.0.1:" + std::to_string(sv.port) + "\r\n";
+    const std::string request = options.head_timeout_ms == 0
+                                    ? "GET /v0/commands HTTP/1.1\r\n" + host
+                                    : "POST /v0/commands/blueprint.get HTTP/1.1\r\n" + host +
+                                          "Authorization: Bearer " + sv.token +
+                                          "\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{}";
+    // A zero interval is already exhausted. The test waits for the response or close event.
+    if (options.write_timeout_ms == 0) {
+        const auto reply = http(sv.port, "GET", "/v0/commands", sv.token);
+        CHECK(reply.status == 0);
+        CHECK(reply.body.empty());
+    } else {
+        const auto reply = http_raw(sv.port, request, -1, false);
+        CHECK(reply.status == 408);
+        CHECK(reply.json_body()["error"] == (options.head_timeout_ms == 0 ? "The request did not arrive in time."
+                                                                        : "The body did not arrive in time."));
+    }
 }
 
 TEST_CASE("a call that needs approval waits for mcp and agent and answers at once for api") {
-    // One session behind a server for each origin a token can have. The mcp
-    // server waits as long as the app does, so the held call is decided on
-    // state, never raced against a clock; only the agent server's short wait
-    // is for the call that nobody decides.
-    Served sv("server-approval");
+    // The queue's existing clock tests an explicit approval wait without a real delay.
+    std::atomic<std::int64_t> clock_ms{0};
+    SessionOptions session_options;
+    session_options.queue.now = [&] {
+        return std::chrono::steady_clock::time_point(std::chrono::milliseconds(clock_ms.load()));
+    };
+    Served sv("server-approval", {}, true, std::move(session_options));
     auto extra = [&](CommandOrigin origin, std::chrono::milliseconds wait) {
         CommandServerOptions o;
         o.token = generate_session_token();
@@ -297,8 +316,9 @@ TEST_CASE("a call that needs approval waits for mcp and agent and answers at onc
         REQUIRE(server->start().ok());
         return std::make_pair(std::move(server), o.token);
     };
-    auto api = extra(CommandOrigin::api, std::chrono::milliseconds(120000));
-    auto agent = extra(CommandOrigin::agent, std::chrono::milliseconds(400));
+    const auto approval_wait = CommandServerOptions{}.approval_wait;
+    auto api = extra(CommandOrigin::api, approval_wait);
+    auto agent = extra(CommandOrigin::agent, approval_wait);
     auto post_to = [](const std::pair<std::unique_ptr<CommandServer>, std::string>& to, const std::string& name,
                       const json& args) {
         return http(to.first->port(), "POST", "/v0/commands/" + name, to.second, args.dump()).json_body();
@@ -313,16 +333,15 @@ TEST_CASE("a call that needs approval waits for mcp and agent and answers at onc
 
     // mcp: held until the person decides, first approved, then denied.
     auto decide_mcp = [&](bool allow) {
-        for (int i = 0; i < 4000; ++i) {
+        for (;;) {
             for (const auto& p : sv.s->registry().pending_approvals())
                 if (p.invocation.origin == CommandOrigin::mcp) {
                     if (allow) sv.s->queue().approve(p.approval);
                     else sv.s->queue().deny(p.approval);
                     return true;
                 }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::this_thread::yield();
         }
-        return false;
     };
     bool decided = false;
     std::thread approver([&] { decided = decide_mcp(true); });
@@ -337,8 +356,20 @@ TEST_CASE("a call that needs approval waits for mcp and agent and answers at onc
     CHECK(decided);
     CHECK(denied["error"]["code"] == "command.denied");
 
-    // agent: withdrawn after the wait.
+    // agent: the explicit caller wait expires after the queue registers it.
+    std::thread expire([&] {
+        for (;;) {
+            for (const auto& p : sv.s->registry().pending_approvals()) {
+                if (p.invocation.origin != CommandOrigin::agent) continue;
+                if (!sv.s->queue().approval_time_left(p.approval)) continue;
+                clock_ms.fetch_add(approval_wait.count());
+                return;
+            }
+            std::this_thread::yield();
+        }
+    });
     const json late = post_to(agent, "loader.delete", {{"id", "a"}});
+    expire.join();
     CHECK(late["error"]["code"] == "command.approval_timeout");
     api.first->stop();
     agent.first->stop();
@@ -370,16 +401,20 @@ TEST_CASE("the server's origin is fixed when it starts, and X-Caliper-Origin can
 TEST_CASE("connections beyond the bound get 503") {
     CommandServerOptions options;
     options.max_connections = 1;
-    options.head_timeout_ms = 1500;
-    Served sv("server-busy", options);
-    // The first connection sends nothing and holds the one slot.
-    std::thread slow([&] { http_raw(sv.port, "GET /v0/commands HTTP/1.1\r\n", 5000, false); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    Served sv("server-busy", options, false);
+    // The queued command proves that the first connection holds the one slot.
+    HttpReply first;
+    std::thread held([&] { first = sv.post("blueprint.new", {{"title", "Held"}}); });
+    while (!sv.s->queue().peek()) std::this_thread::yield();
     const HttpReply busy = http(sv.port, "GET", "/v0/commands", sv.token);
     CHECK(busy.status == 503);
+    CHECK(busy.json_body()["error"] == "Too many connections; try again.");
     CHECK(has_header(busy, "Retry-After: 1"));
-    slow.join();
-    CHECK(http(sv.port, "GET", "/v0/commands", sv.token).status == 200);
+    sv.s->queue().drain();
+    held.join();
+    CHECK(first.status == 200);
+    CHECK(first.json_body()["ok"] == true);
+    CHECK(first.json_body()["result"]["text"].get<std::string>().find("title = \"Held\"") != std::string::npos);
 }
 
 TEST_CASE("the API file is private and removed only by its owner, and tokens are well formed") {

@@ -41,15 +41,17 @@
 //
 // LIMITS. A message (all fragments together) larger than max_message_bytes
 // closes the connection with 1009; the default is the protocol's
-// CALIPER_NET_MAX_FRAME_BYTES. An HTTP request or response head larger than
-// max_header_bytes, or one not complete within header_timeout_ms, closes the
-// TCP connection (a request gets 400 or 431 first when possible).
+// CALIPER_NET_MAX_FRAME_BYTES. An HTTP head larger than max_header_bytes, or a
+// request head not complete within header_timeout_ms, closes the TCP
+// connection (a request gets 408 or 431 first when possible). The shared
+// HTTP listener uses nginx 1.28.0's complete-head limit of 60 s. Client setup
+// uses websockets 15.0.1's 10 s opening limit across TCP connect and upgrade.
 //
 // REQUEST BODIES. The server reads no request body unless Options::body_limit
 // lets it: given a request head with a Content-Length (and no
 // Transfer-Encoding), it returns the most bytes it takes for that request, and
-// when the Content-Length is within that, the server reads the body within
-// body_timeout_ms (408 and close beyond) and reports the Request with it in
+// when the Content-Length is within that, the server allows body_timeout_ms
+// between reads (408 and close beyond) and reports the Request with it in
 // HttpRequest::body. Any other request is reported as soon as its head is
 // complete, with an empty body, and the owner refuses it as it sees fit.
 //
@@ -106,8 +108,8 @@ struct Options {
         caliper_host::ws_queue_budget_bytes(), std::numeric_limits<size_t>::max()));
     size_t send_fragment_bytes = 0;    // >0: split outgoing data messages into
                                        // fragments of this size (tests, interop)
-    int header_timeout_ms = 10000;     // the HTTP head must complete in this time
-    int close_timeout_ms = 2000;       // wait this long for the peer's close frame
+    int header_timeout_ms = 60000;     // nginx 1.28.0: complete HTTP request head
+    int close_timeout_ms = 10000;      // websockets 15.0.1: peer close after local output
     // The most bytes that one poll reads from one connection (fairness between
     // connections). After a write that fails because the peer reset the
     // connection, what the peer sent before is read up to this limit once more,
@@ -117,7 +119,8 @@ struct Options {
     // Server: the most body bytes to read for a request head (see REQUEST
     // BODIES above); null or 0 reads no body. Called on the polling thread.
     std::function<size_t(HttpRequest&)> body_limit;
-    int body_timeout_ms = 10000;       // a body allowed by body_limit must arrive in this time
+    int body_timeout_ms = 60000;       // nginx 1.28.0: idle interval between body reads
+    int write_timeout_ms = 60000;      // nginx 1.28.0: HTTP or blocked socket write interval
 };
 
 // What the server parsed from a request head (Event::Request).
@@ -233,9 +236,10 @@ public:
     // sent as above.
     bool send(ConnId c, Bytes prefix, SharedBytes body, size_t offset, size_t length);
     bool ping(ConnId c, const std::string& payload = {});
-    // Starts the close handshake with `code` (an upgraded connection), or ends
-    // the HTTP exchange. Event::Closed follows once the peer answered, the
-    // close timeout passed or the TCP connection ended.
+    // Queues the close frame after local output (an upgraded connection), or
+    // ends the HTTP exchange. The peer close timeout starts after the close
+    // frame leaves the queue. Blocked writes use write_timeout_ms.
+    // Event::Closed follows the reply, a peer timeout or EOF.
     void close(ConnId c, uint16_t code = kCloseNormal, const std::string& reason = {});
 
     // Back-pressure: bytes still to be written (0 when the id is unknown).
@@ -248,10 +252,10 @@ public:
     std::vector<ConnId> connection_ids() const;
     const HttpRequest* request(ConnId c) const;   // the request head of a connection
 
-    // Closes every upgraded connection with `code`, answers nothing more, stops
-    // listening, and keeps polling until all connections are gone or
-    // timeout_ms passed (then drops the rest). Returns the final events.
-    std::vector<Event> shutdown(uint16_t code = kCloseGoingAway, int timeout_ms = 1000);
+    // Stops listening and drains queued output before each WebSocket close.
+    // timeout_ms bounds only the peer close after local output drains.
+    // Polls until every connection ends and returns the final events.
+    std::vector<Event> shutdown(uint16_t code = kCloseGoingAway, int timeout_ms = 10000);
 
 private:
     Conn* find(ConnId c) const;
@@ -278,10 +282,11 @@ public:
     // upgrade request carries `origin` when it is not empty, and extra_headers
     // (a "Host" entry replaces the default "<host>:<port>"). False with *err for
     // a bad URL, a host this layer does not resolve, or a socket error;
-    // otherwise poll() reports Open or Closed.
+    // otherwise poll() reports Open or Closed. connect_timeout_ms bounds the
+    // complete opening exchange, including the TCP connect and HTTP upgrade.
     bool connect(const std::string& url, std::string* err, const std::string& origin = {},
                  const std::vector<std::pair<std::string, std::string>>& extra_headers = {},
-                 int connect_timeout_ms = 5000);
+                 int connect_timeout_ms = 10000);
     State state() const;
 
     std::vector<Event> poll(int timeout_ms);

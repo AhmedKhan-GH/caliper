@@ -9,6 +9,8 @@
 #include "live/live_views_scene.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
+#include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -17,6 +19,7 @@ namespace ip = interp_pieces;
 namespace mr = match_rig;
 namespace dp = draw_parity;
 namespace cd = caliper_draw;
+namespace cb = caliper_builder;
 namespace cp = caliper_builder::programs;
 namespace cs = caliper_builder::blueprint;
 namespace wire = caliper_net::wire;
@@ -130,12 +133,89 @@ void write(const std::filesystem::path& path, const void* bytes, std::size_t n) 
     f.write(static_cast<const char*>(bytes),std::streamsize(n));
     REQUIRE(f.good());
 }
+
+void write_page_snapshot(const std::filesystem::path& out, const std::string& id, const cs::Piece& piece,
+                         const std::vector<Published>& data, const nlohmann::json& params) {
+    const bool hover = id == "graph_selected";
+    cs::Blueprint blueprint;
+    blueprint.instrument.title = hover ? "Hover Test" : "Layout Test";
+    cs::Panel panel;
+    panel.id = id;
+    panel.primitive = cs::Primitive::scene;
+    // The native reference draws only the programs. The panel's default walls add scene bounds
+    // and change the program camera from normalized coordinates to a world-space fit.
+    panel.options.scene.axes = false;
+    panel.options.scene.labels = true;
+    panel.options.scene.scale_bar = false;
+    if (hover) panel.options.select = cs::StateWrite{"selected_node", "index", std::nullopt};
+    blueprint.panels.push_back(std::move(panel));
+    blueprint.layout = cs::LayoutNode::of_panel(id);
+
+    cs::Program program;
+    program.id = id;
+    program.panel = id;
+    program.piece = cs::PieceRef{piece.name, piece.version, piece.hash, cs::PieceFrom::library};
+    for (const auto& input : piece.inputs) program.bind[input.name] = "live:" + input.name;
+    for (auto it = params.begin(); it != params.end(); ++it) program.params[it.key()] = it->get<double>();
+
+    cb::PageFrame frame;
+    if (hover) {
+        cs::StateVar selected;
+        selected.id = "selected_node";
+        selected.type = cs::StateType::integer;
+        selected.default_value = params.at(selected.id);
+        cs::Reference ref;
+        ref.target = selected.id;
+        program.params[selected.id] = std::move(ref);
+        frame.states[selected.id] = selected.default_value;
+        blueprint.states.push_back(std::move(selected));
+    }
+    blueprint.programs.push_back(std::move(program));
+    auto resolved = std::make_shared<cb::PanelData>();
+    resolved->panel = id;
+    resolved->primitive = cs::Primitive::scene;
+    frame.panels.push_back(std::move(resolved));
+
+    cb::StepHistory history;
+    history.configure(blueprint);
+    for (const auto& resource : data) {
+        cp::ElementLayout layout;
+        for (const auto& desc : piece.resources)
+            if (desc.id == resource.id) REQUIRE(cp::element_layout(desc.layout, &layout).ok());
+        cb::ResourceVersion version;
+        version.step = 1;
+        version.count = resource.count;
+        version.stride = layout.stride;
+        version.bytes = std::make_shared<const std::vector<std::uint8_t>>(resource.bytes);
+        history.append_resource(id, resource.id, 0, {}, std::move(version));
+    }
+    frame.cursor = history.cursor();
+    frame.kept_steps = history.kept_steps();
+    for (cb::KeptResource& kept : history.kept_resources()) {
+        auto version = history.resource_at(kept.key, frame.cursor.latest);
+        REQUIRE(version);
+        frame.resources.push_back({std::move(kept), std::move(version)});
+    }
+
+    cb::PageSnapshot snapshot;
+    snapshot.instrument = hover ? "hover-test" : "layout-test";
+    snapshot.open_in_app = true;
+    snapshot.blueprint_version = "fixture";
+    snapshot.frame_version = "fixture";
+    snapshot.blueprint_text = cs::to_snapshot_text(blueprint);
+    snapshot.frame = std::move(frame);
+    const nlohmann::json answer = {{"id", "fixture"}, {"ok", true}, {"result", cb::page_snapshot_json(snapshot)}};
+    const std::string text = answer.dump();
+    write(out / (id + ".snapshot.json"), text.data(), text.size());
+}
+
 struct Export {
     dp::Plan plan;
     std::vector<std::uint8_t> frames;
     Json expected = Json::object();
     std::filesystem::path out;
-    explicit Export(unsigned side = size, const std::string& subfolder = "") {
+    bool page_fixtures;
+    explicit Export(unsigned side = size, const std::string& subfolder = "") : page_fixtures(subfolder.empty()) {
         const char* folder = std::getenv("CALIPER_INTERP_PIECES_OUT");
         out = folder ? folder : CALIPER_INTERP_PIECES_DEFAULT_OUT;
         if (!subfolder.empty()) out /= subfolder;
@@ -173,7 +253,7 @@ struct Export {
             add_frame(m);
         }
         {
-            // The actual browser blueprint page consumes these same files and resource bytes.
+            // The browser color and ID checks use these resources for their expected markers.
             nlohmann::json viewer = {{"id", id}, {"title", "Attribution Graph"}, {"state", "ready"}, {"error", nullptr},
                 {"piece", {{"name", piece.name}, {"version", piece.version}, {"from", "library"}}},
                 {"params", nlohmann::json::parse(values.dump())}, {"resources", nlohmann::json::array()}};
@@ -193,6 +273,8 @@ struct Export {
             const auto json = viewer.dump();
             write(out / (id + ".viewer.json"), json.data(), json.size());
             if (id == "graph_selected") write(out / "hover.json", json.data(), json.size());
+            if (page_fixtures && (id == "graph" || id == "graph_selected" || id == "examples_0" || id == "examples_1" || id == "logits"))
+                write_page_snapshot(out, id, piece, data, viewer["params"]);
         }
         dp::ProgramPlan pp;
         pp.id = id; pp.pick_id = mr::kPiecePick; pp.inputs = frame(piece,values,plan.size);

@@ -14,6 +14,7 @@
 // with host none and state waiting.
 #include <caliper_builder/session/event.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/load_stage.h>
 
 #include <nlohmann/json.hpp>
 
@@ -91,6 +92,24 @@ struct ProgramStatus {
 
 // The status item in the command table's form (program_status).
 nlohmann::json program_status_json(const ProgramStatus& status);
+
+// How many of the blueprint's programs that the script compiles are compiled: those waiting,
+// compiled or running count. Absent when all of them are (also when there is none). The loading
+// surfaces of the app's page and of Caliper Web's show "Compiling shaders" with these units
+// (project_loading.h).
+inline std::optional<caliper::LoadUnits> program_compile_units(const std::vector<ProgramStatus>& status,
+                                                               const blueprint::Blueprint& blueprint) {
+    std::int64_t compiled = 0, total = 0;
+    for (const ProgramStatus& program : status) {
+        if (!blueprint.find_program(program.id)) continue;
+        if (program.state == "waiting" || program.state == "compiled" || program.state == "running") {
+            ++total;
+            if (program.state != "waiting") ++compiled;
+        }
+    }
+    if (total == compiled) return {};
+    return caliper::LoadUnits{compiled, total};
+}
 
 // Pushes one `program` event: change "compiled", "warned", "failed", "refused" or "stopped",
 // with the item's id, host, panel and, when it has one, its error or warning.
