@@ -3189,7 +3189,7 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
             ImGui::SetItemTooltip("Zoom in (%s+ or %s=)", modifier, modifier);
             if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom.half_steps != zoom.default_steps))
                 zoom.half_steps = zoom.default_steps;
-            ImGui::SetItemTooltip("Reset zoom (%s0)", modifier);
+            ImGui::SetItemTooltip("Actual size (%s0)", modifier);
         }
 
         const WidgetRect& r = lay.zoom_combo;

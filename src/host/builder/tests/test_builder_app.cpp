@@ -348,7 +348,7 @@ TEST_CASE("builder app: opening a project from the command line leaves it empty,
     for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
     const std::string script =
         "page landing; landing recent ws:OPEN; "
-        "key cmd+k; type ws; key enter; page blueprint; key f3; item canvas present; click page:home; page landing; "
+        "key cmd+f; type ws; command-line ws; key enter; page blueprint; key f3; item canvas present; click page:home; page landing; "
         "command-line none; "
         // The first instrument was never saved, so the second New Instrument asks first.
         "key cmd+k; type ws; key enter; page blueprint; key f3; save dont-save; page blueprint; item canvas present; click page:home; "

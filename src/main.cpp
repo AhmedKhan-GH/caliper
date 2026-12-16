@@ -1815,8 +1815,11 @@ private:
             return agent_settings_.is_open() || !agent_settings_open();
         if (agent_settings_open()) return false;
         if (page_ == AppPage::Blueprint) {
-            if (action == Action::command || action == Action::find)
-                return blueprint_page_->widget_state() == "idle" || blueprint_page_->widget_state() == "applied";
+            if (action == Action::command) return true;
+            if (action == Action::find) {
+                const auto widget = blueprint_page_->widget_state();
+                return widget == "idle" || widget == "applied";
+            }
             if (action == Action::save) {
                 auto* builder = blueprint_page_->builder();
                 const auto widget = blueprint_page_->widget_state();
