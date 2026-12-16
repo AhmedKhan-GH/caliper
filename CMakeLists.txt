@@ -870,6 +870,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(caliper_folder_picker_linux PRIVATE ${X11_X11_INCLUDE_PATH} ${X11_Xrandr_INCLUDE_PATH})
     endif()
     target_link_libraries(caliper PRIVATE caliper_folder_picker_linux)
+
+    find_package(Threads REQUIRED)
+    pkg_check_modules(CALIPER_GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
+    add_library(caliper_open_url_linux STATIC src/host/open_url_linux.cpp)
+    target_link_libraries(caliper_open_url_linux PUBLIC PkgConfig::CALIPER_GIO_UNIX PRIVATE Threads::Threads)
+    target_link_libraries(caliper PRIVATE caliper_open_url_linux)
 endif()
 
 if(USE_CUDA)

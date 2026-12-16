@@ -34,6 +34,15 @@ if(TARGET caliper_folder_picker_linux)
     add_test(NAME caliper_folder_picker_linux_tests COMMAND caliper_folder_picker_linux_tests)
 endif()
 
+if(TARGET caliper_open_url_linux)
+    add_executable(caliper_open_url_linux_tests test_open_url_linux.cpp ${CMAKE_SOURCE_DIR}/src/host/open_url.cpp)
+    target_include_directories(caliper_open_url_linux_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(caliper_open_url_linux_tests PRIVATE caliper_open_url_linux doctest::doctest Threads::Threads)
+    foreach(path_source runtime data xdg home)
+        add_test(NAME caliper_open_url_linux_${path_source}_tests COMMAND caliper_open_url_linux_tests ${path_source})
+    endforeach()
+endif()
+
 # The app-data guard's marker (src/app_paths.h, THE GUARD): every test binary
 # that can open the stores links it, so a run without CALIPER_DATA_DIR, from a
 # shell or an IDE, stops instead of using your own app-data folder. An object

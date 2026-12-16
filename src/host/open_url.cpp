@@ -24,6 +24,10 @@ extern char** environ;
 
 namespace caliper_host {
 
+#ifdef __linux__
+bool open_browser_redirect(const std::string& url, std::string* why);
+#endif
+
 bool viewer_link_openable(const std::string& url) {
     static const char kStart[] = "http://127.0.0.1:";
     if (url.size() > 1024 || url.compare(0, sizeof kStart - 1, kStart) != 0) return false;
@@ -125,13 +129,9 @@ bool spawn_detached(const std::vector<std::string>& args, std::string* why) {
 
 namespace {
 
-// The link of Open in browser carries a single-use launch code (api/api_server.h,
-// THE BROWSER SESSION), so it never goes on a command line, where every local
-// user can read it (ps). macOS opens it in this process through Launch Services,
-// which hands it to the browser in an Apple event. Elsewhere the system's way
-// to open a link is a command line (xdg-open, a browser's own arguments), thus
-// the beta refuses there.
-bool open_in_process(const std::string& url, std::string* why) {
+// The viewer link carries a single-use launch code. Use platform APIs to
+// keep the link off command lines.
+bool open_with_platform(const std::string& url, std::string* why) {
 #ifdef __APPLE__
     CFURLRef ref = CFURLCreateWithBytes(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(url.data()),
                                         static_cast<CFIndex>(url.size()), kCFStringEncodingUTF8, nullptr);
@@ -146,6 +146,8 @@ bool open_in_process(const std::string& url, std::string* why) {
         return false;
     }
     return true;
+#elif defined(__linux__)
+    return open_browser_redirect(url, why);
 #else
     (void)url;
     if (why)
@@ -166,7 +168,7 @@ bool open_in_default_browser(const std::string& url, std::string* why) {
         if (why) *why = std::string("not a link of ") + std::string(caliper_names::kProductWebTitle);
         return false;
     }
-    return g_opener ? g_opener(url, why) : open_in_process(url, why);
+    return g_opener ? g_opener(url, why) : open_with_platform(url, why);
 }
 
 }  // namespace caliper_host
