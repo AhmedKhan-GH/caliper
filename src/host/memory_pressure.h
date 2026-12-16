@@ -206,8 +206,7 @@ inline std::string linux_cgroup_v2_directory() {
     return "/sys/fs/cgroup" + rel;
 }
 
-inline std::string linux_cgroup_memory_events_path() {
-    const std::string dir = linux_cgroup_v2_directory();
+inline std::string linux_cgroup_memory_events_path(const std::string& dir) {
     return dir.empty() ? "/sys/fs/cgroup/memory.events" : dir + "/memory.events";
 }
 #endif
@@ -329,6 +328,7 @@ struct LinuxPsiObservation {
     uint64_t warnings = 0;
     uint64_t critical_events = 0;
     uint64_t source_generation = 0;
+    std::string cgroup_dir = {};
 
     MemoryPressureLevel level() const {
         return critical ? MemoryPressureLevel::kCritical : trigger_level;
@@ -341,6 +341,7 @@ struct LinuxPsiEvents {
     bool critical = false;
     std::optional<double> free_ram_ratio = std::nullopt;
     bool source_changed = false;
+    std::string cgroup_dir = {};
 };
 
 // Direct reads and the monitor share the trigger window and the sustained PSI
@@ -360,7 +361,7 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         LinuxPsiObservation observed{parse_linux_psi_sample(reader_())};
         const double now = clock_();
-        observed.trigger_level = sample_triggers(now);
+        observed.trigger_level = sample_triggers(now, observed.cgroup_dir);
         observed.warnings = warnings_;
         observed.critical_events = critical_events_;
         observed.source_generation = source_generation_;
@@ -389,7 +390,7 @@ public:
     }
 
 private:
-    MemoryPressureLevel sample_triggers(double now) {
+    MemoryPressureLevel sample_triggers(double now, std::string& cgroup_dir) {
         if (!events_) return MemoryPressureLevel::kNormal;
         if (!std::isfinite(now) || now < 0.0 || (last_trigger_sample_ && now < *last_trigger_sample_)) {
             last_trigger_sample_.reset();
@@ -399,7 +400,8 @@ private:
         }
         last_trigger_sample_ = now;
 
-        const LinuxPsiEvents events = events_();
+        LinuxPsiEvents events = events_();
+        cgroup_dir = std::move(events.cgroup_dir);
         if (events.source_changed) {
             warning_until_.reset();
             critical_until_.reset();
@@ -470,7 +472,8 @@ public:
 
     LinuxPsiEvents read_events() {
         LinuxPsiEvents events;
-        const auto dir = linux_cgroup_v2_directory();
+        events.cgroup_dir = linux_cgroup_v2_directory();
+        const auto& dir = events.cgroup_dir;
         if (!dir_ || dir != *dir_) {
             close_all();
             dir_ = dir;
@@ -668,7 +671,7 @@ public:
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
     // Inject a PSI source and event files for deterministic monitor samples.
-    using LinuxEventsReader = std::function<std::pair<std::string, std::string>()>;
+    using LinuxEventsReader = std::function<std::string(const std::string&)>;
     MemoryPressureMonitor(pressure_detail::LinuxPsiSource& psi, LinuxEventsReader events)
         : linux_psi_(&psi), linux_events_(std::move(events)), state_(std::make_shared<SharedState>()) {
         sample();
@@ -721,7 +724,9 @@ public:
         {
             std::lock_guard<std::mutex> lk(poll_tracker_mu_);
             const auto psi = linux_psi_->sample();
-            const auto [source, events] = linux_events_();
+            // A move between the two reads must not mix events from two cgroups.
+            const auto source = pressure_detail::linux_cgroup_memory_events_path(psi.cgroup_dir);
+            const auto events = linux_events_(source);
             lvl = linux_tracker_.update(psi, events, source);
             prev = state_->level.exchange(static_cast<int>(lvl), std::memory_order_acq_rel);
         }
@@ -902,11 +907,6 @@ private:
     }
 
 #if defined(__linux__)
-    static std::pair<std::string, std::string> read_linux_events() {
-        const std::string source = pressure_detail::linux_cgroup_memory_events_path();
-        return {source, machine_budget_detail::read_small_file(source)};
-    }
-
     void start_linux_poller() {
         // Seed this monitor's counter baselines before it starts the poller.
         sample();
@@ -915,7 +915,7 @@ private:
 
     LinuxPressureTracker linux_tracker_;
     pressure_detail::LinuxPsiSource* linux_psi_ = &pressure_detail::linux_psi_source();
-    LinuxEventsReader linux_events_ = read_linux_events;
+    LinuxEventsReader linux_events_ = machine_budget_detail::read_small_file;
 #endif
 
 #if defined(_WIN32)

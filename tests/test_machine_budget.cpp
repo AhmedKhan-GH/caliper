@@ -482,15 +482,16 @@ TEST_CASE("memory_pressure: each Linux monitor receives a PSI event after a dela
     using pressure_detail::LinuxPsiEvents;
     using pressure_detail::read_linux_memory_pressure;
     double now = 0.0;
+    std::string group = "first";
     LinuxPsiEvents pending;
     pressure_detail::LinuxPsiSource input(
         [] { return std::string{}; }, [&] { return now; }, [&] {
-            const auto events = pending;
+            auto events = pending;
+            events.cgroup_dir = group;
             pending = {};
             return events;
         });
-    std::string group = "first";
-    auto events = [&] { return std::make_pair(group, std::string{}); };
+    auto events = [](const std::string&) { return std::string{}; };
     MemoryPressureMonitor first(input, events);
     MemoryPressureMonitor second(input, events);
     std::vector<MemoryPressureLevel> changes;
@@ -541,13 +542,36 @@ TEST_CASE("memory_pressure: each Linux monitor receives a PSI event after a dela
     }
 }
 
+TEST_CASE("memory_pressure: one Linux sample uses the same cgroup for PSI and memory.events") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    std::string group = "first", file;
+    bool move = false;
+    pressure_detail::LinuxPsiSource input(
+        [] { return std::string{}; }, [] { return 0.0; }, [&] {
+            pressure_detail::LinuxPsiEvents events;
+            events.cgroup_dir = group;
+            if (move) group = "second";
+            return events;
+        });
+    MemoryPressureMonitor monitor(input, [&](const std::string& path) {
+        file = path;
+        return path == "first/memory.events" ? "max 1\n" : "max 2\n";
+    });
+    move = true;
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    CHECK(group == "second");
+    CHECK(file == "first/memory.events");
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    CHECK(file == "second/memory.events");
+}
+
 TEST_CASE("memory_pressure: Linux monitor observes timed PSI and retains its cgroup events") {
     ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
     std::string psi = "some avg10=61.00\nfull avg10=60.01\n";
     std::string events = "max 4\n";
     double now = 0.0;
     pressure_detail::LinuxPsiSource input([&] { return psi; }, [&] { return now; });
-    MemoryPressureMonitor monitor(input, [&] { return std::make_pair(std::string("test"), events); });
+    MemoryPressureMonitor monitor(input, [&](const std::string&) { return events; });
     std::vector<MemoryPressureLevel> changes;
     monitor.subscribe([&](MemoryPressureLevel level) { changes.push_back(level); });
     CHECK(monitor.current_level() == MemoryPressureLevel::kNormal);
