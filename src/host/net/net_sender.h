@@ -80,6 +80,7 @@ public:
         int64_t stamp[2] = {CALIPER_NET_STAMP_ABSENT, 0};
         uint32_t sample_rate = 0;
     };
+    using Snapshot = std::shared_ptr<const Snap>;
 
     struct Ctl {
         std::string kind;          // "opened", "msg", "attached", "detached", "closed"
@@ -159,9 +160,9 @@ public:
     void enable_audio(bool enabled);
 
     bool sub_open(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                  std::string data_view_json, double max_rate, int64_t backfill);
+                  std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial = nullptr);
     bool sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                       Json data_view, double max_rate, int64_t backfill);
+                       Json data_view, double max_rate, int64_t backfill, Snapshot initial = {});
     void sub_close(ConnId c, uint32_t sub);
     void series_drop(const std::string& view);
 
@@ -177,7 +178,14 @@ public:
                  int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
                  uint64_t aux_ptr, size_t aux_n, std::string cadence_json, bool has_stamp, int64_t stamp_step,
                  int64_t stamp_wall_ns, uint32_t sample_rate);
-    void publish_snap(int64_t group, std::shared_ptr<const Snap> snap);
+    static Snapshot copy_snapshot(std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
+                                  std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags,
+                                  double vmin, double vmax, uint64_t stats_ptr, size_t stats_n,
+                                  int64_t points_dims, int64_t label_count, int64_t dtype,
+                                  std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
+                                  uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
+                                  bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns, uint32_t sample_rate);
+    void publish_snap(int64_t group, Snapshot snap);
 
     void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr = 0);
     void series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns,

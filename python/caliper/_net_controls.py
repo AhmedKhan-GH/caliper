@@ -104,6 +104,7 @@ class ControlsPort:
         self.native = native
         self._lock = threading.Lock()
         self._controls = None                     # the newest CONTROLS not sent yet
+        self._controls_rev = 0                    # publications, independent of run steps
         self._selections: dict = {}               # space -> the newest SELECTION not sent yet
         self._replies: list = []                  # (link, meta) of later replies
         self._scheduled = False                   # the Python sender: a flush is on its way
@@ -121,7 +122,8 @@ class ControlsPort:
     # -- what caliper._controls calls (any thread) ---------------------------------------
     def broadcast_controls(self, meta, after_data: bool = False, points_rev=None) -> None:
         with self._lock:
-            self._controls = (meta, points_rev)
+            self._controls_rev += 1
+            self._controls = (meta, points_rev, self._controls_rev)
             self._after_data = self._after_data or after_data
         self._kick()
 
@@ -218,7 +220,13 @@ class ControlsPort:
         """``link`` was attached: its state follows the VIEWS of the attachment."""
         link._iv_points_rev = None
         link._iv_points_frame = None
-        items, points_rev = self.route.snapshot_state_with_rev()
+        # Serialize with Controls._publish from its state read through the broadcast.
+        # The snapshot includes every publication through this revision, even if
+        # the port still holds one for a viewer that attached earlier.
+        with self.route.ctl._send:
+            with self._lock:
+                link._controls_snapshot_rev = self._controls_rev
+            items, points_rev = self.route.snapshot_state_with_rev()
         for type_, meta in items:
             cap = _wire.CAP_CONTROLS if type_ == _wire.MsgType.CONTROLS else _wire.CAP_SELECTION
             if cap in link.caps:
@@ -277,12 +285,14 @@ class ControlsPort:
             return
         links = [ln for ln in list(self.server.producer.links) if ln.attached and not ln.closed]
         if controls is not None:
-            controls_meta, points_rev = controls
+            controls_meta, points_rev, revision = controls
             has_iv = "interventions" in controls_meta
             frames = {}                               # by peer capabilities and whether points go out
             controls_key = (int(_wire.MsgType.CONTROLS),)
             for ln in links:
                 if _wire.CAP_CONTROLS not in ln.caps:
+                    continue
+                if revision <= getattr(ln, "_controls_snapshot_rev", 0):
                     continue
                 has_iv_cap = _wire.CAP_INTERVENTIONS in ln.caps
                 if has_iv and has_iv_cap:

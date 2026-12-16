@@ -339,7 +339,31 @@ def test_linux_psi_read_and_sample_require_continuous_monotonic_pressure(monkeyp
     assert pressure.read_pressure() is warning
 
 
-def test_linux_psi_background_samples_bridge_sparse_foreground_checks(monkeypatch):
+@pytest.mark.parametrize(("first_total", "last_total", "expected"), [
+    (100_000_000, 117_200_000, pressure.PressureLevel.WARNING),
+    (100_000_000, 118_000_000, pressure.PressureLevel.WARNING),
+    (100_000_000, 99_000_000, pressure.PressureLevel.WARNING),
+    (100_000_000, None, pressure.PressureLevel.WARNING),
+    (None, 118_300_000, pressure.PressureLevel.WARNING),
+    (0, 18_300_000, pressure.PressureLevel.CRITICAL),
+])
+def test_linux_psi_sparse_samples_require_stall_time(first_total, last_total, expected):
+    now = [0.0]
+    tracker = pressure.LinuxPressureTracker(clock=lambda: now[0])
+    high = "some avg10=70.00\nfull avg10=61.00"
+    first = high if first_total is None else f"{high} total={first_total}"
+    last = high if last_total is None else f"{high} total={last_total}"
+
+    assert tracker.sample(first, "") is pressure.PressureLevel.WARNING
+    now[0] = 30.0
+    assert tracker.sample(last, "") is expected
+
+
+@pytest.mark.parametrize(("first_poll", "expected"), [
+    (2.0, pressure.PressureLevel.CRITICAL),
+    (15.0, pressure.PressureLevel.WARNING),
+])
+def test_linux_psi_background_samples_bridge_sparse_foreground_checks(monkeypatch, first_poll, expected):
     normal, warning, critical = pressure.PressureLevel
     now = [0.0]
     tracks = []
@@ -359,10 +383,10 @@ def test_linux_psi_background_samples_bridge_sparse_foreground_checks(monkeypatc
     )
 
     def advance(interval):
-        # Simulate a late first poll, then resume the regular cadence.
-        now[0] += 2.0 if now[0] == 0.0 else interval
+        # Resume normal polling after a delay. A gap beyond avg10 needs total.
+        now[0] += first_poll if now[0] == 0.0 else interval
         if now[0] == 30.0:
-            assert tracker.sample(high, "max 3") is critical
+            assert tracker.sample(high, "max 3") is expected
 
     monkeypatch.setattr(pressure.time, "sleep", advance)
     assert tracker.sample(high) is warning

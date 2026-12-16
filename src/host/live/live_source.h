@@ -402,16 +402,10 @@ struct SessionEntry {
 };
 bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std::string* err);
 
-// Stream files (live_session.mm): the streams of caliper.serve() on this
-// machine, <root>/streams/<pid>.json, which python/caliper/_net.py
-// (StreamFile) writes while its server listens. A file is listed only when it
-// is a regular file of this user that no one else can read (mode 0600), of
-// version 1, written on this host (its "host" is this machine's name), by a
-// process that still runs and started before the file's start time (a reused
-// pid's file is stale), with a stream URL on 127.0.0.1 at its port. A file of
-// a process that has gone is removed, as list_sessions reclaims a killed
-// script's session; one of another user or host is left alone. Every entry is
-// alive and has a stream_url.
+// StreamFile in _net.py publishes private JSON records in <root>/streams/.
+// Only local records with a loopback URL at the specified port qualify.
+// Linux checks the lock on a version 2 record. macOS checks the PID and
+// start time in a version 1 record. Leave unverifiable records in place.
 bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::string* err);
 inline std::string streams_dir(const std::string& root) { return root + "/streams"; }
 

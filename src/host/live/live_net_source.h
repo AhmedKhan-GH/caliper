@@ -8,9 +8,9 @@
 // expects WELCOME, follows SESSIONS (the server attaches it to its one live
 // session; with `session` set it sends ATTACH for that one), subscribes to
 // every view of the VIEWS list with the view's default data view, answers
-// PING, pings after 10 s of silence and closes after 30 s (4004). Frames that
-// break the protocol close the connection with the decoder's code; an invalid
-// message is answered with ERROR and the connection stays open. After a
+// PING, sends a probe at WELCOME and every 10 s, and closes after 30 s of
+// silence (4004). Frames that break the protocol close the connection with
+// the decoder's code. An invalid message gets ERROR and the connection stays open. After a
 // connection that was attached ends without a refusal, the thread reconnects
 // (every 0.25 s growing to 2 s): views of the same session keep their keys and
 // last pixels, series continue from the backfill, and a new session id starts
@@ -114,6 +114,8 @@ public:
     virtual bool pending() const = 0;
     // What the connection is doing, for a status line ("" when all is well).
     virtual std::string problem() const = 0;
+    // Last matched PING/PONG duration, or no sample on this connection yet.
+    virtual std::optional<double> rtt_ms() const = 0;
     // For display only. Use the first nonempty, public text or the endpoint without its query.
     virtual std::string display_text(const std::string& text, const std::string& fallback = {}) const = 0;
 

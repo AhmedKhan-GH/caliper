@@ -107,6 +107,9 @@ WINDOWS_ONLY = {
     "src/host/feed_provider_win.cpp": "src/host/instrument_loader.cpp",
     "src/host/device_query_cuda.cpp": "src/host/instrument_loader.cpp",
     "src/host/renderer/cuda_driver.cpp": "src/host/instrument_loader.cpp",
+    "src/host/gfx/vulkan_win32.cpp": "src/host/gfx/core.cpp",
+    "src/host/producer/cuda_storage.cpp": "src/host/gfx/core.cpp",
+    "src/host/producer/tests/test_cuda_storage.cpp": "src/host/producer/tests/test_producer.cpp",
     "src/host/live/live_unsupported.cpp": "src/host/live/live_controls.cpp",
     "src/host/renderer/vulkan_renderer.cpp": "src/host/core_lifecycle.cpp",
     "examples/embed_host/main_win32.cpp": "tests/test_embed.cpp",
@@ -279,7 +282,7 @@ def first_party(path: str) -> bool:
     return not rel.startswith("..") and "third_party" not in parts and "_deps" not in parts
 
 
-def flags_of(entry: dict) -> tuple[list[str], str]:
+def flags_of(entry: dict, build: str) -> tuple[list[str], str]:
     """The include paths and definitions of a compile command (system and toolchain ones dropped), and its language standard."""
     args = shlex.split(entry["command"]) if "command" in entry else entry["arguments"]
     out, std = [], "c++20"
@@ -287,11 +290,11 @@ def flags_of(entry: dict) -> tuple[list[str], str]:
     while i < len(args):
         a = args[i]
         if a in ("-I", "-isystem", "-iquote") and i + 1 < len(args):
-            if args[i + 1].startswith(ROOT):
+            if args[i + 1].startswith(ROOT) or args[i + 1].startswith(build):
                 out += [a, args[i + 1]]
             i += 2
             continue
-        if a.startswith("-I") and a[2:].startswith(ROOT):
+        if a.startswith("-I") and (a[2:].startswith(ROOT) or a[2:].startswith(build)):
             out.append(a)
         elif a.startswith("-D") and a[2:].split("=")[0] not in MACOS_DEFINES:
             out.append(a)
@@ -313,18 +316,20 @@ def translation_units(build: str) -> list[tuple[str, list[str], str]]:
             continue
         if not rel.endswith((".cpp", ".cc", ".c")):
             continue   # Objective-C++ is macOS-only
-        fl, std = flags_of(e)
+        fl, std = flags_of(e, build)
         units.append((rel, fl, std if not rel.endswith(".c") else "c11"))
     for rel, donor in WINDOWS_ONLY.items():
+        if rel in by_rel:
+            continue
         if donor not in by_rel:
             sys.exit(f"the donor {donor} of {rel} is not in compile_commands.json")
-        fl, std = flags_of(by_rel[donor])
+        fl, std = flags_of(by_rel[donor], build)
         units.append((rel, fl, std))
     afl, astd = [], "c++17"
     for donor in INSTRUMENT_DONORS:
         if donor not in by_rel:
             sys.exit(f"{donor} is not in compile_commands.json (a build with the tests is needed)")
-        fl, astd = flags_of(by_rel[donor])
+        fl, astd = flags_of(by_rel[donor], build)
         k = 0
         while k < len(fl):   # merge, keeping "-isystem <dir>" pairs together
             item = fl[k:k + 2] if fl[k] in ("-I", "-isystem", "-iquote") else fl[k:k + 1]

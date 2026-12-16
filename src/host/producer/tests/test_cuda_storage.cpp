@@ -2,7 +2,15 @@
 
 #include "producer/cuda_storage.h"
 
+#ifdef _WIN32
+#include "gfx/vulkan_win32.h"
+#include "renderer/cuda_driver.h"
+#endif
+
+#include <cstdint>
 #include <limits>
+#include <string>
+#include <utility>
 
 namespace {
 using namespace caliper_producer_linux;
@@ -138,3 +146,103 @@ TEST_CASE("CUDA views reject shape and address overflow before import") {
     info.host_base = reinterpret_cast<void*>(std::numeric_limits<uintptr_t>::max() - 100);
     CHECK_FALSE(validate_cuda_view(info, tensor(), 4, &range, &error));
 }
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) void* __stdcall CreateEventW(
+    void* security_attributes, int manual_reset, int initial_state, const wchar_t* name);
+
+TEST_CASE("Win32Handle ownership and CUDA runtime loader behave safely on Windows") {
+    using caliper_gfx::Win32Handle;
+
+    // Empty and INVALID_HANDLE_VALUE sentinels normalize to empty without closing.
+    Win32Handle empty;
+    CHECK_FALSE(empty);
+    CHECK_FALSE(empty.valid());
+    CHECK(empty.get() == nullptr);
+    CHECK(empty.release() == nullptr);
+
+    void* const invalid_sentinel = reinterpret_cast<void*>(static_cast<std::intptr_t>(-1));
+    Win32Handle sentinel(invalid_sentinel);
+    CHECK_FALSE(sentinel);
+    CHECK_FALSE(sentinel.valid());
+    CHECK(sentinel.get() == nullptr);
+    caliper_gfx::close_win32_handle(nullptr);
+    caliper_gfx::close_win32_handle(invalid_sentinel);
+
+    std::string error;
+    Win32Handle dup_null = caliper_gfx::duplicate_win32_handle(nullptr, &error);
+    CHECK_FALSE(dup_null.valid());
+    CHECK_FALSE(error.empty());
+    error.clear();
+    Win32Handle dup_invalid = caliper_gfx::duplicate_win32_handle(invalid_sentinel, &error);
+    CHECK_FALSE(dup_invalid.valid());
+    CHECK_FALSE(error.empty());
+    CHECK(caliper_gfx::current_module_handle() != nullptr);
+
+    // Duplicate a real kernel event handle to verify move semantics, reset,
+    // and zero net handle leak without adding test-only hooks to vulkan_win32.
+    Win32Handle event(CreateEventW(nullptr, 1, 0, nullptr));
+    REQUIRE(event.valid());
+    {
+        error.clear();
+        Win32Handle h1 = caliper_gfx::duplicate_win32_handle(event.get(), &error);
+        REQUIRE_MESSAGE(h1, error);
+        CHECK(h1.valid());
+        CHECK(h1.get() != nullptr);
+        CHECK(h1.get() != event.get());
+        CHECK(h1.get() != invalid_sentinel);
+
+        void* const raw = h1.get();
+        Win32Handle h2(std::move(h1));
+        CHECK_FALSE(h1);
+        CHECK(h2.get() == raw);
+
+        Win32Handle h3;
+        h3 = std::move(h2);
+        CHECK_FALSE(h2);
+        CHECK(h3.get() == raw);
+
+        void* const released = h3.release();
+        CHECK_FALSE(h3);
+        CHECK(released == raw);
+        h3.reset(released);
+        CHECK(h3.get() == raw);
+        h3.reset();
+        CHECK_FALSE(h3);
+    }
+
+    uint32_t before = 0;
+    REQUIRE(caliper_gfx::process_handle_count(&before));
+    CHECK(before > 0);
+    for (int i = 0; i < 128; ++i) {
+        error.clear();
+        Win32Handle dup = caliper_gfx::duplicate_win32_handle(event.get(), &error);
+        REQUIRE_MESSAGE(dup, error);
+        CHECK(dup.get() != nullptr);
+        CHECK(dup.get() != event.get());
+    }
+    uint32_t after = 0;
+    REQUIRE(caliper_gfx::process_handle_count(&after));
+    CHECK(after == before);
+
+    // Probing nvcuda.dll from System32 must never crash when absent on GPU-less hosts.
+    const caliper_host::cudadrv::Api* core = caliper_host::cudadrv::api();
+    const caliper_host::cudadrv::HostApi& host = caliper_host::cudadrv::host_api();
+    if (core != nullptr) {
+        CHECK(core->ok);
+        CHECK(core->cuInit != nullptr);
+        CHECK(core->cuDeviceGetUuid != nullptr);
+    }
+    if (host.ok) {
+        CHECK(host.cuInit != nullptr);
+        CHECK(host.cuDeviceGet != nullptr);
+        CHECK(host.cuDeviceGetUuid != nullptr);
+        CHECK(host.cuImportExternalMemory != nullptr);
+    } else {
+        CHECK(host.cuInit == nullptr);
+        error.clear();
+        CHECK_FALSE(static_cast<bool>(CudaStorage::create(0, &error)));
+        CHECK_FALSE(error.empty());
+    }
+}
+#endif

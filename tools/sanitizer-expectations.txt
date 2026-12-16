@@ -16,4 +16,3 @@
 #   ctest_test | test_case | diagnostic | reason
 caliper_tests | net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008 | h.stats().queued_bytes >= 32 * 1024 | The hub send queue must reach 32 KiB within 10 s of 1 ms paced snapshots, a time bound that a loaded machine misses (local sanitizer gate, 2026-12-06).
 caliper_tests | net/ws: the read after a failed write takes no more than one poll's read budget | REQUIRE( reset ) | The reset of the peer socket must arrive within 10 s, a time bound that a loaded machine misses (local ASan run on main, 2026-12-06).
-caliper_live_tests | live/net: a paused scene view whose queue passes its bound asks for the scene's state again | f.subscribes["world"] | A poll_until with its 5000 ms bound waits for the second subscribe of a paused scene view, which the 3-core runner under a sanitizer misses. Test debt (CI runs 47701131547 and 47711761255).

@@ -152,7 +152,7 @@ Every `FetchContent` download is an archive with a hash. To share the archives b
 
 On macOS, the wheel includes `_native`, `_live`, `_netio`, `_producer`, and `caliper/bin/caliper-viewer`. Each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
 
-On Linux, the wheel includes `_netio` as its only native extension. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
+The Linux wheel includes `_netio` for network streams, `_live` for local sessions, and `_producer` for headless GPU programs. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
 
 Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on `caliper.serve()` or `src/host/net/`. The script configures `python/netio/CMakeLists.txt`, compiles `python/src/_netio.cpp` and `caliper_net` in seconds without DuckDB, and copies `_netio` into `python/caliper/` and any installed package. Pass `--asan` for an AddressSanitizer debug build.
 
@@ -160,7 +160,7 @@ Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on
 .venv/bin/python scripts/build_netio.py
 ```
 
-`pyproject.toml` builds wheels through `scikit-build-core` in a persistent `build/{wheel_tag}` directory. It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`. The Linux wheel builds the sender and its dependencies. On macOS, the build also compiles DuckDB and the dependencies of the Metal extensions.
+`pyproject.toml` builds wheels through `scikit-build-core` in a persistent `build/{wheel_tag}` directory. It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`. The Linux build also needs `CALIPER_WITH_VULKAN=ON` and the WGSL compiler. Both are on by default for this wheel. On macOS, the build also compiles DuckDB and the dependencies of the Metal extensions.
 
 On macOS, run `scripts/py_stage.sh` to stage the extensions and `caliper-viewer` from a CMake build directory. The script creates symlinks to `python/caliper/*.py` and the binaries inside `<build-dir>/py/caliper`.
 
@@ -196,6 +196,14 @@ uv pip install --index-url https://download.pytorch.org/whl/cu132 \
 uv build --wheel
 uv pip install dist/caliper-*.whl
 ```
+
+Check the three native modules in the installed wheel. This command does not need a display.
+
+```sh
+python -I -c "from caliper import _netio, _live, _producer; print(_producer.ABI_VERSION)"
+```
+
+The producer reports ABI 6. For GPU programs, install a Vulkan driver for the CUDA device. See [Linux CUDA Inputs](../agents/gpu-programs.md#linux-cuda-inputs) for the memory requirements.
 
 The Python and C++ commands below use the settings from the measured MNIST runs on the NVIDIA GB10. Each run uses 80 steps, a probe every five steps, and a pace of 0.05 seconds. Python holds in the optimizer pre-hook before the weight update. C++ sleeps after each step.
 

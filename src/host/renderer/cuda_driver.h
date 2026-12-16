@@ -105,11 +105,17 @@ struct CUuuid {
     char bytes[16];
 };
 
-// CUexternalMemoryHandleType (cuda.h): opaque Win32 NT handle == 2.
+// CUexternalMemoryHandleType (cuda.h): opaque POSIX FD == 1, opaque Win32 NT handle == 2.
+constexpr unsigned kExtMemHandleTypeOpaqueFd = 1;
 constexpr unsigned kExtMemHandleTypeOpaqueWin32 = 2;
-// CUexternalSemaphoreHandleType (cuda.h): a Vulkan timeline semaphore exported
-// as an opaque Win32 NT handle == 10 (V4 semaphore pipelining).
+// CUexternalSemaphoreHandleType (cuda.h): opaque POSIX FD == 1, opaque Win32 NT handle == 2,
+// timeline opaque POSIX FD == 9, timeline opaque Win32 NT handle == 10 (V4 semaphore pipelining).
+constexpr unsigned kExtSemHandleTypeOpaqueFd = 1;
+constexpr unsigned kExtSemHandleTypeOpaqueWin32 = 2;
+constexpr unsigned kExtSemHandleTypeTimelineOpaqueFd = 9;
 constexpr unsigned kExtSemHandleTypeTimelineOpaqueWin32 = 10;
+// CU_MEMHOSTREGISTER_DEVICEMAP (cuda.h): map registered host memory into the CUDA address space.
+constexpr unsigned kMemHostRegisterDeviceMap = 0x02;
 
 // CUDA_EXTERNAL_MEMORY_HANDLE_DESC (v1 layout, cuda.h).
 struct ExternalMemoryHandleDesc {
@@ -204,6 +210,9 @@ struct Api {
         unsigned int count, CUstream stream);
     CUresult (*cuDestroyExternalSemaphore)(CUexternalSemaphore sem);
     CUresult (*cuGetErrorName)(CUresult err, const char** str);
+    // Optional on Linux; present on Windows WDDM for adapter LUID verification.
+    CUresult (*cuDeviceGetLuid)(char* luid, unsigned int* deviceNodeMask, CUdevice dev) = nullptr;
+    bool ok = false;
 };
 
 // Loads the driver library and resolves the table on first call; cached for
@@ -365,6 +374,61 @@ struct DirectApi {
 // Resolves the optional table on first call; cached. nullptr when the driver
 // is absent, the core api() load failed, or ANY symbol is missing.
 const DirectApi* direct_api();
+
+// ---------------------------------------------------------------------------
+// Headless host and producer surface (src/host/producer): unified CUDA driver
+// table shared by cuda_storage.cpp, cuda_pool.cpp, and producer tests on both
+// Linux and Windows without GLFW, ImGui, or desktop dependencies.
+// ---------------------------------------------------------------------------
+
+struct HostApi {
+    bool ok = false;
+    CUresult (*cuInit)(unsigned int flags) = nullptr;
+    CUresult (*cuDeviceGet)(CUdevice* dev, int ordinal) = nullptr;
+    CUresult (*cuDeviceGetCount)(int* count) = nullptr;
+    CUresult (*cuDeviceGetAttribute)(int* value, int attrib, CUdevice dev) = nullptr;
+    CUresult (*cuDeviceGetUuid)(CUuuid* uuid, CUdevice dev) = nullptr;
+    // Optional on Linux; present on Windows WDDM for adapter LUID verification.
+    CUresult (*cuDeviceGetLuid)(char* luid, unsigned int* deviceNodeMask, CUdevice dev) = nullptr;
+    CUresult (*cuDevicePrimaryCtxRetain)(CUcontext* ctx, CUdevice dev) = nullptr;
+    CUresult (*cuDevicePrimaryCtxRelease)(CUdevice dev) = nullptr;
+    CUresult (*cuCtxGetCurrent)(CUcontext* ctx) = nullptr;
+    CUresult (*cuCtxSetCurrent)(CUcontext ctx) = nullptr;
+    CUresult (*cuCtxPushCurrent)(CUcontext ctx) = nullptr;
+    CUresult (*cuCtxPopCurrent)(CUcontext* ctx) = nullptr;
+    CUresult (*cuCtxSynchronize)() = nullptr;
+    CUresult (*cuMemHostRegister)(void* ptr, std::size_t bytes, unsigned int flags) = nullptr;
+    CUresult (*cuMemHostUnregister)(void* ptr) = nullptr;
+    CUresult (*cuMemHostGetDevicePointer)(CUdeviceptr* dptr, void* ptr, unsigned int flags) = nullptr;
+    CUresult (*cuMemGetAddressRange)(CUdeviceptr* base, std::size_t* size, CUdeviceptr dptr) = nullptr;
+    CUresult (*cuMemAlloc)(CUdeviceptr* dptr, std::size_t bytes) = nullptr;
+    CUresult (*cuMemFree)(CUdeviceptr dptr) = nullptr;
+    CUresult (*cuMemcpyHtoD)(CUdeviceptr dst, const void* src, std::size_t bytes) = nullptr;
+    CUresult (*cuMemcpyDtoH)(void* dst, CUdeviceptr src, std::size_t bytes) = nullptr;
+    CUresult (*cuMemcpyDtoD)(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) = nullptr;
+    CUresult (*cuMemcpyDtoDAsync)(CUdeviceptr dst, CUdeviceptr src,
+                                  std::size_t bytes, CUstream stream) = nullptr;
+    CUresult (*cuImportExternalMemory)(CUexternalMemory* out,
+                                       const ExternalMemoryHandleDesc* desc) = nullptr;
+    CUresult (*cuExternalMemoryGetMappedBuffer)(CUdeviceptr* out,
+                                                CUexternalMemory mem,
+                                                const ExternalMemoryBufferDesc* desc) = nullptr;
+    CUresult (*cuDestroyExternalMemory)(CUexternalMemory mem) = nullptr;
+    CUresult (*cuImportExternalSemaphore)(CUexternalSemaphore* out,
+                                          const ExternalSemaphoreHandleDesc* desc) = nullptr;
+    CUresult (*cuSignalExternalSemaphoresAsync)(
+        const CUexternalSemaphore* sems, const ExternalSemaphoreSignalParams* params,
+        unsigned int count, CUstream stream) = nullptr;
+    CUresult (*cuWaitExternalSemaphoresAsync)(
+        const CUexternalSemaphore* sems, const ExternalSemaphoreWaitParams* params,
+        unsigned int count, CUstream stream) = nullptr;
+    CUresult (*cuDestroyExternalSemaphore)(CUexternalSemaphore sem) = nullptr;
+    CUresult (*cuGetErrorName)(CUresult err, const char** str) = nullptr;
+};
+
+// Cached process-lifetime HostApi reference. The underlying driver library stays
+// loaded so cached function pointers stay valid through late capsule teardown.
+const HostApi& host_api();
 
 }  // namespace cudadrv
 }  // namespace caliper_host

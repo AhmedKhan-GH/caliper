@@ -517,7 +517,8 @@ class WatchEvalService:
                      if (publish := getattr(route.ring, "immediate_publish", None)) is not None]
         with ExitStack() as stack:
             for publish in immediate:
-                stack.enter_context(publish())
+                # The service keeps and republishes the last evaluation for each view.
+                stack.enter_context(publish(retain=False))
             for name, tensor, kwargs, step in items:
                 try:
                     with ExitStack() as override:
