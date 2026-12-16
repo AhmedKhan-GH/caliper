@@ -39,6 +39,8 @@ You can also select **Launch MNIST** under **Projects**. If **Install Examples**
 
 Use the tabs in the MNIST workspace to switch instruments. Each tab uses the same run. The [Linux desktop candidate](../introduction/installation.md#linux-desktop-candidate) uses these tabs for a local CUDA run. For a CUDA run on another computer, see [Desktop MNIST Demo Over SSH](../python/stream-links.md#desktop-mnist-demo-over-ssh).
 
+Select **Build**, then **Graph**, to inspect the connections in an instrument. See [Node Editor](../builder/node-editor.md#graph-view-access).
+
 Home shows one question for each instrument. The instrument shows its question and a short instruction while it waits for data.
 
 - **Class Separation**. How well does the model separate the digit classes?
