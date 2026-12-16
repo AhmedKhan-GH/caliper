@@ -243,6 +243,10 @@ struct EntryDesc {
     const char* name = nullptr;    // the same in the WGSL, the MSL and the SPIR-V
     uint8_t stage = 0;             // one Stage bit
     uint16_t workgroup_size[3] = {1, 1, 1};   // compute entries
+    // Runtime WGSL translation emits a separate SPIR-V module for each entry.
+    // Generated programs can still supply one module in ProgramDesc.
+    const uint32_t* spirv = nullptr;
+    uint32_t spirv_bytes = 0;
 };
 struct ProgramDesc {
     const char* label = nullptr;

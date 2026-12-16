@@ -107,6 +107,7 @@ struct DrawRuntime::Impl {
     struct PassSlot {
         std::string label;
         std::string wgsl, msl;
+        std::vector<std::vector<std::uint32_t>> spirv;  // keeps the SPIR-V words of `entries` alive
         std::vector<std::string> names;              // keeps the entry names of `entries` alive
         std::vector<caliper_gfx::EntryDesc> entries;
         std::vector<caliper_gfx::BindingDesc> bindings;

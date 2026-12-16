@@ -796,10 +796,9 @@ std::string merge_msl(const std::vector<std::string>& texts) {
 #endif
 
 
-// Compiles one composed pass with caliper-wgsl and its bounds checks, checks its reflection
-// (Check Order 6 and 7), and fills the pass's MSL, entries and bindings with the stages and
-// the Metal indices that the compiler gave. Each reflected binding must be one that the
-// header declares, with the header's type.
+// Compiles one composed pass with caliper-wgsl and its bounds checks, then checks its reflection
+// (Check Order 6 and 7). Each reflected binding must match the pass header. Vulkan gets one
+// SPIR-V module per entry. Metal gets one merged MSL source.
 Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c, DrawRuntime::Impl::PassSlot* out) {
     const std::string where = pass_where(k);
     const cs::DrawPass& p = m.piece.draw->passes[k];
@@ -904,21 +903,36 @@ Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c,
         entries.emplace_back(p.vertex ? *p.vertex : "caliper_fullscreen", CALIPER_WGSL_STAGE_VERTEX);
         entries.emplace_back(p.fragment, CALIPER_WGSL_STAGE_FRAGMENT);
     }
+    const bool vulkan = std::strcmp(m.gfx->caps().backend, "vulkan") == 0;
+    const auto translate = vulkan ? caliper_wgsl_translate_spirv : caliper_wgsl_translate_msl;
     std::vector<std::string> texts;
     for (const auto& [name, stage] : entries) {
-        caliper_wgsl_buffer text{};
-        if (caliper_wgsl_translate_msl(module, name.c_str(), stage, &text, &error) != CALIPER_WGSL_OK) {
+        caliper_wgsl_buffer code{};
+        if (translate(module, name.c_str(), stage, &code, &error) != CALIPER_WGSL_OK) {
             Verdict v = refusal(cp::kProgramCompileFailed,
-                                "Draw pass " + std::to_string(k) + " does not translate to MSL at " + name + ": " +
+                                "Draw pass " + std::to_string(k) + " does not translate to " +
+                                    (vulkan ? "SPIR-V" : "MSL") + " at " + name + ": " +
                                     (error.message ? error.message : "the translation failed"),
                                 where);
             caliper_wgsl_error_free(&error);
             return v;
         }
-        texts.emplace_back(reinterpret_cast<const char*>(text.data), text.size);
-        caliper_wgsl_buffer_free(&text);
-        out->names.push_back(name);
         gfx::EntryDesc e;
+        if (vulkan) {
+            if (!code.data || code.size == 0 || code.size > UINT32_MAX || code.size % sizeof(std::uint32_t)) {
+                caliper_wgsl_buffer_free(&code);
+                return refusal(cp::kProgramCompileFailed,
+                               "Draw pass " + std::to_string(k) + " has invalid SPIR-V bytes at " + name + ".", where);
+            }
+            auto& words = out->spirv.emplace_back(code.size / sizeof(std::uint32_t));
+            std::memcpy(words.data(), code.data, code.size);
+            e.spirv = words.data();
+            e.spirv_bytes = std::uint32_t(code.size);
+        } else {
+            texts.emplace_back(reinterpret_cast<const char*>(code.data), code.size);
+        }
+        caliper_wgsl_buffer_free(&code);
+        out->names.push_back(name);
         e.stage = stage == CALIPER_WGSL_STAGE_VERTEX ? gfx::kStageVertex
                   : stage == CALIPER_WGSL_STAGE_FRAGMENT ? gfx::kStageFragment
                                                          : gfx::kStageCompute;
