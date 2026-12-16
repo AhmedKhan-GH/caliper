@@ -1369,38 +1369,73 @@ def test_shutdown_with_frames_queued(server):
     assert not any(t.name == "caliper.net" and t.is_alive() for t in threading.enumerate())
 
 
-def test_flood_of_control_messages(server):
-    """A viewer flooding SUBSCRIBE and EVENT: the training thread's calls stay
-    fast, the event queue stays bounded, and the connection still answers."""
+def test_flood_of_control_messages(server, monkeypatch):
+    """Training can proceed while a control request waits for processing."""
     W = torch.randn(64, 64, device=DEV)
     caliper.show(W, name="w", rate=0)
+    requests = range(5_000)
+    rows = range(5_000)
+    producer = server.producer
+    subscribe = _net.Link.subscribe
+    event = producer.event
+    subscribe_entered = Future()
+    release_subscribe = threading.Event()
+    last_event = Future()
+
+    def hold_subscribe(link, msg):
+        if link.p is producer and msg.request_id == requests.start:
+            # Pause before SUBSCRIBE takes any lock that training needs.
+            subscribe_entered.set_result(None)
+            release_subscribe.wait()
+        subscribe(link, msg)
+
+    def record_event(link, msg):
+        event(link, msg)
+        if msg.detail == {"row": rows[-1], "col": 0}:
+            last_event.set_result(None)
 
     async def go():
         async with Client(server, max_queue=4096) as c:
-            await c.subscribe(1, "w", pump=lambda: caliper.show(W, name="w", rate=0))
-            frames = [w.encode(w.Subscribe(1 + i % 50, "w", i, 30.0)) for i in range(5_000)]
-            frames += [w.encode(w.Event("w", "hover", {"row": i, "col": 0})) for i in range(5_000)]
-            loop = asyncio.get_running_loop()
-            base, worst = [], []
+            reply = await c.subscribe(1, "w", pump=lambda: caliper.show(W, name="w", rate=0))
+            assert reply.error is None
 
-            def calls(out, seconds):
-                end = time.monotonic() + seconds
-                while time.monotonic() < end:
-                    t0 = time.perf_counter()
-                    caliper.show(W, name="w", rate=0)
-                    out.append(time.perf_counter() - t0)
-            await loop.run_in_executor(None, calls, base, 0.5)      # the same calls, no flood yet
-            fut = loop.run_in_executor(None, calls, worst, 2.0)
-            for f in frames:
-                await c.ws.send(f)
-            await fut
-            await c.send(w.Ping(9))
-            pong = await c.expect(w.Pong)
-            return pong, float(np.median(base)), float(np.median(worst))
-    pong, base, med = run(go())
-    assert pong.nonce == 9
-    assert med < max(0.02, 10 * base), (med, base)   # a call stays cheap during the flood
-    assert len(server.events()) <= w.MAX_QUEUED_EVENTS
+            async def send_subscriptions():
+                for i in requests:
+                    await c.send(w.Subscribe(1 + i % 50, "w", i, 30.0))
+
+            async def read_subscription_replies():
+                # Pending SUBSCRIBEs can fill the native input queue. Read each
+                # reply before the EVENT burst so it can use the full queue.
+                pending = set(requests)
+                while pending:
+                    msg = await c.recv()
+                    if isinstance(msg, w.ViewReply):
+                        pending.remove(msg.request_id)
+
+            with monkeypatch.context() as hooks:
+                hooks.setattr(_net.Link, "subscribe", hold_subscribe)
+                hooks.setattr(producer, "event", record_event)
+                async with asyncio.TaskGroup() as tasks:
+                    try:
+                        tasks.create_task(send_subscriptions())
+                        tasks.create_task(read_subscription_replies())
+                        # Cancellation of this task must leave the sender's signal valid.
+                        await asyncio.shield(asyncio.wrap_future(subscribe_entered))
+                        await asyncio.to_thread(caliper.show, W, name="w", rate=0)
+                    finally:
+                        release_subscribe.set()
+
+                for i in rows:
+                    await c.send(w.Event("w", "hover", {"row": i, "col": 0}))
+                await c.send(w.Ping(9))
+                assert (await c.expect(w.Pong)).nonce == 9
+                # The native sender can answer PING before Python processes the last EVENT.
+                await asyncio.shield(asyncio.wrap_future(last_event))
+                assert [ev["detail"] for ev in server.events()] == [
+                    {"row": i, "col": 0} for i in rows[-w.MAX_QUEUED_EVENTS:]
+                ]
+
+    run(go())
 
 
 def test_memory_flat_long_run(server):
@@ -1467,14 +1502,18 @@ class FakeHub:
     (the proposal plus "-hub" the first time, the proposal afterwards), then
     records what arrives; tests drive it through call()."""
 
-    def __init__(self, token="hubtoken-0123456789abcdefghij"):
+    def __init__(self, token="hubtoken-0123456789abcdefghij", *, hold_welcome=False):
         self.token = token
         self.hellos, self.msgs, self.closes = [], [], []
         self.msg_connections = []
+        self.closed_connections = set()
         self.ws = None
         self.loop = asyncio.new_event_loop()
         self.ready = Future()
         self.changed = asyncio.Event()
+        self.welcome_allowed = asyncio.Event()
+        if not hold_welcome:
+            self.welcome_allowed.set()
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
         self.ready.result()
@@ -1504,14 +1543,16 @@ class FakeHub:
                 return
             hello = w.decode(await ws.recv())
             self.hellos.append(hello)
+            self.changed.set()
             connection = len(self.hellos)
-            sid = hello.session["id"]
-            if len(self.hellos) == 1:
-                sid += "-hub"
-            await ws.send(w.encode(w.Welcome("hub", [], {"name": "fake-hub", "version": "0"},
-                                             dict(hello.session, id=sid))))
-            self.ws = ws
             try:
+                sid = hello.session["id"]
+                if connection == 1:
+                    sid += "-hub"
+                await self.welcome_allowed.wait()
+                await ws.send(w.encode(w.Welcome("hub", [], {"name": "fake-hub", "version": "0"},
+                                                 dict(hello.session, id=sid))))
+                self.ws = ws
                 async for frame in ws:
                     m = w.decode(frame)
                     self.msgs.append(m)
@@ -1521,8 +1562,10 @@ class FakeHub:
                         await ws.send(w.encode(w.Pong(m.nonce)))
             except ConnectionClosed:
                 pass
-            self.closes.append(ws.close_code)
-            self.changed.set()
+            finally:
+                self.closes.append(ws.close_code)
+                self.closed_connections.add(connection)
+                self.changed.set()
 
         self.server = await serve(handler, "127.0.0.1", 0, compression=None, max_size=None,
                                   open_timeout=None, close_timeout=None, ping_interval=None)
@@ -1541,6 +1584,17 @@ class FakeHub:
             await self.ws.close(code)
         self.call(go())
 
+    def wait_hello(self):
+        async def receive():
+            while not self.hellos:
+                self.changed.clear()
+                await self.changed.wait()
+
+        self.call(receive())
+
+    def release_welcome(self):
+        self.loop.call_soon_threadsafe(self.welcome_allowed.set)
+
     def wait_for(self, pred, pump=None, *, connection=None):
         async def receive():
             cursor = 0
@@ -1548,6 +1602,9 @@ class FakeHub:
                 for i, m in enumerate(self.msgs[cursor:], cursor):
                     if (connection is None or self.msg_connections[i] == connection) and pred(m):
                         return m
+                assert connection not in self.closed_connections, (
+                    f"hub connection {connection} closed before the expected message"
+                )
                 cursor = len(self.msgs)
                 self.changed.clear()
                 await self.changed.wait()
@@ -1571,6 +1628,7 @@ class FakeHub:
 
     def close(self):
         async def go():
+            self.welcome_allowed.set()
             self.server.close()
             await self.server.wait_closed()
         try:
@@ -1665,24 +1723,46 @@ def test_connect_reconnects_and_resumes(hub, monkeypatch):
 def test_connect_never_blocks_training(monkeypatch):
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setenv("CALIPER_NETIO", "1")
-    port = 9                                                        # discard port: nothing listens and ephemeral binds skip it
+    W = torch.randn(64, 64, device=DEV)
+
+    def training_calls():
+        caliper.show(W, name="w")
+        caliper.series(1.0, name="s")
+
+    # Reserve a loopback port without a listener. Keep it unavailable throughout
+    # both attempts, even if other tests bind ports on this host.
+    with socket.socket() as unavailable:
+        unavailable.bind(("127.0.0.1", 0))
+        port = unavailable.getsockname()[1]
+        try:
+            conn = caliper.connect(f"ws://127.0.0.1:{port}/v3/stream?token=" + "x" * 32)
+            while True:
+                training_calls()
+                state = conn.stats()
+                assert state["state"] in ("connecting", "waiting") and not state["connected"]
+                if state["attempts"] >= 2:
+                    break
+        finally:
+            caliper.close()
+
+    hub = FakeHub(hold_welcome=True)
     try:
-        t0 = time.perf_counter()
-        conn = caliper.connect(f"ws://127.0.0.1:{port}/v3/stream?token=" + "x" * 32)
-        assert time.perf_counter() - t0 < 2.0
-        W = torch.randn(64, 64, device=DEV)
-        worst = 0.0
-        end = time.monotonic() + 10.0                # the calls go on until the second attempt
-        while time.monotonic() < end and conn.stats()["attempts"] < 2:
-            t0 = time.perf_counter()
-            caliper.show(W, name="w")
-            caliper.series(1.0, name="s")
-            worst = max(worst, time.perf_counter() - t0)
-        assert worst < 2.0             # no call waits for the network (a busy runner may pause one)
-        assert conn.state in ("connecting", "waiting") and conn.stats()["attempts"] >= 2
-        assert not conn.connected
+        try:
+            conn = caliper.connect(hub.url)
+            hub.wait_hello()
+            training_calls()
+            state = conn.stats()
+            assert state["state"] == "connecting" and state["attempts"] == 1
+            assert not state["connected"]
+        finally:
+            hub.release_welcome()
+        hub.wait_for(lambda m: isinstance(m, w.Views), connection=1)
+        assert conn.connected
     finally:
-        caliper.close()
+        try:
+            caliper.close()
+        finally:
+            hub.close()
 
 
 @needs_native
