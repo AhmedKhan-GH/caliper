@@ -2,6 +2,7 @@
 // round-trip wire decoding tests for every frame emitted by Caliper::Caliper.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "../../tests/test_notice.h"
 
 #include <caliper/caliper.hpp>
 
@@ -307,25 +308,25 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
 
     caliper_test::TestViewer viewer;
     wire::Welcome welcome;
-    REQUIRE(viewer.connect(sess.stream_url(), 5000, &welcome));
+    REQUIRE(viewer.connect(sess.stream_url(), &welcome));
     CHECK(welcome.role == CALIPER_NET_ROLE_PRODUCER);
 
     wire::Views views;
     std::shared_ptr<const caliper_net::Bytes> views_raw;
-    REQUIRE(viewer.wait_for<wire::Views>(&views, nullptr, 5000, &views_raw));
+    REQUIRE(viewer.wait_for<wire::Views>(&views, nullptr, &views_raw));
     CHECK(views.list.size() == 3);  // grid, loss, world
     check_emitted_against_golden(views_raw, "views.json", {"views"}, {});
 
     wire::Controls controls;
     std::shared_ptr<const caliper_net::Bytes> controls_raw;
-    REQUIRE(viewer.wait_for<wire::Controls>(&controls, nullptr, 5000, &controls_raw));
+    REQUIRE(viewer.wait_for<wire::Controls>(&controls, nullptr, &controls_raw));
     CHECK(controls.params.size() == 1);
     CHECK(controls.actions.size() == 1);
     check_emitted_against_golden(controls_raw, fs::path("v3_1") / "controls.json", {"run", "params", "actions"}, {});
 
     wire::Selection sel;
     std::shared_ptr<const caliper_net::Bytes> sel_raw;
-    REQUIRE(viewer.wait_for<wire::Selection>(&sel, nullptr, 5000, &sel_raw));
+    REQUIRE(viewer.wait_for<wire::Selection>(&sel, nullptr, &sel_raw));
     CHECK(sel.space == "samples");
     CHECK(caliper_test::json_i64_vec(sel.items) == std::vector<int64_t>{1, 3, 5});
     check_emitted_against_golden(sel_raw, fs::path("v3_1") / "selection.json", {"space", "items"}, {});
@@ -343,7 +344,7 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
 
     wire::Snapshot snap;
     std::shared_ptr<const caliper_net::Bytes> snap_raw;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const wire::Snapshot& s) { return s.view == "grid"; }, 5000,
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const wire::Snapshot& s) { return s.view == "grid"; },
                                             &snap_raw));
     check_emitted_against_golden(snap_raw, fs::path("v3_2") / "snapshot_stamped.json",
                                  {"sub", "view", "seq", "stamp_ns", "kind", "colormap", "flags", "vmin", "vmax",
@@ -365,7 +366,7 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
 
     wire::Series ser;
     std::shared_ptr<const caliper_net::Bytes> ser_raw;
-    REQUIRE(viewer.wait_for<wire::Series>(&ser, [](const wire::Series& s) { return s.view == "loss"; }, 5000,
+    REQUIRE(viewer.wait_for<wire::Series>(&ser, [](const wire::Series& s) { return s.view == "loss"; },
                                           &ser_raw));
     check_emitted_against_golden(ser_raw, fs::path("v3_2") / "series_stamps.json",
                                  {"sub", "view", "start", "total", "stamp_ns", "sections"},
@@ -387,27 +388,26 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     wire::SceneClear sc_reset;
     std::shared_ptr<const caliper_net::Bytes> sc_reset_raw;
     REQUIRE(viewer.wait_for<wire::SceneClear>(
-        &sc_reset, [](const wire::SceneClear& c) { return c.reset; }, 5000, &sc_reset_raw));
+        &sc_reset, [](const wire::SceneClear& c) { return c.reset; }, &sc_reset_raw));
     check_emitted_against_golden(sc_reset_raw, fs::path("v3_2") / "scene_clear_reset.json",
                                  {"sub", "view", "seq", "stamp_ns", "path", "reset", "state"}, {});
 
     wire::SceneClasses sc_cls;
     std::shared_ptr<const caliper_net::Bytes> sc_cls_raw;
-    REQUIRE(viewer.wait_for<wire::SceneClasses>(&sc_cls, nullptr, 5000, &sc_cls_raw));
+    REQUIRE(viewer.wait_for<wire::SceneClasses>(&sc_cls, nullptr, &sc_cls_raw));
     check_emitted_against_golden(sc_cls_raw, fs::path("v3_2") / "scene_classes.json",
                                  {"sub", "view", "seq", "stamp_ns", "classes"}, {});
 
     wire::SceneTransforms sc_tr;
     std::shared_ptr<const caliper_net::Bytes> sc_tr_raw;
-    REQUIRE(viewer.wait_for<wire::SceneTransforms>(&sc_tr, nullptr, 5000, &sc_tr_raw));
+    REQUIRE(viewer.wait_for<wire::SceneTransforms>(&sc_tr, nullptr, &sc_tr_raw));
     CHECK(sc_tr.paths == std::vector<std::string>{"boxes"});
     check_emitted_against_golden(sc_tr_raw, fs::path("v3_2") / "scene_transforms_static.json",
                                  {"sub", "view", "seq", "stamp_ns", "paths", "sections"}, {"matrices"});
 
     wire::Resource res_boxes;
     std::shared_ptr<const caliper_net::Bytes> res_raw;
-    REQUIRE(viewer.wait_for<wire::Resource>(&res_boxes, [](const wire::Resource& r) { return r.resource == "boxes"; },
-                                            5000, &res_raw));
+    REQUIRE(viewer.wait_for<wire::Resource>(&res_boxes, [](const wire::Resource& r) { return r.resource == "boxes"; }, &res_raw));
     check_emitted_against_golden(res_raw, fs::path("v3_2") / "resource_scene_boxes_bundle_boxes.json",
                                  {"program", "resource", "step", "count", "stride", "sections"}, {"resource"});
     CHECK(res_boxes.count == 2);
@@ -417,7 +417,7 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     wire::SceneUpdate sc_upd;
     std::shared_ptr<const caliper_net::Bytes> sc_upd_raw;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(
-        &sc_upd, [](const wire::SceneUpdate& u) { return u.part == "boxes"; }, 5000, &sc_upd_raw));
+        &sc_upd, [](const wire::SceneUpdate& u) { return u.part == "boxes"; }, &sc_upd_raw));
     check_emitted_against_golden(sc_upd_raw, fs::path("v3_2") / "scene_update_boxes_bundle.json",
                                  {"sub", "view", "seq", "stamp_ns", "path", "part", "program", "piece", "resources",
                                   "arrays"},
@@ -439,7 +439,7 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     wire::ControlReply ctl_rep;
     std::shared_ptr<const caliper_net::Bytes> ctl_rep_raw;
     REQUIRE(viewer.wait_for<wire::ControlReply>(
-        &ctl_rep, [](const wire::ControlReply& r) { return r.request_id == 20; }, 5000, &ctl_rep_raw));
+        &ctl_rep, [](const wire::ControlReply& r) { return r.request_id == 20; }, &ctl_rep_raw));
     check_emitted_against_golden(ctl_rep_raw, fs::path("v3_1") / "control_reply_set.json",
                                  {"request_id", "op", "status", "name", "value"}, {});
     CHECK(ctl_rep.status == CALIPER_NET_STATUS_OK);

@@ -60,3 +60,8 @@ endif()
 if(BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/cpp/tests/CMakeLists.txt")
     add_subdirectory("${CMAKE_SOURCE_DIR}/cpp/tests" "${CMAKE_BINARY_DIR}/cpp/tests")
 endif()
+
+# Linux live textures use the GPU producer's device and CUDA storage targets.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
+    add_subdirectory(src/host/renderer)
+endif()

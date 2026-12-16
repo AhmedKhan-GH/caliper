@@ -98,6 +98,7 @@ function(caliper_builder_add_tests module)
         CALIPER_BUILDER_SOURCE_DIR="${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
         CALIPER_BUILDER_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/test-tmp-${module}")
     add_test(NAME builder_${module} COMMAND caliper_builder_${module}_tests)
+    set_tests_properties(builder_${module} PROPERTIES TIMEOUT 0)
 endfunction()
 
 # Public headers are included as <caliper_builder/<module>/<header>.h>.

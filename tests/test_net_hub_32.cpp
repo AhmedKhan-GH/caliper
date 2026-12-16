@@ -27,7 +27,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 namespace wire = caliper_net::wire;
 using caliper_net::Bytes;
@@ -98,6 +97,8 @@ public:
                 if (auto* pi = std::get_if<wire::Ping>(&in.m)) send(wire::Pong{pi->nonce});
                 inbox.push_back(in);
                 on(inbox.back());
+            } else if (e.type == T::Closed) {
+                closed = true;
             }
         }
     }
@@ -128,6 +129,7 @@ public:
     }
     std::deque<In> inbox;
     bool open = false;
+    bool closed = false;
 
 protected:
     virtual void on_open() {}
@@ -259,18 +261,32 @@ protected:
 
 struct World32 {
     std::vector<Client*> peers;
-    // Hang guard: stops a stuck wait for done, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    // Polls every client until done() holds. A wait that does not end gets the long test notice.
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             for (Client* p : peers) p->poll();
             if (done()) return true;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::yield();
         }
-        return done();
     }
-    void spin(int ms) { until([] { return false; }, ms); }
 };
+
+// A barrier for the checks that something did not arrive: the client pings the hub and waits for
+// the PONG, which the hub sends after it handled every message that the client sent before. The
+// PONG comes behind every frame that the hub handed to the send queue of the connection. Frames
+// that the hub holds back for a viewer under backpressure can follow it.
+void sync(World32& w, Client& c) {
+    static uint32_t nonce = 9000;
+    const uint32_t n = ++nonce;
+    c.send(wire::Ping{n});
+    REQUIRE(w.until([&] {
+        if (c.closed) return true;
+        for (auto* x : c.all<wire::Pong>())
+            if (x->nonce == n) return true;
+        return false;
+    }));
+    REQUIRE_FALSE(c.closed);
+}
 
 std::unique_ptr<Client> scene_viewer(World32& w, const Runner& h, std::vector<std::string> caps) {
     auto v = std::make_unique<Client>();
@@ -394,8 +410,9 @@ TEST_CASE("net/hub 3.2: a viewer without scenes sees no scene and cannot subscri
     subscribe(*v, 3, "world");
     REQUIRE(w.until([&] { return reply_of(*v, 3) != nullptr; }));
     CHECK(reply_of(*v, 3)->error.find("code")->as_string() == CALIPER_NET_ERR_UNKNOWN_VIEW);
-    w.spin(50);
+    sync(w, *p);   // the hub answered the viewer, thus it forwarded any SUBSCRIBE before this PONG
     CHECK(p->scene_subscribes == 0);
+    sync(w, *v);
     CHECK(v->all<wire::SceneUpdate>().empty());
 }
 
@@ -441,7 +458,7 @@ TEST_CASE("net/hub 3.2: a slow viewer's batches coalesce per entity part, the ne
     REQUIRE(w.until([&] {
         const std::vector<float> a = got(*paced, "a"), b = got(*paced, "b");
         return a.back() == 39.0f && b.back() == 39.0f;
-    }, 20000));   // hang guard
+    }));
     size_t paced_n = 0;
     for (const std::string path : {"a", "b"}) {
         INFO(path);
@@ -515,8 +532,8 @@ TEST_CASE("net/hub 3.2: past CALIPER_NET_MAX_BATCHES batches the hub forgets a s
             for (; sent < end; ++sent) p->points("e/" + std::to_string(sent), {(float)sent, 0, 0});
         }
         return h.hub->stats().scenes_in == 2 + (uint64_t)n;
-    }, 20000));   // hang guard
-    REQUIRE(w.until([&] { return a->scene_log(5).size() == 2 + (size_t)n; }, 20000));   // hang guard
+    }));
+    REQUIRE(w.until([&] { return a->scene_log(5).size() == 2 + (size_t)n; }));
     CHECK(p->scene_subscribes == 1);
     CHECK(a->scene_log(5, true).size() == 2);
     // The hub holds at most CALIPER_NET_MAX_BATCHES batches of the scene (each frame is under 512 bytes).
@@ -524,7 +541,7 @@ TEST_CASE("net/hub 3.2: past CALIPER_NET_MAX_BATCHES batches the hub forgets a s
     CHECK(h.hub->stats().retained_scene_bytes == 0);
     auto b = scene_viewer(w, h, {CALIPER_NET_CAP_SCENES});
     subscribe(*b, 9, "world");
-    REQUIRE(w.until([&] { return b->scene_log(9).size() == 2 + (size_t)n; }, 20000));   // hang guard
+    REQUIRE(w.until([&] { return b->scene_log(9).size() == 2 + (size_t)n; }));
     CHECK(p->scene_subscribes == 2);
     CHECK(b->scene_log(9, true).size() == 2 + (size_t)n);
     CHECK(b->scene_log(9, true).front() == "reset");
@@ -548,14 +565,14 @@ size_t stall(World32& w, const Runner& h, SceneProducer& p, Client& slow, uint32
     return slow.scene_log(sub).size();
 }
 // Reads `slow` again until `done` holds for its scene log of `sub`.
+// False when the hub closed `slow` first.
 bool resume(Client& slow, uint32_t sub, const std::function<bool(const std::vector<std::string>&)>& done) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);   // hang guard
-    while (std::chrono::steady_clock::now() < end) {
+    for (;;) {
         slow.poll();
         if (done(slow.scene_log(sub))) return true;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        if (slow.closed) return false;
+        std::this_thread::yield();
     }
-    return false;
 }
 size_t clears_in(const std::vector<std::string>& log, size_t from) {
     size_t n = 0;
@@ -581,7 +598,7 @@ TEST_CASE("net/hub 3.2: a viewer that stopped reading while the producer clears 
     const int n = 2 * (int)CALIPER_NET_MAX_BATCHES + 900;
     const uint64_t in = h.hub->stats().scenes_in;
     for (int i = 0; i < n; ++i) p->clear("c/" + std::to_string(i));
-    REQUIRE(w.until([&] { return h.hub->stats().scenes_in == in + (uint64_t)n; }, 20000));   // hang guard
+    REQUIRE(w.until([&] { return h.hub->stats().scenes_in == in + (uint64_t)n; }));
     const std::string last = "clear c/" + std::to_string(n - 1);
     REQUIRE(resume(*slow, 4, [&](const std::vector<std::string>& log) { return !log.empty() && log.back() == last; }));
     const std::vector<std::string> log = slow->scene_log(4);
@@ -678,8 +695,7 @@ TEST_CASE("net/hub 3.2: a viewer that stopped reading while the producer writes 
     for (int i = 0; i < n; ++i) p->points("e/" + std::to_string(i), {(float)i, 0, 0});
     // The producer's state, which the hub asked for: a reset, its static frame, "big" and the n entities.
     // The producer is polled until the hub has all of it, since `resume` reads the viewer alone.
-    REQUIRE(w.until([&] { return p->scene_subscribes == 2 && h.hub->stats().scenes_in == in + 2 * (uint64_t)n + 3; },
-                    20000));   // hang guard
+    REQUIRE(w.until([&] { return p->scene_subscribes == 2 && h.hub->stats().scenes_in == in + 2 * (uint64_t)n + 3; }));
     auto after_reset = [&](const std::vector<std::string>& log) -> long {
         auto r = std::find(log.begin() + (long)before, log.end(), "reset");
         return r == log.end() ? -1 : (long)(log.end() - r) - 1;
@@ -1031,7 +1047,7 @@ TEST_CASE("net/hub 3.2: PROGRAM and PROGRAM_STATE are forwarded with the viewers
     auto late_none = scene_viewer(w, h, {});
     REQUIRE(w.until([&] { return late->last<wire::ProgramState>() != nullptr; }));
     CHECK(!late->last<wire::ProgramState>()->request_id.has_value());
-    w.spin(50);
+    sync(w, *late_none);   // the hub sends the latest state at the attach, before this PONG
     CHECK(late_none->all<wire::ProgramState>().empty());
 }
 
@@ -1045,7 +1061,7 @@ TEST_CASE("net/hub 3.2: a viewer without programs gets ERROR unsupported for PRO
     const wire::Error* e = error_for(*v, CALIPER_NET_MSG_PROGRAM, 5);
     CHECK(e->code == CALIPER_NET_ERR_UNSUPPORTED);
     CHECK(!e->fatal);
-    w.spin(50);
+    sync(w, *p);   // the hub answered the viewer, thus it forwarded any PROGRAM before this PONG
     CHECK(p->programs.empty());
 }
 
@@ -1057,7 +1073,7 @@ TEST_CASE("net/hub 3.2: a producer without programs gives the viewer ERROR unsup
     v->send(program_remove(6));
     REQUIRE(w.until([&] { return error_for(*v, CALIPER_NET_MSG_PROGRAM, 6) != nullptr; }));
     CHECK(error_for(*v, CALIPER_NET_MSG_PROGRAM, 6)->code == CALIPER_NET_ERR_UNSUPPORTED);
-    w.spin(50);
+    sync(w, *p);   // the hub answered the viewer, thus it forwarded any PROGRAM before this PONG
     CHECK(p->programs.empty());
 }
 
@@ -1069,7 +1085,7 @@ TEST_CASE("net/hub 3.2: a hub without allow_control answers PROGRAM forbidden") 
     v->send(program_remove(8));
     REQUIRE(w.until([&] { return error_for(*v, CALIPER_NET_MSG_PROGRAM, 8) != nullptr; }));
     CHECK(error_for(*v, CALIPER_NET_MSG_PROGRAM, 8)->code == CALIPER_NET_ERR_FORBIDDEN);
-    w.spin(50);
+    sync(w, *p);   // the hub answered the viewer, thus it forwarded any PROGRAM before this PONG
     CHECK(p->programs.empty());
 }
 
@@ -1109,7 +1125,7 @@ TEST_CASE("net/hub 3.2: CONTROL intervene to a producer without interventions ge
     CHECK(r->request_id == 21);
     CHECK(r->status == CALIPER_NET_STATUS_ERROR);
     CHECK(r->error.find("code")->as_string() == CALIPER_NET_ERR_UNSUPPORTED);
-    w.spin(50);
+    sync(w, *p);   // the hub answered the viewer, thus it forwarded any CONTROL before this PONG
     CHECK(p->controls.empty());
 }
 
@@ -1307,14 +1323,13 @@ TEST_CASE("net/hub 3.2: slow viewer backpressures PROGRAM_STATE, draw halves, an
                                      {(int64_t)payload.size()}, payload.data(), payload.size());
         p->send(r);
     };
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    // Each resource waits until the hub took it in: the stall then shows in the statistics.
     for (uint64_t step = 1;
-         (h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3) &&
-         std::chrono::steady_clock::now() < stall_limit;
+         h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3;
          ++step) {
+        const uint64_t taken = h.hub->stats().resources_in;
         send_res(step);
-        p->poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(w.until([&] { return h.hub->stats().resources_in > taken; }));
     }
     REQUIRE(h.hub->stats().queued_bytes > 0);
     REQUIRE(h.hub->stats().resources_superseded >= 3);
@@ -1339,7 +1354,7 @@ TEST_CASE("net/hub 3.2: slow viewer backpressures PROGRAM_STATE, draw halves, an
         const auto* res = slow->last<wire::Resource>();
         return ps && ps->step && *ps->step == 525 && res && res->step == 9999 &&
                slow->all<wire::Program>().size() >= 2;
-    }, 15000));
+    }));
     CHECK(h.hub->stats().overflow_closes == 0);
     CHECK(h.hub->stats().backpressured > 0);
 }
@@ -1536,7 +1551,7 @@ TEST_CASE("net/hub 3.2: compact CONTROLS after a held off-frame sends empty poin
     auto v = scene_viewer(w, h, caps);
     auto obs = scene_viewer(w, h, caps);
 
-    subscribe(*v, 1, "heat", 0.2);   // 1 snapshot per 5 s after burst of 2
+    subscribe(*v, 1, "heat", 0.001);   // 1 snapshot per 1,000 s after the burst of 2: the third stays held
     REQUIRE(w.until([&] { return reply_of(*v, 1) != nullptr && !p->subs.empty(); }));
 
     // 1. Deliver full CONTROLS with 2 points so v records sent_points_rev = 1.
@@ -1624,7 +1639,7 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     }));
     auto obs = scene_viewer(w, h, caps);
 
-    subscribe(*v, 1, "heat", 0.2);   // rate-limited after burst of 2
+    subscribe(*v, 1, "heat", 0.001);   // 1 snapshot per 1,000 s after the burst of 2: the third stays held
     subscribe(*obs, 1, "heat", 60.0);
     REQUIRE(w.until([&] {
         drain_v();
@@ -1664,21 +1679,20 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
                                      {(int64_t)payload.size()}, payload.data(), payload.size());
         p->send(r);
     };
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    // Each resource waits until the hub took it in: the stall then shows in the statistics.
     for (uint64_t step = 1;
-         (h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3) &&
-         std::chrono::steady_clock::now() < stall_limit;
+         h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3;
          ++step) {
+        const uint64_t taken = h.hub->stats().resources_in;
         send_res(step);
-        p->poll();
-        obs->poll();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        REQUIRE(w.until([&] { return h.hub->stats().resources_in > taken; }));
     }
     REQUIRE(h.hub->stats().queued_bytes > 0);
     REQUIRE(h.hub->stats().resources_superseded >= 3);
 
     bool pending_queued = false;
-    for (uint64_t step = 2; step < 500 && !pending_queued; ++step) {
+    // v reads nothing, thus its queue fills and a later CONTROLS goes pending.
+    for (uint64_t step = 2; !pending_queued; ++step) {
         const uint64_t co_before = h.hub->stats().controls_out;
         wire::Controls compact = full;
         compact.run.set("step", step);
@@ -1687,7 +1701,7 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
         REQUIRE(w.until([&] {
             const auto* c = obs->last<wire::Controls>();
             const Json* st = c ? c->run.find("step") : nullptr;
-            return st && st->as_double() == (double)step;
+            return st && st->as_double() == (double)step && h.hub->stats().controls_out > co_before;
         }));
         if (h.hub->stats().controls_out == co_before + 1) pending_queued = true;
     }
@@ -1708,7 +1722,7 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     REQUIRE(w.until([&] {
         drain_v();
         return v->all<wire::Views>().size() == views_before + 1 && h.hub->stats().queued_bytes == 0;
-    }, 15000));
+    }));
 
     // Send another compact CONTROLS before v's held frame releases; v must still get full points.
     wire::Controls compact_after = full;

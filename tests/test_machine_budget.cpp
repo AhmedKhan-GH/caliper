@@ -12,18 +12,16 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #define setenv(k, v, overwrite) _putenv_s(k, v)
@@ -31,7 +29,6 @@
 #endif
 
 using namespace caliper_host;
-using namespace std::chrono;
 
 namespace {
 
@@ -59,14 +56,16 @@ struct ScopedEnv {
     }
 };
 
-bool wait_until(const std::function<bool()>& pred, milliseconds timeout) {
-    const auto deadline = steady_clock::now() + caliper_test::scaled_wait(timeout);
-    while (steady_clock::now() < deadline) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(milliseconds(2));
+struct WaitForJobExit {
+    JobSystem& jobs;
+    std::future<void> finished;
+    uint64_t id = 0;
+
+    ~WaitForJobExit() {
+        // A refused job has no worker. A terminal worker has returned from its callback.
+        if (jobs.is_running(id)) finished.wait();
     }
-    return pred();
-}
+};
 
 }  // namespace
 
@@ -461,10 +460,12 @@ TEST_CASE("memory_pressure: live level query, override env, and synchronous noti
     CHECK((live == MemoryPressureLevel::kNormal || live == MemoryPressureLevel::kWarning ||
            live == MemoryPressureLevel::kCritical));
 
+    std::vector<MemoryPressureLevel> seen;
     MemoryPressureMonitor monitor;
     const MemoryPressureLevel mon_live = monitor.current_level();
     CHECK((mon_live == MemoryPressureLevel::kNormal || mon_live == MemoryPressureLevel::kWarning ||
            mon_live == MemoryPressureLevel::kCritical));
+    monitor.notify_for_test(MemoryPressureLevel::kNormal);
 
     {
         ScopedEnv ov("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal");
@@ -482,7 +483,6 @@ TEST_CASE("memory_pressure: live level query, override env, and synchronous noti
         CHECK(monitor.current_level() == MemoryPressureLevel::kCritical);
     }
 
-    std::vector<MemoryPressureLevel> seen;
     const uint64_t sub = monitor.subscribe([&](MemoryPressureLevel lvl) { seen.push_back(lvl); });
     REQUIRE(sub != 0);
     monitor.notify_for_test(MemoryPressureLevel::kWarning);
@@ -496,25 +496,45 @@ TEST_CASE("memory_pressure: live level query, override env, and synchronous noti
 }
 
 TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs on critical") {
-    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    ScopedEnv normal_pressure("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal");
 
     JobSystem js;
-    std::atomic<bool> started{false};
-    auto spin_fn = [](void* user, const CaliperJobControl* ctl) {
-        static_cast<std::atomic<bool>*>(user)->store(true);
-        while (!ctl->cancelled(ctl)) {
-            ctl->progress(ctl, 0.5f, "working");
-            std::this_thread::sleep_for(milliseconds(1));
-        }
+    struct RunningJob {
+        std::promise<void> entered, release, exited;
+        std::future<void> released = release.get_future();
+        bool cancelled_on_entry = false;
+        bool cancelled_after_pressure = false;
+    } running;
+    auto work_fn = [](void* user, const CaliperJobControl* ctl) {
+        auto& job = *static_cast<RunningJob*>(user);
+        // The job system publishes its terminal state after this callback returns.
+        job.exited.set_value_at_thread_exit();
+        job.cancelled_on_entry = ctl->cancelled(ctl);
+        ctl->progress(ctl, 0.5f, "working");
+        job.entered.set_value();
+        job.released.wait();
+        job.cancelled_after_pressure = ctl->cancelled(ctl);
     };
 
-    const uint64_t running_id = js.submit("heavy-work", spin_fn, &started);
-    REQUIRE(running_id != 0);
-    REQUIRE(wait_until([&] { return started.load(); }, milliseconds(2000)));
+    auto entered = running.entered.get_future();
+    WaitForJobExit running_exit{js, running.exited.get_future()};
+    uint64_t& running_id = running_exit.id;
+    {
+        struct ReleaseWorker {
+            std::promise<void>& release;
+            ~ReleaseWorker() { release.set_value(); }
+        } release_on_exit{running.release};
+        running_id = js.submit("heavy-work", work_fn, &running);
+        REQUIRE(running_id != 0);
+        REQUIRE(js.is_running(running_id));
+        entered.wait();
+        js.on_memory_pressure(MemoryPressureLevel::kCritical);
+    }
 
-    js.on_memory_pressure(MemoryPressureLevel::kCritical);
-
-    REQUIRE(wait_until([&] { return !js.is_running(running_id); }, milliseconds(2000)));
+    running_exit.finished.wait();
+    REQUIRE_FALSE(js.is_running(running_id));
+    CHECK_FALSE(running.cancelled_on_entry);
+    CHECK(running.cancelled_after_pressure);
     CHECK(js.failed(running_id));
     bool found_stopped = false;
     for (const auto& v : js.views()) {
@@ -529,27 +549,39 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
 
     // Newly submitted jobs (regular and guarded) are refused while pressure remains critical.
     std::atomic<bool> refused_ran{false};
+    struct RefusedJob {
+        std::atomic<bool>& ran;
+        std::promise<void> exited;
+    } refused{refused_ran, {}}, guarded{refused_ran, {}};
     auto mark_fn = [](void* user, const CaliperJobControl*) {
-        static_cast<std::atomic<bool>*>(user)->store(true);
+        auto& job = *static_cast<RefusedJob*>(user);
+        job.exited.set_value_at_thread_exit();
+        job.ran.store(true);
     };
-    const uint64_t refused_id = js.submit("new-work", mark_fn, &refused_ran);
-    const uint64_t refused_guarded = js.submit_guarded("new-guarded", mark_fn, &refused_ran);
+    WaitForJobExit refused_exit{js, refused.exited.get_future()};
+    const uint64_t refused_id = refused_exit.id = js.submit("new-work", mark_fn, &refused);
+    WaitForJobExit guarded_exit{js, guarded.exited.get_future()};
+    const uint64_t refused_guarded = guarded_exit.id = js.submit_guarded("new-guarded", mark_fn, &guarded);
     auto owned_state = std::make_shared<int>(0);
     const std::weak_ptr<int> state_lifetime(owned_state);
-    const auto owned = js.submit("new-owned", [state = std::move(owned_state), &refused_ran] {
+    std::promise<void> owned_exited;
+    WaitForJobExit owned_exit{js, owned_exited.get_future()};
+    const auto owned = js.submit("new-owned", [state = std::move(owned_state), &owned_exited, &refused_ran] {
+        owned_exited.set_value_at_thread_exit();
         refused_ran.store(++*state != 0);
     });
+    owned_exit.id = owned.id;
     REQUIRE(refused_id != 0);
     REQUIRE(refused_guarded != 0);
     REQUIRE(owned.id != 0);
     CHECK_FALSE(owned.refusal.empty());
     CHECK(state_lifetime.expired());
-    CHECK_FALSE(refused_ran.load());
     CHECK_FALSE(js.is_running(refused_id));
     CHECK_FALSE(js.is_running(refused_guarded));
     CHECK(js.failed(refused_id));
     CHECK(js.failed(refused_guarded));
     CHECK(js.failed(owned.id));
+    CHECK_FALSE(refused_ran.load());
     bool found_refused = false;
     for (const auto& v : js.views()) {
         if (v.id == refused_id) {
@@ -562,10 +594,17 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
     // Once pressure subsides to normal, new jobs run normally again.
     js.on_memory_pressure(MemoryPressureLevel::kNormal);
     std::atomic<int> resumed_count{0};
-    const auto resumed = js.submit("resumed-work", [&] { ++resumed_count; });
+    std::promise<void> resumed_exited;
+    WaitForJobExit resumed_exit{js, resumed_exited.get_future()};
+    const auto resumed = js.submit("resumed-work", [&] {
+        resumed_exited.set_value_at_thread_exit();
+        ++resumed_count;
+    });
+    resumed_exit.id = resumed.id;
     REQUIRE(resumed.id != 0);
-    CHECK(resumed.refusal.empty());
-    REQUIRE(wait_until([&] { return !js.is_running(resumed.id); }, milliseconds(2000)));
+    REQUIRE(resumed.refusal.empty());
+    resumed_exit.finished.wait();
+    REQUIRE_FALSE(js.is_running(resumed.id));
     CHECK(resumed_count.load() == 1);
     CHECK_FALSE(js.failed(resumed.id));
 }
@@ -583,6 +622,7 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
     HubOptions opt;
     opt.token = token;
     Hub hub(opt);
+    hub.memory_pressure_monitor().notify_for_test(MemoryPressureLevel::kNormal);
     std::string err;
     REQUIRE_MESSAGE(hub.listen(&err), err);
     std::thread hub_thread([&] { hub.run(); });
@@ -605,19 +645,34 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
         REQUIRE(client.send(bytes.data(), bytes.size()));
     };
 
+    auto decode_msg = [](const caliper_net::Event& e, const char* peer) {
+        REQUIRE_MESSAGE(e.binary, peer, " received a text frame");
+        wire::Message m;
+        const auto r = wire::decode(e.data.data(), e.data.size(), &m);
+        REQUIRE_MESSAGE(r.ok(), peer, " received an invalid frame (", r.reason, " ", r.message, ")");
+        if (const auto* error = std::get_if<wire::Error>(&m)) {
+            FAIL(peer, " received ", error->code, " (", error->message, ")");
+        }
+        return m;
+    };
+
     caliper_net::Client producer;
     caliper_net::Client viewer;
     REQUIRE_MESSAGE(producer.connect(url, &err), err);
-    REQUIRE_MESSAGE(viewer.connect(url, &err), err);
 
     bool prod_open = false, prod_welcomed = false;
     bool view_open = false, view_attached = false, view_got_snap = false;
-    bool heat_subscribed = false;
+    bool heat_subscribed = false, heat_accepted = false;
     uint32_t up_heat_sub = 0;
     uint32_t up_loss_sub = 0;
+    constexpr size_t series_samples = CALIPER_NET_SERIES_RETAIN_MIN + 1;
+    constexpr uint32_t views_ping_nonce = 1, pressure_ping_nonce = 2;
+    bool pressure_pong = false;
 
     auto pump_peers = [&] {
-        for (auto& e : producer.poll(5)) {
+        for (const auto& e : producer.poll(0)) {
+            REQUIRE_MESSAGE(e.type != caliper_net::Event::Type::Closed,
+                            "Producer disconnected (", e.code, " ", e.reason, ")");
             if (e.type == caliper_net::Event::Type::Open) {
                 prod_open = true;
                 wire::Hello h;
@@ -631,10 +686,17 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                 h.session = id.to_json();
                 send_msg(producer, h);
             } else if (e.type == caliper_net::Event::Type::Message) {
-                wire::Message m;
-                const auto r = wire::decode(e.data.data(), e.data.size(), &m);
-                if (!r.ok()) continue;
-                if (std::holds_alternative<wire::Welcome>(m)) {
+                const auto m = decode_msg(e, "Producer");
+                if (const auto* ping = std::get_if<wire::Ping>(&m)) {
+                    send_msg(producer, wire::Pong{ping->nonce});
+                } else if (const auto* pong = std::get_if<wire::Pong>(&m)) {
+                    if (pong->nonce == views_ping_nonce) {
+                        REQUIRE_MESSAGE(up_loss_sub != 0, "The hub did not subscribe to loss after VIEWS");
+                    } else {
+                        REQUIRE(pong->nonce == pressure_ping_nonce);
+                        pressure_pong = true;
+                    }
+                } else if (std::holds_alternative<wire::Welcome>(m)) {
                     prod_welcomed = true;
                     Json views = Json::array();
                     Json heat = Json::object();
@@ -652,6 +714,8 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                     wire::Views v;
                     v.views = views;
                     send_msg(producer, v);
+                    // The hub requests each series during VIEWS, before the next reply.
+                    send_msg(producer, wire::Ping{views_ping_nonce});
                 } else if (auto* sub = std::get_if<wire::Subscribe>(&m)) {
                     wire::ViewReply rep;
                     rep.request_id = sub->request_id;
@@ -675,33 +739,40 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                         send_msg(producer, s);
                     } else if (sub->view == "loss") {
                         up_loss_sub = sub->sub;
-                        const size_t n = CALIPER_NET_SERIES_RETAIN_MIN + 2048;
-                        std::vector<float> vals(n, 0.25f);
+                        std::vector<float> vals(series_samples, 0.25f);
                         wire::Series ser;
                         ser.sub = sub->sub;
                         ser.view = "loss";
                         ser.start = 0;
-                        ser.total = n;
+                        ser.total = series_samples;
                         ser.stamp_ns = 1000;
                         ser.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32,
-                                                         {static_cast<int64_t>(n)},
+                                                         {static_cast<int64_t>(series_samples)},
                                                          vals.data(), vals.size() * sizeof(float));
                         send_msg(producer, ser);
                     }
                 }
             }
         }
-        for (auto& e : viewer.poll(5)) {
+        for (const auto& e : viewer.poll(0)) {
+            REQUIRE_MESSAGE(e.type != caliper_net::Event::Type::Closed,
+                            "Viewer disconnected (", e.code, " ", e.reason, ")");
             if (e.type == caliper_net::Event::Type::Open) {
                 view_open = true;
                 wire::Hello h;
                 h.role = CALIPER_NET_ROLE_VIEWER;
                 send_msg(viewer, h);
             } else if (e.type == caliper_net::Event::Type::Message) {
-                wire::Message m;
-                const auto r = wire::decode(e.data.data(), e.data.size(), &m);
-                if (!r.ok()) continue;
-                if (auto* v = std::get_if<wire::Views>(&m)) {
+                const auto m = decode_msg(e, "Viewer");
+                if (const auto* ping = std::get_if<wire::Ping>(&m)) {
+                    send_msg(viewer, wire::Pong{ping->nonce});
+                } else if (const auto* reply = std::get_if<wire::ViewReply>(&m)) {
+                    REQUIRE(reply->request_id == 1);
+                    REQUIRE(reply->sub == 1);
+                    REQUIRE(reply->view == "heat");
+                    REQUIRE_MESSAGE(reply->error.is_null(), "Heat subscription failed (", reply->error.dump(), ")");
+                    heat_accepted = true;
+                } else if (const auto* v = std::get_if<wire::Views>(&m)) {
                     if (!v->session || v->session->empty()) continue;
                     view_attached = true;
                     const bool has_heat = std::any_of(v->list.begin(), v->list.end(), [](const wire::ViewInfo& view) {
@@ -716,42 +787,52 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                         send_msg(viewer, sub);
                         heat_subscribed = true;
                     }
-                } else if (std::holds_alternative<wire::Snapshot>(m)) {
+                } else if (const auto* snap = std::get_if<wire::Snapshot>(&m)) {
+                    REQUIRE(heat_accepted);
+                    REQUIRE(snap->sub == 1);
+                    REQUIRE(snap->view == "heat");
+                    REQUIRE(snap->seq == 1);
                     view_got_snap = true;
                 }
             }
         }
     };
 
-    REQUIRE(wait_until([&] {
-        pump_peers();
-        return prod_open && prod_welcomed && view_open && view_attached && view_got_snap &&
-               up_heat_sub != 0 && up_loss_sub != 0 &&
-               hub.stats().retained_snapshot_bytes > 0 &&
-               hub.stats().retained_series_bytes > CALIPER_NET_SERIES_RETAIN_MIN * sizeof(float);
-    }, milliseconds(4000)));
+    const auto pump_until = [&](auto ready) {
+        while (!ready()) {
+            pump_peers();
+            std::this_thread::yield();
+        }
+    };
+
+    pump_until([&] { return prod_open && prod_welcomed && up_loss_sub != 0 && hub.stats().series_in != 0; });
+    REQUIRE_MESSAGE(viewer.connect(url, &err), err);
+    pump_until([&] {
+        return view_open && view_attached && view_got_snap && up_heat_sub != 0 && hub.stats().snapshots_in != 0;
+    });
+    const auto active = hub.stats();
+    REQUIRE(active.viewer_subscriptions == 1);
+    REQUIRE(active.retained_snapshot_bytes > 0);
+    REQUIRE(active.retained_series_bytes > CALIPER_NET_SERIES_RETAIN_MIN * sizeof(float));
 
     // Unsubscribe viewer from "heat" so the channel becomes idle with a cached snapshot.
     wire::Unsubscribe unsub;
     unsub.sub = 1;
     send_msg(viewer, unsub);
-    REQUIRE(wait_until([&] {
-        pump_peers();
-        const auto st = hub.stats();
-        return st.viewer_subscriptions == 0 && st.retained_snapshot_bytes > 0;
-    }, milliseconds(3000)));
+    pump_until([&] { return hub.stats().viewer_subscriptions == 0; });
+    const auto idle = hub.stats();
+    REQUIRE(idle.viewers == 1);
+    REQUIRE(idle.retained_snapshot_bytes > 0);
 
     // Drive memory pressure warning through the monitor -> Hub::shrink_for_pressure().
     hub.memory_pressure_monitor().notify_for_test(MemoryPressureLevel::kWarning);
 
-    REQUIRE(wait_until([&] {
-        pump_peers();
-        const auto st = hub.stats();
-        return st.retained_snapshot_bytes == 0 &&
-               st.retained_series_bytes <= CALIPER_NET_SERIES_RETAIN_MIN * sizeof(float);
-    }, milliseconds(3000)));
+    // The hub processes pressure and publishes stats before it flushes the Pong.
+    send_msg(producer, wire::Ping{pressure_ping_nonce});
+    pump_until([&] { return pressure_pong; });
 
-    CHECK(hub.stats().retained_snapshot_bytes == 0);
-    CHECK(hub.stats().retained_series_bytes == CALIPER_NET_SERIES_RETAIN_MIN * sizeof(float));
+    const auto shrunk = hub.stats();
+    CHECK(shrunk.retained_snapshot_bytes == 0);
+    CHECK(shrunk.retained_series_bytes == CALIPER_NET_SERIES_RETAIN_MIN * sizeof(float));
 }
 #endif
