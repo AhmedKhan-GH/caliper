@@ -62,6 +62,7 @@ return {
                 plot.finish()
             end
         end)
+        local empty_region = false
         ui.area("front_area", 0.0, 0.0, 0.5, 0.71, {}, function()
             local w, h = ui.avail_size()
             local probe_view = "front"
@@ -73,6 +74,7 @@ return {
                     color = theme.series_color(1), size = 2})
 
                 local _, region = canvas.lasso("select_cloud", {key_space = "manifold", draw = false})
+                empty_region = #(region.points or {}) < 3
                 state.set("region", {#(region.points or {}), region.active and 1 or 0})
                 local expected: {boolean} = {false, false, false}
                 ${reference}
@@ -116,8 +118,10 @@ return {
                 scene.finish()
             end
         end)
+        local pending_clear = false
         ui.area("count_area", 0.63, 0.74, 0.37, 0.26, {}, function()
             local count, version = picks.count("manifold")
+            pending_clear = empty_region and count > 0
             local mask, mask_version = picks.mask("manifold")
             assert(mask == nil or mask_version == version)
 
@@ -131,6 +135,13 @@ return {
             ui.text(string.format("CPU reference: %d", state.get("reference_count") or 0))
             ui.text(string.format("Version: %d", version))
         end)
+        -- Let a clear finish on the GPU after the script reads the previous copy.
+        -- Only the outer draw can pause between this read and the final flush.
+        if pending_clear then
+            local total = 0
+            for i = 1, 500000 do total += i end
+            assert(total > 0)
+        end
     end,
 }`;
   const id = 'gpu_marks';
@@ -262,6 +273,7 @@ return {
       expect(actual, `GPU view ${view}, gesture frame ${f.frame}, vertices ${f.points}`).toEqual(f.expected);
     for (const [view, actual] of f.cpu.entries())
       expect(actual, `CPU view ${view}, frame ${f.frame}, copy ${f.copyVersion}`).toBe(f.copy[1]);
+    expect(f.copyVersion, `Script selection at frame ${f.frame}`).toBe(f.snapshotVersion);
     if (!f.active && f.version === f.snapshotVersion && f.points < 3) expect(f.count).toBe(0);
   }
   expect(finalMask.version).toBe(finalMask.snapshotVersion);
