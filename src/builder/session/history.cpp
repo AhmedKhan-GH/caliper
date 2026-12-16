@@ -553,10 +553,11 @@ struct StepHistory::Impl {
         return nullptr;
     }
 
-    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step) const {
+    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step, bool combined = false) const {
         const auto it = rings.find(lane.catalog);
-        return lane.depth && it != rings.end() && it->second.values.count(step) &&
-               step >= first_of(it->second, lane.depth)->first;
+        const auto depth = combined ? lane.combined_depth() : lane.depth;
+        return depth && it != rings.end() && it->second.values.count(step) &&
+               step >= first_of(it->second, depth)->first;
     }
 
     // Same-step replacement keeps a pair eligible. Losing either step or
@@ -580,6 +581,7 @@ struct StepHistory::Impl {
             auto& full = parent->second;
             const auto full_bytes = full.step_bytes, scores_bytes = scores.step_bytes;
             const auto first_full = first_of(full, list.full.depth);
+            const auto first_combined = first_of(full, list.full.combined_depth());
             const auto first_scores = first_of(scores, list.scores.depth);
             // Several scores can share one displaced parent. Charge each
             // allocation once to its own step in the mixed-shape budget.
@@ -588,7 +590,8 @@ struct StepHistory::Impl {
             auto expired = [&](const AcceptedEvaluations::Record& pair) {
                 const auto a = full.values.find(pair.full_step);
                 const auto b = scores.values.find(pair.scores_step);
-                if (a == full.values.end() || a->first < first_full->first) return true;
+                const auto first = pair.combined() ? first_combined : first_full;
+                if (a == full.values.end() || a->first < first->first) return true;
                 if (!pair.combined() && (b == scores.values.end() || b->first < first_scores->first)) return true;
                 if (a->second.data() != pair.full.data() && counted.insert(pair.full.data()).second) {
                     full.displaced += pair.full.nbytes();
@@ -1021,8 +1024,8 @@ void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& 
     auto& list = ring->second.accepted;
     if (!list || list->full.catalog != full.catalog) return;
     list->live = current;
-    if (!stamped || !h.retains(full, record.full_step) ||
-        (!record.combined() && !h.retains(scores, record.scores_step))) return;
+    if (!stamped || !h.retains(list->full, record.full_step, record.combined()) ||
+        (!record.combined() && !h.retains(list->scores, record.scores_step))) return;
     list->replace(std::move(record));
     h.update_pairs();
 }
@@ -1215,7 +1218,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
             for (const auto& [source, plan] : impl_->evaluation_sources) {
                 if (plan.catalog != lane->catalog) continue;
                 const auto limit = static_cast<std::size_t>(plan.requested);
-                depth = depth ? std::min(depth, limit) : limit;
+                if (plan.evaluation_role == "single.occlusion") lane->occlusion_depth = limit;
+                else depth = depth ? std::min(depth, limit) : limit;
             }
             if (depth) lane->depth = depth;
         }

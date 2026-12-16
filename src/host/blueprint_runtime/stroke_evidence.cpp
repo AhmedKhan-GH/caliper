@@ -92,7 +92,8 @@ std::optional<Bindings> Bindings::from(const cb::blueprint::Blueprint& bp) {
             if (depth <= 0 || (!lane.catalog.empty() && lane.catalog != source->evaluation_catalog)) return {};
             lane.catalog = source->evaluation_catalog;
             const auto limit = static_cast<std::size_t>(depth);
-            lane.depth = lane.depth ? std::min(lane.depth, limit) : limit;
+            if (slot == "eval_reply" && result.combined) lane.occlusion_depth = limit;
+            else lane.depth = lane.depth ? std::min(lane.depth, limit) : limit;
         }
         piece->second.found = true;
     }
@@ -228,9 +229,12 @@ void History::refresh(const Bindings& bindings, cb::DataSources* sources) {
     const bool full_changed = read(bindings.full, parents_);
     const bool scores_changed = read(bindings.scores, children_);
     if (!full_changed && !scores_changed) return;
+    const auto depth = bindings.full.combined_depth();
+    const auto first = parents_.size() > depth ? std::prev(parents_.end(), depth) : parents_.begin();
     auto& saved = baseline_.records;
     saved.erase(std::remove_if(saved.begin(), saved.end(), [&](const auto& r) {
-        return !parents_.count(r.full_step) || (!r.combined() && !children_.count(r.scores_step));
+        return !parents_.count(r.full_step) ||
+               (r.combined() ? r.full_step < first->first : !children_.count(r.scores_step));
     }), saved.end());
     // On open and in read-only views, reconstruct the pairs from the two rings.
     std::map<std::string, const cb::TensorData*> by_id;
@@ -238,7 +242,7 @@ void History::refresh(const Bindings& bindings, cb::DataSources* sources) {
         auto row = cb::read_evaluation_tensor(frame, "single.classification");
         if (row.step != step) continue;
         by_id.emplace(row.id, &frame);
-        if (bindings.combined && std::none_of(saved.begin(), saved.end(),
+        if (bindings.combined && step >= first->first && std::none_of(saved.begin(), saved.end(),
                 [&](const auto& r) { return r.combined() && r.full_id == row.id; }) &&
             cb::read_evaluation_tensor(frame, "single.occlusion").tensor.valid()) {
             if (auto pair = match(read_full(frame), frame)) accept(std::move(pair));

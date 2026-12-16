@@ -10,6 +10,11 @@ struct AcceptedEvaluations {
     struct Lane {
         std::string catalog;
         std::size_t depth = 0;
+        // Only a combined publication needs the occlusion role.
+        std::size_t occlusion_depth = 0;
+        std::size_t combined_depth() const {
+            return occlusion_depth && occlusion_depth < depth ? occlusion_depth : depth;
+        }
     };
     struct Record {
         std::int64_t full_step, scores_step;

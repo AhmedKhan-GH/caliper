@@ -188,6 +188,31 @@ TEST_CASE("Live Stroke Evidence selects one complete publication or an older leg
     CHECK(reopened.at(15)->square == 5);
 }
 
+TEST_CASE("Live Stroke Evidence applies the occlusion depth only to combined frames") {
+    auto bp = instrument(true);
+    for (auto& source : bp.sources)
+        if (source.id == "eval_reply") source.history = 1;
+    const auto group = Bindings::from(bp).value();
+    cb::StepHistory raw;
+    raw.configure(bp);
+    raw.append_view(group.full.catalog, 2, full('a', 2));
+    raw.append_view(group.scores.catalog, 3, scores('b', 'a', 3));
+    raw.append_view(group.full.catalog, 4, full(id('c'), 4, 2, {}, false, 5));
+    History saved(group, raw);
+    saved.refresh(group);
+    REQUIRE(saved.at(3));
+    CHECK(saved.at(3)->full->id == id('a'));
+    REQUIRE(saved.at(4));
+    CHECK(saved.at(4)->full->id == id('c'));
+    SUBCASE("Raw publications") {}
+    SUBCASE("After the first claim") { REQUIRE(saved.claim(raw.run())); }
+    raw.append_view(group.full.catalog, 5, full(id('d'), 5, 3, {}, false, 6));
+    saved.refresh(group);
+    REQUIRE(saved.at(4));
+    CHECK(saved.at(4)->full->id == id('a'));
+    CHECK(saved.at(4)->scores.id == id('b'));
+}
+
 TEST_CASE("Stroke Evidence uses both original steps and both retained depths") {
     auto bp = instrument();
     auto bindings = Bindings::from(bp);
