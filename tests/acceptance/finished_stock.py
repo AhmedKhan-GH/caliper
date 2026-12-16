@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from hashlib import sha256
 
 import numpy as np
@@ -60,39 +61,86 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
                    f"direct={direct}") from error
 
 
-def stroke_evidence_complete(s: Session) -> bool:
+@dataclass
+class StrokeEvidenceResult:
+    evaluation_id: str
+    step: int
+    values: dict[str, tuple[tuple[int, ...], np.ndarray]]
+
+
+def stroke_evidence_result(s: Session, expected_step: int | None = None) -> StrokeEvidenceResult | None:
     required = {
-        "draw_pad": ["eval_input", "eval_result", "eval_probs"],
-        "conv_layers": ["eval_conv1", "eval_conv2", "eval_probs"],
-        "pool_inspector": ["eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"],
-        "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
+        "draw_pad": ("eval_result", "eval_input", "eval_probs"),
+        "conv_layers": ("eval_result", "eval_conv1", "eval_conv2", "eval_probs"),
+        "pool_inspector": ("eval_result", "eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"),
+        "dense_layers": ("eval_result", "eval_conv1", "eval_conv2", "eval_pool1",
+                         "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"),
+        "evidence": ("eval_result", "eval_reply"),
     }
-    evaluation_id = None
+    shapes = {
+        "eval_result": (1, 795),
+        "eval_input": (28, 28),
+        "eval_probs": (1, 10),
+        "eval_conv1": (32, 26, 26),
+        "eval_conv2": (64, 24, 24),
+        "eval_pool1": (64, 12, 12),
+        "eval_fc1_pre": (1, 128),
+        "eval_fc1": (1, 128),
+        "eval_fc2": (1, 10),
+        "eval_reply": (1 + 23 * 23, 12),
+    }
+    panels = {}
+    identity = None
     for panel, names in required.items():
         data = s.call("panel_data", {"panel": panel}).get("data") or {}
         tensors = data.get("tensors", {})
-        if any(name not in tensors for name in names):
-            return False
         sources = {source["slot"]: source for source in data.get("bound_sources", ())}
-        if any(name not in sources for name in names):
-            return False
-        if evaluation_id is None:
-            evaluation_id = sources["eval_result"].get("evaluation_id")
-        if not evaluation_id or any(sources[name].get("evaluation_id") != evaluation_id for name in names):
-            return False
-    evidence = s.call("panel_data", {"panel": "evidence"}).get("data") or {}
-    scores = next((source for source in evidence.get("bound_sources", ()) if source["slot"] == "eval_reply"), {})
-    if scores.get("parent_evaluation") != evaluation_id or not scores.get("evaluation_id"):
-        return False
-    shape, flat = tensor_value(evidence, "eval_reply")
-    if shape != (1 + 23 * 23, 12):
-        return False
+        if any(name not in sources or name not in tensors for name in names):
+            return None
+        if identity is None:
+            classification = sources["eval_result"]
+            identity = (classification.get("evaluation_id"), classification.get("step"))
+            if not identity[0] or identity[1] is None:
+                return None
+            if expected_step is not None and identity[1] != expected_step:
+                return None
+        for name in names:
+            source = sources[name]
+            if (source.get("evaluation_id"), source.get("step")) != identity:
+                return None
+            if source.get("parent_evaluation"):
+                raise Fail(f"Stroke Evidence {panel}/{name} has a legacy parent in a combined result")
+        panels[panel] = data
+
+    values = {}
+    for panel, data in panels.items():
+        for name in required[panel]:
+            shape, flat = tensor_value(data, name)
+            if shape != shapes[name] or flat.size != np.prod(shape) or not np.isfinite(flat).all():
+                raise Fail(f"Stroke Evidence {panel}/{name} has invalid values for shape {shape}")
+            if name in values:
+                np.testing.assert_array_equal(flat, values[name][1], err_msg=f"Stroke Evidence {panel}/{name}")
+            else:
+                values[name] = (shape, flat)
+
+    evaluation_id, step = identity
+    classification = values["eval_result"][1]
+    probabilities = classification[785:]
+    np.testing.assert_array_equal(classification[0], step)
+    np.testing.assert_allclose(values["eval_input"][1], classification[1:785], rtol=0, atol=1e-7)
+    np.testing.assert_allclose(values["eval_probs"][1], probabilities, rtol=0, atol=1e-7)
+    if not np.allclose(probabilities.sum(), 1.0, atol=1e-5):
+        raise Fail("Stroke Evidence classification probabilities do not sum to one")
+
+    shape, flat = values["eval_reply"]
     rows = flat.reshape(shape)
-    if not np.isfinite(rows).all() or not np.all(rows[:, :2] == rows[0, :2]):
-        return False
-    if not np.allclose(np.exp(rows[:, 2:]).sum(axis=1), 1.0, atol=1e-5):
-        return False
-    return True
+    np.testing.assert_array_equal(rows[:, 0], 1)
+    np.testing.assert_array_equal(rows[:, 1], step)
+    map_probabilities = np.exp(rows[:, 2:])
+    if not np.allclose(map_probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail("Stroke Evidence occlusion probabilities do not sum to one")
+    np.testing.assert_allclose(map_probabilities[0], probabilities, rtol=0, atol=1e-6)
+    return StrokeEvidenceResult(evaluation_id, step, values)
 
 
 def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
@@ -191,19 +239,6 @@ def values_snapshot(s: Session, name: str) -> dict:
             "trajectory_x": ((tx.size,), tx),
             **projection,
         }
-    if name == "stroke_evidence":
-        pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
-        dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
-        evidence = s.call("panel_data", {"panel": "evidence"})["data"]
-        return {
-            "eval_result": tensor_value(pad, "eval_result"),
-            "eval_input": tensor_value(pad, "eval_input"),
-            "eval_probs": tensor_value(pad, "eval_probs"),
-            "eval_fc1_pre": tensor_value(dense, "eval_fc1_pre"),
-            "eval_fc1": tensor_value(dense, "eval_fc1"),
-            "eval_fc2": tensor_value(dense, "eval_fc2"),
-            "eval_reply": tensor_value(evidence, "eval_reply"),
-        }
     if name == "decision_boundary":
         data = s.call("panel_data", {"panel": "morph_stage"})["data"]
         return {key: tensor_value(data, key) for key in ("eval_result", "eval_probs")}
@@ -216,8 +251,14 @@ def values_snapshot(s: Session, name: str) -> dict:
     return {"eval_result": tensor_value(data, "eval_result")}
 
 
-def check_recorded_values(s: Session, name: str, expected: dict) -> None:
-    actual = values_snapshot(s, name)
+def check_recorded_values(s: Session, name: str, expected: dict | StrokeEvidenceResult) -> None:
+    if isinstance(expected, StrokeEvidenceResult):
+        recorded = stroke_evidence_result(s)
+        if recorded is None or (recorded.evaluation_id, recorded.step) != (expected.evaluation_id, expected.step):
+            raise Fail(f"Stroke Evidence did not restore evaluation {expected.evaluation_id} at step {expected.step}")
+        actual, expected = recorded.values, expected.values
+    else:
+        actual = values_snapshot(s, name)
     if actual.keys() != expected.keys():
         raise Fail(f"{name} historical values have different fields")
     for key in expected:
@@ -472,8 +513,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
             return data if all(k in data.get("tensors", {}) for k in required) else None
         s.until(f"{name} complete model data", ready, 90)
+        stroke_result = None
         if name == "stroke_evidence":
-            s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
+            stroke_result = s.until("complete Stroke Evidence result", lambda: stroke_evidence_result(s, 400), 60)
         if name == "decision_boundary":
             def final_decision_boundary_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -522,7 +564,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                                                        and values["loss_x"][1].size > 0
                                                        and int(values["loss_x"][1][-1]) == 399) else None)
                     (values_snapshot(s, "class_separation")), 45)
-        final_values = values_snapshot(s, name)
+        final_values = stroke_result.values if stroke_result is not None else values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
             # The stock run uses --steps 400 and --probe-every 2 in examples/mnist/demo.toml.
@@ -564,15 +606,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
             direct_prediction = int(natural_probabilities.argmax())
-            if name in ("stroke_evidence", "decision_boundary"):
+            if name == "decision_boundary":
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
-            if name == "stroke_evidence":
-                image = final_values["eval_input"][1]
-                np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
-                score_shape, scores = final_values["eval_reply"]
-                np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
-            if name == "decision_boundary":
                 data = s.call("panel_data", {"panel": panel})["data"]
                 check_morph_input(data, rows[0])
         s.call("cursor_set", {"live": True})
@@ -804,7 +840,8 @@ def main(args) -> dict:
             s.call("instrument_open", {"id": instrument})
             if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
+                early_values[instrument] = s.until("early Stroke Evidence evaluation",
+                                                   lambda: stroke_evidence_result(s), 45)
             if instrument == "decision_boundary":
                 s.call("state_set", {"id": "morph_alpha", "value": .35})
                 def early_decision_boundary_ready():
@@ -820,7 +857,8 @@ def main(args) -> dict:
                 wait_spatial_measurements(s, history_step)
                 # Take the same kept draw snapshot that the finished replay will read.
                 s.call("cursor_set", {"step": history_step})
-            early_values[instrument] = values_snapshot(s, instrument)
+            if instrument != "stroke_evidence":
+                early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
             if instrument == "spatial_robustness":
