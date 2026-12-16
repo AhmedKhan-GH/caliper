@@ -47,12 +47,13 @@ import sys
 import threading
 import time
 import warnings
+import weakref
 from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs
 
-from . import _interpret_protocol, _wire
+from . import _interpret_protocol, _load_log, _wire
 from ._env_gen import (
     CALIPER_DATA_DIR,
     CALIPER_HIDDEN,
@@ -62,7 +63,7 @@ from ._env_gen import (
 )
 from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
-from ._net_ring import Group, NetRing, Pending, Retained, ViewState, canonical
+from ._net_ring import Group, NetRing, Pending, Retained, STAGE_SETS, ViewState, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
 if TYPE_CHECKING:
@@ -190,6 +191,176 @@ class SnapData:
     stamp_steps: tuple | None = None   # (run step or None, wall ns) for the "timelines" stamp
     cadence: dict | None = None        # the shared cadence of its pass, for "programs" peers
     sample_rate: int | None = None     # 3.2 draft, capability "audio": PCM sample rate in Hz
+    eval_id: str | None = None
+
+
+@dataclass(frozen=True)
+class _EvaluationPublication:
+    eval_id: str
+    view_id: int
+    revision: int
+    missed: frozenset
+
+
+def _full_occlusion_id(name, args) -> str | None:
+    # The model service packs the evaluated frame on the CPU before it shows either alias.
+    if not name.startswith(_interpret_protocol.EVAL_OWNED_SINGLE_VIEW + ".") or args is None:
+        return None
+    frame = args[0]
+    if (getattr(getattr(frame, "device", None), "type", None) != "cpu"
+            or str(frame.dtype) != "torch.float32" or frame.ndim != 2 or not frame.is_contiguous()):
+        return None
+    flat = frame.view(-1)
+    try:
+        count = int(flat[0].item())
+        if not 0 < count <= min(flat.numel() - 1, _wire.MAX_META_BYTES):
+            return None
+        header = json.loads(bytes(int(value) for value in flat[1:count + 1].tolist()))
+    except (IndexError, TypeError, ValueError, OverflowError):
+        return None
+    if (isinstance(header, dict) and header.get("format") == "instrument_eval/1"
+            and header.get("single") is True and isinstance(header.get("id"), str)
+            and isinstance(header.get("views"), list)
+            and any(isinstance(role, list) and len(role) == 2 and role[0] == "occlusion"
+                    for role in header["views"])):
+        return header["id"]
+    return None
+
+
+class _DeliveryRing(NetRing):
+    """Record which groups took the full-occlusion frame in the immediate tick."""
+
+    def __init__(self, engine, *, wake):
+        super().__init__(engine, wake=wake)
+        self.evaluations: dict[str, _EvaluationPublication] = {}
+        self.replay_waiting: set[Group] = set()
+        self.replay_failures: collections.deque = collections.deque()
+        self._scoped_call: tuple[str, str] | None = None
+        self._staged: set[Group] = set()
+
+    def forget(self, name: str) -> None:
+        super().forget(name)
+        self._forget_delivery(name)
+
+    def _forget_delivery(self, name: str) -> None:
+        with self.lock:
+            self.evaluations.pop(name, None)
+            self.replay_waiting.difference_update([g for g in self.replay_waiting if g.view == name])
+
+    def scoped_view(self, name, view_id=None) -> bool:
+        with self.lock:
+            view = self.views.get(name)
+            if view is None or (view_id is not None and view.id != view_id):
+                return False
+            result = self.evaluations.get(name)
+            return ((self._scoped_call is not None and self._scoped_call[0] == name)
+                    or (result is not None and result.view_id == view.id))
+
+    def take_call(self, name, plan, now, args) -> bool:
+        if not name.startswith(_interpret_protocol.EVAL_OWNED_SINGLE_VIEW + "."):
+            return super().take_call(name, plan, now, args)
+        eval_id = _full_occlusion_id(name, args) if self._is_immediate() else None
+        if eval_id is None:
+            self._forget_delivery(name)
+            return super().take_call(name, plan, now, args)
+
+        with self.lock:
+            view = self.views.get(name)
+            groups = list(view.groups.values()) if view is not None else []
+            subscribers = {g: list(g.subs.items()) for g in groups}
+            busy = {g for g in groups if len(g.stages) >= STAGE_SETS
+                    and all(stage.busy for stage in g.stages)}
+            self._scoped_call = name, eval_id
+        try:
+            return super().take_call(name, plan, now, args)
+        finally:
+            self._finish_evaluation(name, eval_id, subscribers, busy)
+
+    def _stage(self, group, view, red, stamp, steps=None):
+        scope = self._scoped_call
+        eval_id = scope[1] if scope is not None and scope[0] == view.name else None
+        start = _load_log.monotonic_ns() if eval_id and _load_log.enabled else None
+        pending = super()._stage(group, view, red, stamp, steps)
+        if pending is not None:
+            if eval_id is not None or hasattr(group, "eval_seq"):
+                group.eval_seq = pending.seq
+            if eval_id is not None:
+                pending.eval_id = eval_id
+                self._staged.add(group)
+                if start is not None:
+                    _load_log.record("pen.stage", eval_id, start, steps[0] if steps is not None else None)
+        return pending
+
+    def _finish_evaluation(self, name, eval_id, subscribers, busy):
+        staged, self._staged = self._staged, set()
+        retry = []
+        with self.lock:
+            self._scoped_call = None
+            view = self.views.get(name)
+            if view is None:
+                return
+            previous = self.evaluations.get(name)
+            replay = (previous is not None and previous.view_id == view.id and previous.eval_id == eval_id)
+            missed = set()
+            for group, members in subscribers.items():
+                self.replay_waiting.discard(group)
+                if group in staged or view.groups.get(group.key) is not group:
+                    continue
+                affected = [(link, subscriber) for (link, sub), subscriber in members
+                            if _wire.CAP_EVAL_FULL_OCCLUDE in link.caps
+                            and group.subs.get((link, sub)) is subscriber]
+                missed.update(weakref.ref(subscriber) for _, subscriber in affected)
+                if not replay or not affected:
+                    continue
+                if group not in busy:
+                    self.replay_failures.extend((link, sub, eval_id) for link, sub in affected)
+                elif all(stage.busy for stage in group.stages):
+                    self.replay_waiting.add(group)
+                else:
+                    retry.append(group)
+            self.evaluations[name] = _EvaluationPublication(eval_id, view.id, self.views_version,
+                                                            frozenset(missed))
+        for group in retry:
+            self._resume_replay(group)
+        if replay and missed:
+            self._wake()
+
+    def stage_released(self, group):
+        with self.lock:
+            if group not in self.replay_waiting:
+                return
+            self.replay_waiting.remove(group)
+        self._resume_replay(group)
+
+    def _resume_replay(self, group):
+        if self._request_replay(group.view):
+            return
+        with self.lock:
+            result = self.evaluations.get(group.view)
+            if result is not None:
+                self.replay_failures.extend((link, sub, result.eval_id)
+                                            for (link, _), sub in group.subs.items()
+                                            if _wire.CAP_EVAL_FULL_OCCLUDE in link.caps
+                                            and weakref.ref(sub) in result.missed)
+        self._wake()
+
+    @staticmethod
+    def _request_replay(view) -> bool:
+        # Use the same cached view set and checkpoint wake as a new subscriber.
+        from ._controls import CONTROLS
+        service = CONTROLS.eval_service
+        if not getattr(service, "supports_full_occlusion", False):
+            return False
+        with service._lock:
+            if service._closed or view not in service._last_view_names:
+                return False
+            service._republish_views.add(view)
+            service._has_pending = True
+        if service.controls is not None:
+            with service.controls.lock:
+                service.controls._update_busy()
+                service.controls.cond.notify_all()
+        return True
 
 
 class _History:
@@ -330,6 +501,18 @@ _COALESCED = object()                        # control-queue marker: send latest
 _link_ids = itertools.count(1)
 
 
+@dataclass(frozen=True)
+class _RequiredFrame:
+    frame: bytes
+    offer: tuple[str, int] | None
+    request_id: int
+
+
+def _eval_view_error(request_id):
+    return _wire.Error(_wire.ERR_INTERNAL, "The evaluation view is unavailable.",
+                       in_reply_to=int(_wire.MsgType.CONTROL), request_id=request_id)
+
+
 def _coalesce_key(frame) -> tuple | None:
     """Coalescing key for a producer-originated state broadcast frame, or None
     for peer-provoked replies, errors, and non-coalescing frames."""
@@ -382,9 +565,15 @@ class Link:
         self.pong: int | None = None             # the PONG to send, to the latest PING only
         self.subs: dict[int, Sub] = {}
         self.attached = False
+        self.attachment = 0
         self.follows_default = True
         self.wake = _Wake()
         self.closed = False
+        self._required_failed = False
+        self._scoped_delivery = False
+        self._announced_views = {}
+        self._sending_eval: str | None = None
+        self._sending_required = False
         self.stats = collections.Counter()
         self.software: dict | None = None
 
@@ -392,11 +581,45 @@ class Link:
     def queue(self, msg) -> None:
         self.push(_wire.encode(msg))
 
+    def queue_required(self, msg, offer=None, request_id=0) -> bool:
+        try:
+            return self.send_required(_wire.encode(msg), offer, request_id)
+        except _wire.WireError:
+            self.close_required()
+            return False
+
+    def send_required(self, frame, offer=None, request_id=0) -> bool:
+        if offer is not None:
+            self._scoped_delivery = True
+            if self._announced_views.get(offer[0]) != offer[1]:
+                self.queue_views()
+        if self.push(frame, required=_RequiredFrame(frame, offer, request_id)):
+            return True
+        self.close_required()
+        return False
+
+    def close_required(self) -> None:
+        self._required_failed = True
+        self.wake.set()
+
+    def scoped_view(self, name, view_id=None) -> bool:
+        return (_wire.CAP_EVAL_FULL_OCCLUDE in self.caps
+                and isinstance(self.p.ring, _DeliveryRing)
+                and self.p.ring.scoped_view(name, view_id))
+
+    def fail_snapshot(self, s, reason: str) -> None:
+        if self.subs.get(s.sub) is not s:
+            return
+        self.drop(s.sub)
+        self.queue_required(_wire.Error(_wire.ERR_INTERNAL, reason,
+                                        in_reply_to=int(_wire.MsgType.SNAPSHOT),
+                                        sub=s.sub, view=s.view))
+
     def backlog(self) -> int:
         """The bytes of the control frames still queued for this peer."""
         return self.control_bytes
 
-    def push(self, frame) -> bool:
+    def push(self, frame, *, required=None) -> bool:
         """Queue an encoded control frame (from any thread). Producer-originated
         state broadcasts (VIEWS, SESSIONS, CONTROLS, SELECTION per item space,
         and unrequested PROGRAM_STATE) coalesce in place so a slow viewer never
@@ -428,7 +651,7 @@ class Link:
             self.p.counters["overflow_closed"] += 1
             self.wake.set()
             return False
-        self.control.append(frame)
+        self.control.append(frame if required is None else required)
         self.control_bytes += len(frame)
         self.wake.set()
         return True
@@ -464,6 +687,7 @@ class Link:
         was = self.attached
         self.attached = session is not None
         if self.attached != was:
+            self.attachment += 1
             self.p.attached_changed(+1 if self.attached else -1)
         self.queue_views()
         if self.attached and self.p.controls is not None:
@@ -486,8 +710,8 @@ class Link:
                 request_id = decoded.meta.get("request_id")
                 if not _wire._u32(request_id) or request_id == 0:
                     raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID") from None
-                self.queue(_wire.Error(e.code, "Invalid CONTROL request.",
-                                       in_reply_to=int(decoded.type), request_id=request_id))
+                self.queue_required(_wire.Error(e.code, "Invalid CONTROL request.",
+                                                in_reply_to=int(decoded.type), request_id=request_id))
             else:
                 self.queue(_wire.Error(e.code, e.message))
             return
@@ -527,8 +751,8 @@ class Link:
                          f"a producer does not accept {t.__name__.lower()}")
 
     def _reply_error(self, msg, code: str, text: str) -> None:
-        self.queue(_wire.ViewReply(msg.request_id, msg.sub, msg.view,
-                                   error={"code": code, "message": text}))
+        queue = self.queue_required if self.scoped_view(msg.view) else self.queue
+        queue(_wire.ViewReply(msg.request_id, msg.sub, msg.view, error={"code": code, "message": text}))
 
     def subscribe(self, msg: _wire.Subscribe) -> None:
         if not self.attached:
@@ -547,7 +771,20 @@ class Link:
         rate = min(float(msg.max_rate or _wire.DEFAULT_RATE_HZ), float(_wire.LIMIT_RATE_HZ))
         s = Sub(msg.sub, v.name, v.id, v.kind, resolved, 1.0 / rate, rate)
         self.subs[msg.sub] = s
-        self.queue(_wire.ViewReply(msg.request_id, msg.sub, v.name, data_view=resolved))
+        reply = _wire.ViewReply(msg.request_id, msg.sub, v.name, data_view=resolved)
+        if self.scoped_view(v.name, v.id):
+            self._scoped_delivery = True
+            try:
+                joined = self.p.join(self, s, confirmation=reply)
+            except (_wire.WireError, ValueError, RuntimeError):
+                joined = False
+            if not joined:
+                self.drop(s.sub)
+                self.queue_required(_wire.ViewReply(msg.request_id, msg.sub, v.name,
+                                                    error={"code": _wire.ERR_INTERNAL,
+                                                           "message": "The evaluation view is unavailable."}))
+            return
+        self.queue(reply)
         self.p.join(self, s)
 
     def view_request(self, msg: _wire.ViewRequest) -> None:
@@ -601,8 +838,12 @@ class Link:
 
     # -- outgoing ---------------------------------------------------------------
     def next_frame(self, now: float):
+        self._sending_eval = None
+        self._sending_required = False
         if self.overflow:
             raise _Fatal(CLOSE_OVERFLOW, "control queue full")
+        if self._required_failed:
+            raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "cannot deliver evaluation outcome")
         if self.pong is not None:
             nonce, self.pong = self.pong, None
             return _wire.encode(_wire.Pong(nonce)), None
@@ -610,7 +851,28 @@ class Link:
             item = self.control.popleft()
             if item is _VIEWS:
                 msg = self.p.views_msg(self) if self.attached else _wire.Views([], None)
-                return _wire.encode(msg), None
+                try:
+                    frame = _wire.encode(msg)
+                except _wire.WireError:
+                    if self._scoped_delivery:
+                        raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "cannot encode evaluation view list") from None
+                    raise
+                if _wire.CAP_EVAL_FULL_OCCLUDE in self.caps:
+                    self._announced_views = {entry["name"]: entry["id"] for entry in msg.views}
+                self._sending_required = self._scoped_delivery
+                return frame, None
+            if isinstance(item, _RequiredFrame):
+                self.control_bytes -= len(item.frame)
+                self._sending_required = True
+                if item.offer is None:
+                    return item.frame, None
+                view, view_id = item.offer
+                if self._announced_views.get(view) == view_id:
+                    return item.frame, None
+                try:
+                    return _wire.encode(_eval_view_error(item.request_id)), None
+                except _wire.WireError:
+                    raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "cannot encode evaluation refusal") from None
             if type(item) is tuple and item[0] is _COALESCED:
                 frame = self._coalesced.pop(item[1], None)
                 if frame is None:
@@ -665,9 +927,14 @@ class Link:
             try:
                 frame = self._snapshot_frame(best.sub, snap, _wire.CAP_TIMELINES in self.caps,
                                              _wire.CAP_PROGRAMS in self.caps)
-            except _wire.WireError:              # over the frame limit: counted, not sent
+            except _wire.WireError:
                 self.p.counters["encode_failed"] += 1
+                if snap.eval_id is not None and _wire.CAP_EVAL_FULL_OCCLUDE in self.caps:
+                    self.fail_snapshot(best, "The evaluation snapshot could not be encoded.")
                 return self.next_frame(now)
+            if _wire.CAP_EVAL_FULL_OCCLUDE in self.caps:
+                self._sending_eval = snap.eval_id
+                self._sending_required = snap.eval_id is not None
             self.stats["snapshots_sent"] += 1
             return frame, None
         return None, wait
@@ -782,7 +1049,7 @@ class _Producer:
         except Exception as e:                     # an engine bug: say so, keep the connection
             raise _wire.MessageError(_wire.ERR_INTERNAL, f"{type(e).__name__}: {e}") from None
 
-    def join(self, link: Link, s: Sub) -> None:
+    def join(self, link: Link, s: Sub, confirmation=None) -> bool | None:
         if s.kind == _wire.Kind.SCENE:                              # 3.2 draft
             from ._net_scene import route_of
             route_of(self.ring).join(link, s)
@@ -826,12 +1093,32 @@ class _Producer:
                     del v.retained[key]
                     saved = None
                 snap = saved.payload if saved is not None else None
-            self._open_snapshot_sub(link, s, g, snap)
+            if confirmation is None:
+                self._open_snapshot_sub(link, s, g, snap)
+                opened = True
+            else:
+                opened = False
+                try:
+                    opened = self._open_snapshot_sub(link, s, g, snap, confirmation)
+                finally:
+                    if not opened:
+                        g.subs.pop((link, s.sub))
+                        s.group = None
+                        if g.subs:
+                            g.update_rate()
+                        else:
+                            del v.groups[key]
+                if not opened:
+                    return False
         self.ring.changed()
+        return opened
 
-    def _open_snapshot_sub(self, link: Link, s: Sub, group: Group, snap) -> None:
+    def _open_snapshot_sub(self, link: Link, s: Sub, group: Group, snap, confirmation=None) -> bool:
+        if confirmation is not None and not link.queue_required(confirmation):
+            return False
         if snap is not None:
             link.offer_snapshot(s.sub, snap)
+        return True
 
     def leave(self, link: Link, s: Sub) -> None:
         s.snap = None
@@ -854,6 +1141,8 @@ class _Producer:
             if g.subs:
                 g.update_rate()
             else:
+                if isinstance(self.ring, _DeliveryRing):
+                    self.ring.replay_waiting.discard(g)
                 v = self.ring.views.get(g.view)
                 if v is not None and v.groups.get(g.key) is g:
                     del v.groups[g.key]
@@ -901,6 +1190,7 @@ class _Producer:
             if ready:
                 ring.pending = [p for p in pend if p not in ready]
             busy = len(ring.pending) > 0
+        self._send_replay_failures()
         for p in ready:
             self.transport.publish(p.view, Slot(0, p.stage.data, p.stage.stats, p.stage.aux,
                                                 p.event), _NetMeta(p))
@@ -918,6 +1208,21 @@ class _Producer:
                             link.wake.set()
                             break
         return busy
+
+    def _send_replay_failures(self) -> None:
+        ring = self.ring
+        if not isinstance(ring, _DeliveryRing):
+            return
+        with ring.lock:
+            failures = []
+            while ring.replay_failures:
+                link, sub, eval_id = ring.replay_failures.popleft()
+                result = ring.evaluations.get(sub.view)
+                if (result is not None and result.view_id == sub.view_id and result.eval_id == eval_id
+                        and weakref.ref(sub) in result.missed):
+                    failures.append((link, sub))
+        for link, sub in failures:
+            link.fail_snapshot(sub, "The evaluation replay could not be staged.")
 
     def _pump_series(self, st) -> tuple[bool, bool]:
         q = st.q
@@ -961,6 +1266,8 @@ class _Producer:
             return None
         if p.kind == _wire.Kind.AUDIO:
             return v                 # audio already coalesces pending clips and keeps its own latest value
+        if getattr(p, "eval_id", None) and p.seq < p.group.eval_seq:
+            return None
         epoch = v.source_epoch(p.group.resolved.get("source"))
         if epoch is None or epoch is not p.source_epoch:
             return None
@@ -969,24 +1276,57 @@ class _Producer:
 
     def deliver(self, p: Pending | _AudioPending) -> None:
         """Keep the latest completed host snapshot, even if its group went away."""
+        eval_id = getattr(p, "eval_id", None)
         try:
             with self.ring.lock:
-                if self._snapshot_view(p) is None:
-                    return
+                available = self._snapshot_view(p) is not None
+            if not available:
+                if eval_id is not None:
+                    self._fail_delivery(p, "The evaluation snapshot source is unavailable.")
+                return
             snap = self._copy_snapshot(p)
+        except Exception:
+            if eval_id is None:
+                raise
+            self._fail_delivery(p, "The evaluation snapshot could not be copied.")
+            return
         finally:
             p.stage.busy = False
-        with self.ring.lock:
-            v = self._snapshot_view(p)
+            if isinstance(self.ring, _DeliveryRing) and (eval_id or p.group in self.ring.replay_waiting):
+                self.ring.stage_released(p.group)
+        try:
+            with self.ring.lock:
+                v = self._snapshot_view(p)
+                if v is not None:
+                    key = p.group.key
+                    if eval_id is not None:
+                        self._publish_snapshot(p.group, snap, eval_id=eval_id)
+                    elif p.kind == _wire.Kind.AUDIO or not p.retain:
+                        self._publish_snapshot(p.group, snap)
+                    else:
+                        v.retained[key] = Retained(p.seq, p.source_epoch, snap)
+                        self._publish_snapshot(v.groups.get(key), snap)
             if v is None:
+                if eval_id is not None:
+                    self._fail_delivery(p, "The evaluation snapshot source is unavailable.")
                 return
-            key = p.group.key
-            if p.kind == _wire.Kind.AUDIO or not p.retain:
-                self._publish_snapshot(p.group, snap)
-            else:
-                v.retained[key] = Retained(p.seq, p.source_epoch, snap)
-                self._publish_snapshot(v.groups.get(key), snap)
+        except Exception:
+            if eval_id is None:
+                raise
+            self._fail_delivery(p, "The evaluation snapshot could not be queued.")
+            return
         self.counters["published"] += 1
+
+    def _fail_delivery(self, pending, message):
+        with self.ring.lock:
+            view = self.ring.views.get(pending.view)
+            if (view is None or view.id != pending.view_id or pending.seq < pending.group.eval_seq
+                    or view.groups.get(pending.group.key) is not pending.group):
+                return
+            affected = list(pending.group.subs.items())
+        for (link, _), sub in affected:
+            if _wire.CAP_EVAL_FULL_OCCLUDE in link.caps:
+                link.fail_snapshot(sub, message)
 
     def _copy_snapshot(self, p: Pending | _AudioPending) -> SnapData:
         stage, red = p.stage, p.red
@@ -1003,9 +1343,10 @@ class _Producer:
         metadata = replace(red, data=None, aux=None, stats=None,
                            axes=copy.deepcopy(red.axes), tile=copy.deepcopy(red.tile))
         return SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
-                        data, aux, stats, metadata, p.stamp_steps, p.cadence)
+                        data, aux, stats, metadata, p.stamp_steps, p.cadence,
+                        eval_id=getattr(p, "eval_id", None))
 
-    def _publish_snapshot(self, group: Group | None, snap) -> None:
+    def _publish_snapshot(self, group: Group | None, snap, eval_id=None) -> None:
         if group is not None:
             for link, sub in group.subs:
                 link.offer_snapshot(sub, snap)
@@ -1348,12 +1689,21 @@ class _Listener:
                 if frame is None:
                     await link.wake.wait(wait)
                     continue
-            if type(frame) is tuple:
-                parts, n = frame
-                await _send_parts(ws, parts, n)
-            else:
-                await ws.send(frame)
-                n = len(frame)
+            eval_id = link._sending_eval
+            start = _load_log.monotonic_ns() if eval_id and _load_log.enabled else None
+            try:
+                if type(frame) is tuple:
+                    parts, n = frame
+                    await _send_parts(ws, parts, n)
+                else:
+                    await ws.send(frame)
+                    n = len(frame)
+            except Exception:
+                if link._sending_required:
+                    raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "cannot send evaluation outcome") from None
+                raise
+            if start is not None:
+                _load_log.record("pen.sender", eval_id, start)
             link.stats["frames_out"] += 1
             link.stats["bytes_out"] += n
 
@@ -1414,7 +1764,7 @@ class NetServer:
         self._loop = asyncio.new_event_loop()
         self._pump_wake: _Wake | None = None
         self._pump_idle = True
-        self.ring = NetRing(engine, wake=self._wake)
+        self.ring = _DeliveryRing(engine, wake=self._wake)
         self.transport.ring = self.ring
         self.producer = _Producer(self.ring, self.identity, self.transport)
         self.transport.producer = self.producer

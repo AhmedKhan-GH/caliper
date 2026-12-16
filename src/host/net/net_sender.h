@@ -191,7 +191,7 @@ public:
                                   std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
                                   uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
                                   bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns, uint32_t sample_rate);
-    void publish_snap(int64_t group, Snapshot snap, bool full_occlusion = false);
+    bool publish_snap(int64_t group, Snapshot snap, const std::string& eval_id = {});
 
     void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr = 0);
     void series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns,
@@ -226,7 +226,7 @@ private:
         uint64_t interval_ns = 16666667;
         uint64_t last_sent_ns = 0;
         std::shared_ptr<const Snap> snap;
-        bool full_occlusion = false;
+        std::string eval_id;
         uint64_t next = 0;
     };
 
@@ -252,6 +252,7 @@ private:
         std::deque<QueuedFrame> control;
         bool views_pending = false;
         bool views_sent = false;
+        bool scoped_delivery = false;
         bool cap_controls = false;
         bool cap_finished_runs = false;
         bool cap_selection = false;
@@ -318,7 +319,7 @@ private:
     void timers();
     void timer(Link& l, uint64_t now);
     void pump(Link& l, bool final = false);
-    SharedBytes next_data(Link& l, uint64_t now, bool final, bool& required);
+    SharedBytes next_data(Link& l, uint64_t now, bool final, bool& required, std::string& eval_id);
 
     Options opt_;
     std::unique_ptr<Client> client_;

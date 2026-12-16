@@ -36,8 +36,8 @@ from typing import TYPE_CHECKING
 
 from . import _wire
 from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, Sub, _Producer,
-                   _audio_enabled, _script_name)
-from ._net_ring import Group, NetRing, Pending
+                   _DeliveryRing, _audio_enabled, _script_name)
+from ._net_ring import Group, Pending
 from ._ring import KIND_SERIES
 
 if TYPE_CHECKING:
@@ -130,6 +130,16 @@ class _NativeLink(Link):
     def queue(self, msg) -> None:
         self.p.nio.send(self.conn, _wire.encode(msg))
 
+    def send_required(self, frame, offer=None, request_id=0) -> bool:
+        view, view_id = offer if offer is not None else ("", 0)
+        if self.p.nio.send_required(self.conn, frame, view, view_id, request_id):
+            return True
+        self.close_required()
+        return False
+
+    def close_required(self) -> None:
+        self.p.nio.close_link(self.conn)
+
     def queue_views(self) -> None:
         pass                                      # the native side sends VIEWS
 
@@ -142,18 +152,19 @@ class _NativeLink(Link):
 
 
 class _NativeProducer(_Producer):
-    def __init__(self, ring: NetRing, identity: dict, transport: NetTransport, nio):
+    def __init__(self, ring: _DeliveryRing, identity: dict, transport: NetTransport, nio):
         super().__init__(ring, identity, transport)
         self.nio = nio
         self.by_conn: dict[int, _NativeLink] = {}
         self._gids = 0
         self._series_seen: set = set()
+        self.installed_views_version = -1
 
     def attached_changed(self, delta: int) -> None:
         self.ring.changed()                       # the native thread counts (_NativeTransport)
 
     # -- subscriptions: Python's groups (for the training thread) and the native side's
-    def join(self, link: _NativeLink, s) -> None:
+    def join(self, link: _NativeLink, s, confirmation=None) -> bool | None:
         if s.kind == KIND_SERIES:
             st = self.ring.series.get(s.view)
             if st is None:
@@ -165,14 +176,17 @@ class _NativeProducer(_Producer):
                               int(s.resolved["budget"]["max_backfill"]))
             self.ring.changed()
             return
-        super().join(link, s)
+        return super().join(link, s, confirmation)
 
-    def _open_snapshot_sub(self, link: _NativeLink, s: Sub, group: Group, snap) -> None:
+    def _open_snapshot_sub(self, link: _NativeLink, s: Sub, group: Group, snap, confirmation=None) -> bool:
         gid = group.__dict__.get("gid")
         if gid is None:
             self._gids += 1
             gid = group.__dict__["gid"] = self._gids
-        self.nio.sub_open(link.conn, s.sub, s.view, int(s.kind), gid, group.key, s.max_rate, 0, snap)
+        args = (link.conn, s.sub, s.view, int(s.kind), gid, group.key, s.max_rate, 0, snap)
+        if confirmation is not None:
+            return self.nio.sub_open(*args, _wire.encode(confirmation))
+        return self.nio.sub_open(*args)
 
     def leave(self, link: _NativeLink, s) -> None:
         self.nio.sub_close(link.conn, s.sub)
@@ -206,11 +220,12 @@ class _NativeProducer(_Producer):
             return IDLE_MS
         return max(POLL_MS, min(IDLE_MS, math.ceil(due * 1000.0)))
 
-    def pump_once(self) -> bool:
+    def publish_views(self) -> None:
         ring = self.ring
         if ring.views_version != self.views_version:
             with ring.lock:
-                self.views_version = ring.views_version
+                revision = ring.views_version
+                self.views_version = revision
                 views = dict(ring.views)
                 entries = [v.entry() for v in ring.views.values()][:_wire.MAX_VIEWS]
                 live = set(ring.series)
@@ -223,15 +238,21 @@ class _NativeProducer(_Producer):
                 self.nio.series_drop(name)
             self._series_seen = live
             self.nio.set_views(json.dumps(entries, sort_keys=True), items)
+            self.installed_views_version = revision
             sf = self.stream_file
             if sf is not None:
                 sf.views(views)
+
+    def pump_once(self) -> bool:
+        ring = self.ring
+        self.publish_views()
         with ring.lock:
             pend = ring.pending
             ready = [p for p in pend if p.ready()]
             if ready:
                 ring.pending = [p for p in pend if p not in ready]
             busy = len(ring.pending) > 0
+        self._send_replay_failures()
         for p in ready:
             self.deliver(p)
         sc = ring.__dict__.get("scenes")                            # 3.2 draft: scene messages
@@ -307,8 +328,13 @@ class _NativeProducer(_Producer):
             steps is not None, step, int(steps[1]) if steps is not None else 0,
             getattr(p, "sample_rate", 0))
 
-    def _publish_snapshot(self, group: Group | None, snap) -> None:
-        self.nio._publish_snapshot(group.__dict__["gid"] if group is not None else -1, snap)
+    def _publish_snapshot(self, group: Group | None, snap, eval_id=None) -> None:
+        gid = group.__dict__["gid"] if group is not None else -1
+        if eval_id is not None and hasattr(self.nio, "send_required"):
+            if not self.nio._publish_snapshot(gid, snap, eval_id):
+                raise RuntimeError("The evaluation subscription group is unavailable.")
+        else:
+            self.nio._publish_snapshot(gid, snap)
 
 
 class NativeServer(NetServer):
@@ -335,7 +361,7 @@ class NativeServer(NetServer):
         from . import __version__
         self.software = {"name": "caliper-python", "version": __version__, "sender": "native"}
         self._idle = True
-        self.ring = NetRing(engine, wake=self._wake)
+        self.ring = _DeliveryRing(engine, wake=self._wake)
         self.nio = _netio.Server(-1 if port is None else port, self.token,
                                  _wire.canonical_json(self.identity).decode(),
                                  _wire.canonical_json(self.software).decode(), _asset_table(),
@@ -371,7 +397,8 @@ class NativeServer(NetServer):
         self.nio.enable_interpretation(
             CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None)
         if hasattr(self.nio, "enable_eval_full_occlude"):
-            self.nio.enable_eval_full_occlude(eval_full_occlude_enabled())
+            self.nio.enable_eval_full_occlude(
+                hasattr(self.nio, "send_required") and eval_full_occlude_enabled())
 
     def _set_urls(self) -> None:
         self.port = self.nio.port
@@ -429,8 +456,10 @@ class NativeServer(NetServer):
                 t0 = time.thread_time()
                 for kind, conn, frame in msgs:
                     self._on_control(kind, conn, frame)
-                p.pump_once()
-                p.controls.flush()
+                try:
+                    p.pump_once()
+                finally:
+                    p.controls.flush()
                 self.ring.publish_s += time.thread_time() - t0   # the pump's share of the cadence
             except Exception:                         # a bug: count it, keep serving
                 self.counters["pump_errors"] += 1
@@ -460,12 +489,14 @@ class NativeServer(NetServer):
         if kind == "attached":
             if not link.attached:
                 link.attached = True
+                link.attachment += 1
                 p.attached_changed(+1)
                 p.controls.on_attach(link)
         elif kind == "detached":
             link.drop_all()
             if link.attached:
                 link.attached = False
+                link.attachment += 1
                 p.attached_changed(-1)
         elif kind == "closed":
             p.by_conn.pop(conn, None)

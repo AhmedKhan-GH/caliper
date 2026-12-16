@@ -174,7 +174,7 @@ NB_MODULE(_netio, m) {
              R())
         .def_static("_copy_snapshot", &NetSender::copy_snapshot, R())
         .def("_publish_snapshot", &NetSender::publish_snap, nb::arg("group"), nb::arg("snapshot"),
-             nb::arg("full_occlusion") = false, R())
+             nb::arg("eval_id") = "", R())
         .def("series_append", &NetSender::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
              nb::arg("stamp_ns"), nb::arg("stamps_ptr") = 0, R())
         .def("stats", [](NetSender& self) {

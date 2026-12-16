@@ -2,6 +2,7 @@
 // shared by caliper._netio and Caliper::Caliper.
 #include "net/net_sender.h"
 
+#include "../../builder/load_log.h"
 #include "../../caliper_codes.gen.h"
 
 #if defined(__ARM_NEON) && defined(__aarch64__) && !defined(_WIN32)
@@ -326,6 +327,7 @@ bool NetSender::send_required(ConnId c, std::string frame, std::string view, uin
     if (it == links_.end()) return false;
     Link& l = it->second;
     const bool ordered = !view.empty();
+    if (ordered) l.scoped_delivery = true;
     if (ordered && !l.views_sent) l.views_pending = true;
     if (ordered && !l.views_pending && l.attached && offers_view(views_, view, view_id))
         view.clear();
@@ -528,11 +530,7 @@ bool NetSender::sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t 
         if (!(audio_ && l.cap_audio)) return false;
         if (!data_view.is_null() && (!data_view.is_object() || data_view.size() > 0)) return false;
     }
-    if (!confirmation.empty()) {
-        if (!l.attached || l.closing || l.overflow) return false;
-        if (!push_control(l, std::make_shared<Bytes>(confirmation.begin(), confirmation.end()),
-                          false, false, true)) return false;
-    }
+    if (!confirmation.empty() && (!l.attached || l.closing || l.overflow)) return false;
     drop_sub(l, sub);
     Sub s;
     s.sub = sub;
@@ -553,6 +551,14 @@ bool NetSender::sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t 
         gr.members.insert({c, sub});
     }
     l.subs[sub] = std::move(s);
+    if (!confirmation.empty()) {
+        l.scoped_delivery = true;
+        if (!push_control(l, std::make_shared<Bytes>(confirmation.begin(), confirmation.end()),
+                          false, false, true)) {
+            drop_sub(l, sub);
+            return false;
+        }
+    }
     wake_all();
     return true;
 }
@@ -636,21 +642,26 @@ NetSender::Snapshot NetSender::copy_snapshot(std::string view, uint64_t seq, uin
     return s;
 }
 
-void NetSender::publish_snap(int64_t group, Snapshot snap, bool full_occlusion) {
+bool NetSender::publish_snap(int64_t group, Snapshot snap, const std::string& eval_id) {
     std::lock_guard<std::mutex> g(mu_);
     ++published_;
     auto it = groups_.find(group);
-    if (it == groups_.end()) return;
+    if (it == groups_.end()) return false;
+    bool delivered = false;
     for (auto& [conn, sub] : it->second.members) {
         auto lt = links_.find(conn);
         if (lt == links_.end()) continue;
+        if (!eval_id.empty() && (!lt->second.attached || lt->second.closing || lt->second.overflow))
+            continue;
         auto st = lt->second.subs.find(sub);
         if (st == lt->second.subs.end()) continue;
         if (st->second.snap) ++lt->second.superseded;
         st->second.snap = snap;
-        st->second.full_occlusion = full_occlusion;
+        st->second.eval_id = eval_id;
+        delivered = true;
     }
     wake_all();
+    return delivered;
 }
 
 void NetSender::host_stats(Snap& s) {
@@ -1366,7 +1377,7 @@ void NetSender::to_consumer(Link& l, const wire::Message& m, Bytes& data) {
         err.set("code", CALIPER_NET_ERR_LIMIT);
         err.set("message", "too many requests waiting");
         rep.error = err;
-        queue(l, rep);
+        queue(l, rep, l.scoped_delivery && s->view.rfind("eval.own1.", 0) == 0);
     } else if (auto* v = std::get_if<wire::ViewRequest>(&m)) {
         wire::ViewReply rep;
         rep.request_id = v->request_id;
@@ -1439,6 +1450,7 @@ void NetSender::pump(Link& l, bool final) {
     const uint64_t now = now_ns();
     while (final || xqueued(l) < kRoom) {
         SharedBytes f;
+        std::string eval_id;
         bool terminal = false, sending_views = false;
         if (l.pong_pending) {
             f = encode_message(wire::Pong{l.pong_nonce});
@@ -1458,6 +1470,7 @@ void NetSender::pump(Link& l, bool final) {
             l.views_pending = false;
             sending_views = true;
             l.views_sent = false;
+            terminal = l.scoped_delivery;
             for (auto& q : l.after_views) {
                 if (q.view.empty()) continue;
                 terminal = true;
@@ -1488,23 +1501,25 @@ void NetSender::pump(Link& l, bool final) {
                 }
             }
         } else {
-            f = next_data(l, now, final, terminal);
+            f = next_data(l, now, final, terminal, eval_id);
         }
         if (!f) {
             if (terminal) xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot encode required outcome");
             break;
         }
+        const auto start = caliper_load::file && !eval_id.empty() ? caliper_load::now() : 0;
         if (!xsend(l, f)) {
             if (terminal) xclose(l, kCloseOverflow, "cannot send required outcome");
             break;
         }
+        if (start) caliper_load::record("pen.sender", eval_id, start, caliper_load::now());
         if (sending_views) l.views_sent = true;
         ++l.frames_out;
         l.bytes_out += f->size();
     }
 }
 
-SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final, bool& required) {
+SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final, bool& required, std::string& eval_id) {
     for (auto& [n, s] : l.subs) {
         if (!s.series) continue;
         auto h = histories_.find(s.view);
@@ -1569,8 +1584,11 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final, bool& requir
         if (l.cap_programs && sn->cadence.is_object()) m.cadence = sn->cadence;
         if (l.cap_timelines && sn->has_stamp)
             m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, sn->stamp, sizeof sn->stamp);
-        required = l.cap_eval_full_occlude && best->full_occlusion;
-        if (SharedBytes f = encode_message(m)) return f;
+        required = l.cap_eval_full_occlude && !best->eval_id.empty();
+        if (SharedBytes f = encode_message(m)) {
+            if (required) eval_id = std::move(best->eval_id);
+            return f;
+        }
         --l.snapshots_sent;
         if (required) {
             wire::Error e;
