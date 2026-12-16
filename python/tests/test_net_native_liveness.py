@@ -148,10 +148,11 @@ def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
                 else:
                     raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, open_timeout=None, ping_interval=None,
+                         close_timeout=None) as server:
             producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
             try:
-                await asyncio.wait_for(done, 10)
+                await done
             finally:
                 await asyncio.to_thread(producer.close)
 

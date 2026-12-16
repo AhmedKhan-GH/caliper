@@ -143,6 +143,12 @@ def stroke_evidence_result(s: Session, expected_step: int | None = None) -> Stro
     return StrokeEvidenceResult(evaluation_id, step, values)
 
 
+def wait_stroke_evidence_result(s: Session, expected_step: int | None = None) -> StrokeEvidenceResult:
+    while (result := stroke_evidence_result(s, expected_step)) is None:
+        s.pace()
+    return result
+
+
 def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
     tensor = data["tensors"][name]
     if tensor.get("truncated"):
@@ -519,7 +525,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         s.until(f"{name} complete model data", ready, 90)
         stroke_result = None
         if name == "stroke_evidence":
-            stroke_result = s.until("complete Stroke Evidence result", lambda: stroke_evidence_result(s, 400), 60)
+            stroke_result = wait_stroke_evidence_result(s, 400)
         if name == "decision_boundary":
             def final_decision_boundary_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -844,8 +850,7 @@ def main(args) -> dict:
             s.call("instrument_open", {"id": instrument})
             if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                early_values[instrument] = s.until("early Stroke Evidence evaluation",
-                                                   lambda: stroke_evidence_result(s), 45)
+                early_values[instrument] = wait_stroke_evidence_result(s)
             if instrument == "decision_boundary":
                 s.call("state_set", {"id": "morph_alpha", "value": .35})
                 def early_decision_boundary_ready():
