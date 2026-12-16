@@ -310,7 +310,7 @@ A measured overhead share or throughput is a target, not a gate. The test prints
 
 On the GB10, set `CMAKE_INSTALL_PREFIX` to the prefix of the Linux package with the MNIST demo. The MNIST UI, Class Separation, M17 and Finished Stock tests use the app and Python environment in that package.
 
-The installed app uses Metal and MPS on a Mac. On the GB10, it uses Vulkan and CUDA in an Xorg session. Both systems use the same [desktop driver](../../tests/programmable_graphics/linux_desktop.py). Set `APP` to the installed executable.
+The installed app uses Metal and MPS on a Mac. On the GB10, it uses Vulkan and CUDA in an Xorg session. Both systems use the same desktop driver (`tests/programmable_graphics/linux_desktop.py`). Set `APP` to the installed executable.
 
 | System | Executable |
 |---|---|
