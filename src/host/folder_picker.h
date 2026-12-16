@@ -2,12 +2,10 @@
 // ============================================================================
 // The platform's folder chooser, for the start screen's Open Project and New
 // Project's Browse (pages/landing_screen.h). On macOS it is NSOpenPanel for one
-// folder, shown as a sheet on the app's window, as VS Code attaches its open
-// dialog to its window (Electron's dialog.showOpenDialog with a window). The
-// app keeps drawing frames while the sheet is open, and the answer comes back
-// on the main thread, between two frames, through `done`: the folder's path,
-// or "" for Cancel. The other platforms have no native chooser here, and the
-// start screen draws its in-app folder dialog there.
+// folder, shown as a sheet on the app's window. On Linux it is the desktop
+// FileChooser portal. The app keeps drawing frames while the chooser is open.
+// On the main thread between frames, `done` receives the folder path or an
+// empty string for cancel or failure. Other platforms use the in-app dialog.
 //
 // A hidden app and a test never show a native panel. native_folder_chooser()
 // takes `hidden`, and with it returns a chooser that holds the request and
@@ -33,15 +31,19 @@ struct FolderRequest {
 using FolderChooser =
     std::function<void(const FolderRequest& request, std::function<void(const std::string& folder)> done)>;
 
-#ifdef __APPLE__
-// The chooser for the app's window (folder_picker_mac.mm): an NSOpenPanel sheet
-// on `window`, or with `hidden` a chooser that shows nothing.
+#if defined(__APPLE__) || defined(__linux__)
 FolderChooser native_folder_chooser(GLFWwindow* window, bool hidden);
+#else
+inline FolderChooser native_folder_chooser(GLFWwindow*, bool) { return nullptr; }
+#endif
+
+#ifdef __APPLE__
 // Show in Finder: a Finder window with the folder selected, as JetBrains' Show
 // in Finder and NSWorkspace's file viewer do. The app never calls it when hidden.
 void reveal_in_finder(const std::string& folder);
-#else
-inline FolderChooser native_folder_chooser(GLFWwindow*, bool) { return nullptr; }
+#elif defined(__linux__)
+void poll_folder_picker_events();
+void reveal_in_file_manager(const std::string& folder, std::function<void(bool)> done);
 #endif
 
 }  // namespace caliper_host

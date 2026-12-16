@@ -707,6 +707,9 @@ public:
                     frame_times_.wait = "live_page_tick";
                 }
             }
+#ifdef __linux__
+            if (!hidden_) caliper_host::poll_folder_picker_events();
+#endif
             // An attached session: claim and apply the newest completed
             // snapshot of every view before the frame draws them (the live
             // core's order: poll, then frame). Never waits on the script. The
@@ -915,9 +918,7 @@ public:
                 ctx.remove_recent = [this](const std::string& folder) {
                     queue_recent_update(folder, 0, true);
                 };
-                // Open Project and New Project's Browse: the platform's folder
-                // chooser (NSOpenPanel on macOS; a hidden app's request waits
-                // for the driver), else the in-app dialog.
+                // A hidden app's folder request waits for the input driver.
                 if (!folder_chooser_) folder_chooser_ = caliper_host::native_folder_chooser(window_, hidden_);
                 ctx.choose_folder = folder_chooser_;
 #ifdef __APPLE__
@@ -926,6 +927,14 @@ public:
                 ctx.show_in_finder = [this](const std::string& folder) {
                     landing_.log("show in finder", home_relative(folder));
                     if (!hidden_) caliper_host::reveal_in_finder(folder);
+                };
+#elif defined(__linux__)
+                ctx.show_in_finder = [this](const std::string& folder) {
+                    const auto item = home_relative(folder);
+                    landing_.log("show in file manager", item);
+                    if (!hidden_) caliper_host::reveal_in_file_manager(folder, [this, item](bool ok) {
+                        if (!ok) landing_.log("file manager request failed", item);
+                    });
                 };
 #endif
 #if CALIPER_WITH_BUILDER

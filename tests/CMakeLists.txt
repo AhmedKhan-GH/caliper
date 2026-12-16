@@ -28,6 +28,12 @@ endfunction()
 # doctest is declared and fetched in cmake/Dependencies.cmake.
 caliper_fetch_doctest()
 
+if(TARGET caliper_folder_picker_linux)
+    add_executable(caliper_folder_picker_linux_tests test_folder_picker_linux.cpp)
+    target_link_libraries(caliper_folder_picker_linux_tests PRIVATE caliper_folder_picker_linux doctest::doctest)
+    add_test(NAME caliper_folder_picker_linux_tests COMMAND caliper_folder_picker_linux_tests)
+endif()
+
 # The app-data guard's marker (src/app_paths.h, THE GUARD): every test binary
 # that can open the stores links it, so a run without CALIPER_DATA_DIR, from a
 # shell or an IDE, stops instead of using your own app-data folder. An object

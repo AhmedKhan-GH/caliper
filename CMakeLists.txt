@@ -858,6 +858,18 @@ target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api calipe
 if(APPLE)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
     target_link_libraries(caliper PRIVATE "-framework CoreServices")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CALIPER_GIO REQUIRED IMPORTED_TARGET gio-2.0)
+    add_library(caliper_folder_picker_linux STATIC src/host/folder_picker_linux.cpp)
+    target_include_directories(caliper_folder_picker_linux PUBLIC ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(caliper_folder_picker_linux PUBLIC PkgConfig::CALIPER_GIO PRIVATE glfw)
+    if(GLFW_BUILD_X11)
+        find_package(X11 REQUIRED)
+        target_compile_definitions(caliper_folder_picker_linux PRIVATE CALIPER_GLFW_X11)
+        target_include_directories(caliper_folder_picker_linux PRIVATE ${X11_X11_INCLUDE_PATH} ${X11_Xrandr_INCLUDE_PATH})
+    endif()
+    target_link_libraries(caliper PRIVATE caliper_folder_picker_linux)
 endif()
 
 if(USE_CUDA)

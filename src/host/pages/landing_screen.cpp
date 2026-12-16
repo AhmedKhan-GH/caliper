@@ -1563,7 +1563,12 @@ void LandingScreen::draw_recent(const Context& ctx) {
                 if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
                 remember_item("menu:open");
                 if (ctx.show_in_finder) {
-                    if (ImGui::MenuItem("Show in Finder", nullptr, false, row.exists)) pending_show_in_finder_ = row.path;
+#ifdef __linux__
+                    const char* label = "Show in File Manager";
+#else
+                    const char* label = "Show in Finder";
+#endif
+                    if (ImGui::MenuItem(label, nullptr, false, row.exists)) pending_show_in_finder_ = row.path;
                     remember_item("menu:show-in-finder");
                 }
                 ImGui::Separator();
