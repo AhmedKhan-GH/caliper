@@ -88,7 +88,7 @@ Find the port in the link. In a Mac terminal, replace both instances of `8765` w
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 ssh.example.invalid
 ```
 
-Keep the tunnel open. In Caliper App on the Mac, press **F4**, paste the stream link, and select **Attach link**. To use Caliper Web, open the same link in a browser on the Mac. Keep the link out of shell commands and logs. See [Network Streams](../python/stream-links.md#stream-attachment).
+Keep the tunnel open. In Caliper App on the Mac, click **Attach Session**, paste the stream link, and select **Attach link**. To use Caliper Web, open the same link in a browser on the Mac. Keep the link out of shell commands and logs. See [Network Streams](../python/stream-links.md#stream-attachment).
 
 To start another run without installation, use the private interpreter in the Spark terminal. Use the new link and its port for the next connection.
 

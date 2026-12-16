@@ -53,9 +53,9 @@ Run the script with the managed Python interpreter to import the bundled Caliper
 "$(caliper setup --python)" first_run.py
 ```
 
-On Apple Silicon macOS, the first view call opens a local shared-memory session automatically. Open Caliper App, press `F4` (or select **Sessions**), highlight `first_run.py`, and press Enter to attach. Caliper App opens a live page and draws both views without a stall in the script. Click **Detach** while the script runs. See [Caliper Viewer Attachment](../python/script-attachment.md) for `caliper-viewer` and notebook widgets.
+On Apple Silicon macOS, the first view call opens a local shared-memory session automatically. Open Caliper App, select **Sessions**, highlight `first_run.py`, and press Enter to attach. Caliper App opens a live page and draws both views without a stall in the script. Click **Detach** while the script runs. See [Caliper Viewer Attachment](../python/script-attachment.md) for `caliper-viewer` and notebook widgets.
 
-To watch the same script in Caliper Web, call `caliper.serve()` before the training loop. That call starts a loopback server on `127.0.0.1` and prints a link with a random session token. Open the link in a browser for Caliper Web, or attach to the stream row under `F4` in Caliper App. On a remote Linux host with CUDA, forward that loopback port over SSH (`ssh -L`) to view the stream locally. See [Network Streaming](../python/network-streaming.md) for wire details and port-forward steps.
+To watch the same script in Caliper Web, call `caliper.serve()` before the training loop. That call starts a loopback server on `127.0.0.1` and prints a link with a random session token. Open the link in a browser for Caliper Web, or attach to the stream row in **Sessions** in Caliper App. On a remote Linux host with CUDA, forward that loopback port over SSH (`ssh -L`) to view the stream locally. See [Network Streaming](../python/network-streaming.md) for wire details and port-forward steps.
 
 ## First Instrument
 

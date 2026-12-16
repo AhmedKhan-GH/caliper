@@ -210,7 +210,7 @@ Type in the command bar to search the projects as you type. Every space-separate
 
 With no recent project, the section shows "No recent projects." and the **New Project** and **Open Project** buttons.
 
-`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. Click **Open Project** or press F2 to choose a folder in the macOS folder panel. The app opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project. For `New Project`, the app asks before it makes the folder, so **Cancel** makes no folder.
+`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. Click **Open Project** and choose a folder. On macOS, the app uses the system folder panel. On Windows and Linux, the app uses its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project. For `New Project`, the app asks before it makes the folder, so **Cancel** makes no folder.
 
 The list is the file `recent-projects.json` in the app-data folder, with the path and the last time that the app opened each project. The app adds a project when it opens the project from the landing screen, from `--workspace`, or at start. It also adds the default workspace when it first opens that folder. A demo keeps its own workspace and does not go on the list.
 
@@ -224,15 +224,13 @@ Button tooltips show available shortcuts. The command bar searches the projects 
 | `↑` / `↓` | Move the selection in the list of the section that shows. |
 | `Esc` | Clear the filter or cancel the active popup. |
 | `Enter` | Open the selected project or demo, or launch the selected instrument. A double-click does the same. |
-| `F2` | Open a project folder. |
-| `F4` | Show the live sessions and streams. Press Enter to attach. |
-| `F5` | Open the live page of the attached session. |
-
 On Windows and Linux, use `Ctrl` in place of `⌘`.
+
+On macOS, the File menu has **Open Project** (F2) and **Attach Session** (F4). The View menu has **Live Page** (F5).
 
 ### Training Script Attachment
 
-A script that calls `caliper.show()` in Caliper Py opens a live session on macOS Metal. Press `F4` to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Caliper Viewer Attachment](../python/script-attachment.md)).
+A script that calls `caliper.show()` in Caliper Py opens a live session on macOS Metal. Click **Attach Session** to list sessions in `~/Library/Application Support/Caliper/live/` and `caliper.serve()` streams, newest first ([Caliper Viewer Attachment](../python/script-attachment.md)).
 
 | Column | Contents |
 |---|---|

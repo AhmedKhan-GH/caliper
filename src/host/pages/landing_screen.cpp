@@ -77,6 +77,15 @@ using caliper_host::InstrumentLoader;
 using caliper_host::InstrumentStatus;
 namespace col = sternbild::col;
 namespace metric = sternbild::metric;
+#ifdef __APPLE__
+constexpr const char* kOpenProjectKey = "F2";
+constexpr const char* kAttachSessionKey = "F4";
+constexpr const char* kLivePageKey = "F5";
+#else
+constexpr const char* kOpenProjectKey = "";
+constexpr const char* kAttachSessionKey = "";
+constexpr const char* kLivePageKey = "";
+#endif
 namespace font_size = sternbild::font_size;
 namespace tokens = sternbild::tokens;
 
@@ -805,8 +814,10 @@ void LandingScreen::draw(const Context& ctx) {
     has_live_ = ctx.live && ctx.show_live;
     if (has_live_) live_ = *ctx.live;
     show_live_ = ctx.show_live;
-    // F5: the attached live session's page, from anywhere on the landing.
+#ifdef __APPLE__
+    // F5 invokes the macOS View menu's Live Page command.
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
+#endif
     draw_command_bar();
     draw_status_bar(ctx);
     // The jobs tray's progress bars are state: teal on this screen.
@@ -827,10 +838,11 @@ void LandingScreen::draw(const Context& ctx) {
     keep_selections(ctx);
 
     const bool popup = any_popup_open();
-    // F2: Open Project, from anywhere on the landing.
+#ifdef __APPLE__
+    // F2 and F4 invoke the macOS File menu commands.
     if (ctx.open_project_folder && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !popup) open_dialog_ = true;
-    // F4: Attach Session, from anywhere on the landing.
     if (ctx.sessions && ctx.attach && ImGui::IsKeyPressed(ImGuiKey_F4, false) && !popup) open_sessions_ = true;
+#endif
 
     // The shown list takes the arrows, and Enter while no field has the keys
     // (a field reads its own Enter). The keys are claimed so ImGui's nav
@@ -895,7 +907,7 @@ void LandingScreen::draw(const Context& ctx) {
         if (ctx.loader && ctx.restart && ctx.loader->restartable(i))
             ctx.restart(i);
     }
-    // F4 or Attach Session: Sessions shows the live sessions, freshly listed.
+    // Attach Session: Sessions shows the live sessions, freshly listed.
     // An attach waits for the end of the frame like a launch: the live page
     // opens on the next frame, never inside this one.
     if (open_sessions_) {
@@ -1155,7 +1167,7 @@ void LandingScreen::draw_command_bar() {
             }
             ImGui::SameLine(0.0f, metric::pad);
         }
-        if (sternbild::key_button("F5", live_label)) pending_show_live_ = true;
+        if (sternbild::key_button(kLivePageKey, live_label)) pending_show_live_ = true;
         remember_item("command:live");
     }
     if (show_jobs) {
@@ -1601,7 +1613,7 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
         remember_item(ctx.connect_run ? "home:connect-run" : "home:reopen-run");
         ImGui::PopID();
     } else if (has_live_) {
-        if (sternbild::key_button("F5", "Live Page")) {
+        if (sternbild::key_button(kLivePageKey, "Live Page")) {
             pending_show_live_ = true;
             enter_requested_ = enter_from_command_ = false;
         }
@@ -1634,7 +1646,7 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
     remember_rect("empty:new-project");
     ImGui::SameLine(0.0f, metric::pad);
     const bool can_open_project = static_cast<bool>(ctx.open_project_folder);
-    if (sternbild::key_button("F2", "Open Project", can_open_project,
+    if (sternbild::key_button(kOpenProjectKey, "Open Project", can_open_project,
                               can_open_project ? nullptr : "projects are not available in this build"))
         open_dialog_ = true;
     remember_rect("empty:open-project");
@@ -1685,8 +1697,8 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project",
                new_project_open_, nullptr, nullptr, true);
         action("Open Project", recent_.empty() ? "empty:open-project" : "button:open-project",
-               open_dialog_, "F2", open_refusal);
-        action("Attach Session", "button:attach-session", open_sessions_, "F4", attach_refusal);
+               open_dialog_, kOpenProjectKey, open_refusal);
+        action("Attach Session", "button:attach-session", open_sessions_, kAttachSessionKey, attach_refusal);
         ImGui::Spacing();
     } else {
         section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
@@ -1694,11 +1706,11 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         if (sternbild::solid_button("New Project")) new_project_open_ = true;
         remember_rect("button:new-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F2", "Open Project", !open_refusal, open_refusal))
+        if (sternbild::key_button(kOpenProjectKey, "Open Project", !open_refusal, open_refusal))
             open_dialog_ = true;
         remember_rect("button:open-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F4", "Attach Session", !attach_refusal, attach_refusal))
+        if (sternbild::key_button(kAttachSessionKey, "Attach Session", !attach_refusal, attach_refusal))
             open_sessions_ = true;
         remember_rect("button:attach-session");
         project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
@@ -1865,7 +1877,7 @@ void LandingScreen::draw_demos(const Context& ctx) {
     sternbild::end_table();
 }
 
-// Sessions (Attach Session or F4): the live sessions of training scripts on this
+// Sessions (Attach Session): the live sessions of training scripts on this
 // machine, read from their session files (<app data>/live/<pid>.json), and
 // the streams of caliper.serve() from their stream files (<app data>/streams/
 // <pid>.json, state "stream", attached by their stream URL), relisted once a
@@ -2007,7 +2019,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     const bool can = cur && (cur_attached || caliper_live::can_attach(*cur));
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!can);
-    // The attached session's row opens its page, as F5 does.
+    // The attached session's row opens its live page.
     if (sternbild::primary_button(cur_attached ? "Live Page" : "Attach", ImVec2(0.0f, kPlate), "Enter"))
         attach = true;
     remember_rect("session:attach");

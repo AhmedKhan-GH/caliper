@@ -131,7 +131,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
                 request.new_instrument = true;
             ImGui::EndDisabled();
+#ifdef __APPLE__
             sternbild::item_help(busy ? nullptr : "F3", "New Instrument");
+#else
+            sternbild::item_help(nullptr, "New Instrument");
+#endif
             items["tab:new"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
         ImGui::PopStyleVar();

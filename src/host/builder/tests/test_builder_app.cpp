@@ -106,12 +106,12 @@ std::string acceptance_script(const std::string& data) {
         // Saved (the first save asks for the name, prefilled with the title),
         // Home, and the project opened again from the landing's command line,
         // whose Enter shows the open instrument without a second read of its
-        // file; then F3 and the saved instrument's tab read it again from the
+        // file; then New Instrument and the saved tab read it again from the
         // file, with Don't Save for the empty Untitled.
         "key cmd+s", "dialog Save Instrument", "key enter", "tab ready run-42",
         "click page:home", "page landing", "landing recent ws:OPEN",
         "key cmd+k", "type ws", "command-line ws", "key enter",
-        "page blueprint", "key f3", "item canvas present", "click tab:run-42", "save dont-save", "tab run-42",
+        "page blueprint", "click page:new-instrument", "item canvas present", "click tab:run-42", "save dont-save", "tab run-42",
         "leave", "shot app-builder-6-reopened",
         "quit"};
     std::string out;
@@ -332,10 +332,10 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
 // The command line that found a project is empty when the person comes back
 // Home: a search that opens a project ends with it (JetBrains' Welcome screen
 // comes back with an empty search), also while the line has the keyboard, whose
-// own text would win over the cleared buffer. New Instrument (F3) is the
+// own text would win over the cleared buffer. New Instrument is the
 // workspace's, and asks "Save changes to <name>?" before it replaces an
 // unsaved instrument.
-TEST_CASE("builder app: opening a project from the command line leaves it empty, and F3 New Instrument makes an "
+TEST_CASE("builder app: opening a project from the command line leaves it empty, and New Instrument makes an "
           "instrument in the workspace" * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
@@ -348,10 +348,10 @@ TEST_CASE("builder app: opening a project from the command line leaves it empty,
     for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
     const std::string script =
         "page landing; landing recent ws:OPEN; "
-        "key cmd+f; type ws; command-line ws; key enter; page blueprint; key f3; item canvas present; click page:home; page landing; "
+        "key cmd+f; type ws; command-line ws; key enter; page blueprint; click page:new-instrument; item canvas present; click page:home; page landing; "
         "command-line none; "
         // The first instrument was never saved, so the second New Instrument asks first.
-        "key cmd+k; type ws; key enter; page blueprint; key f3; save dont-save; page blueprint; item canvas present; click page:home; "
+        "key cmd+k; type ws; key enter; page blueprint; click page:new-instrument; save dont-save; page blueprint; item canvas present; click page:home; "
         "page landing; command-line none; "
         "quit";
     caliper_builder::acp::SpawnOptions o;
@@ -410,7 +410,7 @@ TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doct
         store.close();
     }
     const std::string run = std::to_string(newest), metric = "metric:" + run + "/loss";
-    const std::string script = "wait 60; page landing; key enter; page blueprint; key f3; pane source " + metric +
+    const std::string script = "page landing; landing recent ws:OPEN; key enter; page blueprint; click page:new-instrument; pane source " + metric +
                                "; wait 10; drag scroll:sources 0.5 2 to scroll:sources 0.5 -1; "
                                "leave; wait 5; shot metric-runs-collapsed-" + window +
                                "; click run:" + run + "; click source:" + metric +
@@ -755,7 +755,7 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and o
                   "SELECT range AS step, 0.1 + 2.0 * exp(-range / 50.0) AS loss FROM range(100)");
     const std::string script =
         "page landing; landing recent ws:OPEN; "
-        "key enter; page blueprint; tabs none; key f3; page blueprint; "
+        "key enter; page blueprint; tabs none; click empty:new-instrument; page blueprint; "
         "click prop:blueprint.title; key cmd+a; type Training run; key enter; "
         "drop " + data + "/run42_metrics.parquet; pane source table:run42_metrics; "
         "click source:table:run42_metrics 0.6 0.5; click primitive:series; pane focus series; "
@@ -805,13 +805,18 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     std::ofstream(board + "/board.blueprint.toml") << "caliper_blueprint = 4\n[instrument]\ntitle = 'Board'\n";
     const auto run = run_app(exe, root,
         "page landing; landing recent ws:OPEN; "
-        "key f2; landing choose " + root + "/beta; page blueprint; tabs board; tab board; click page:home; page landing; "
+#ifdef __APPLE__
+        "key f2; "
+#else
+        "click button:open-project; "
+#endif
+        "landing choose " + root + "/beta; page blueprint; tabs board; tab board; click page:home; page landing; "
         "landing recent beta:OPEN,ws; "
         "click button:new-project; click new-project:name; type gamma; click new-project:location; type " + root +
         "; click new-project:create; page blueprint; tabs none; click page:home; page landing; "
         "landing recent gamma:OPEN,beta,ws; "
         // New Project over unsaved changes asks first, and Cancel makes no folder.
-        "key enter; page blueprint; key f3; hold empty:new-instrument until canvas; click page:home; page landing; "
+        "key enter; page blueprint; click empty:new-instrument; hold empty:new-instrument until canvas; click page:home; page landing; "
         "click button:new-project; click new-project:name; type delta; click new-project:location; type " + root +
         "; click new-project:create; save until; save cancel; page landing; landing recent gamma:OPEN,beta,ws; quit");
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));

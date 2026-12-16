@@ -50,7 +50,7 @@ A project opens on the instrument that was open in it. When that instrument is g
 
 Click a tab to open its instrument. Right-click a tab for **Open as Copy…**, **Duplicate…**, **Rename…**, and **Remove…** ([Saved Instruments](#saved-instruments)). The menu acts on that tab's instrument, and the instrument that shows stays.
 
-Click **New Instrument** in the page bar or **+** at the end of the tabs. Press F3 to do the same. The new instrument opens in build mode. When the open instrument has unsaved changes, the app asks to save them first.
+Click **New Instrument** in the page bar or **+** at the end of the tabs. On macOS, **File > New Instrument** also has the F3 shortcut. The new instrument opens in build mode. When the open instrument has unsaved changes, the app asks to save them first.
 
 The run continues when you switch tabs. Caliper uses the same workspace and run approval. If the current instrument has unsaved changes, choose **Save**, **Don't Save**, or **Cancel**. For an original instrument, choose **Save as Copy** to keep the changes. Caliper App shows a loading bar while the new view waits for data. Choose **Home** to leave the project.
 
@@ -64,7 +64,7 @@ One exception applies when a library instrument's page is showing. An agent neve
 
 In all other cases, the page of the instrument shown before goes, as with Home. The blueprint runtime draws the blueprint in the work area, from the data that the workspace's loaders made. The page bar holds Home and the blueprint's title, where the library instrument page has the instrument's name. The status bar shows the renderer and the device, the workspace's folder name, and the numbers of panels and sources. It adds `unsaved` when the open blueprint changed since it was saved. The jobs tray keeps its place above the status bar. The window's title becomes `Caliper - <title>`, and the Activity pane shows an `open` line.
 
-A click inside a panel focuses it, and its frame turns bronze. Press Esc to clear a panel's focus. Click **Home** to go to the landing screen. Click **Build** in the page bar to open the builder pane. **New Instrument**, **+** and F3 start a new blueprint in build mode. Files dropped on the window are imported into the workspace and shown there ([Builder Pane](builder-pane.md)). Click **Open in browser** to open the saved instrument in your default browser. It starts [Caliper API](../agents/http-api.md#app-startup) on loopback when the HTTP interface does not run.
+A click inside a panel focuses it, and its frame turns bronze. Press Esc to clear a panel's focus. Click **Home** to go to the landing screen. Click **Build** in the page bar to open the builder pane. **New Instrument** and **+** start a new blueprint in build mode. Files dropped on the window are imported into the workspace and shown there ([Builder Pane](builder-pane.md)). Click **Open in browser** to open the saved instrument in your default browser. It starts [Caliper API](../agents/http-api.md#app-startup) on loopback when the HTTP interface does not run.
 
 The page reads the open blueprint again after each command that changes the workspace, so a later edit from any origin shows at the next frame. It reads a panel's data again only when the panel changed or a loader ran. A panel over a source that the app serves (a view of the attached live session, a feed channel or a metric) also reads again when its data has a new generation. A new snapshot of the view gives a new generation.
 

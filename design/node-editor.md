@@ -40,16 +40,16 @@ Each `BuilderPane::Draw` owns one `ImNodesContext*` and one `ImNodesEditorContex
 
 ## Feature Gate and Access
 
-The Node Editor stays off by default via `CALIPER_NODE_EDITOR` (bool, default `0`). When unset or `0`, `BuilderPane` runs its unchanged Canvas path and shortcuts, and `test_builder_shot` (40 commands, 6 PNGs) stays pixel-identical. The entry `[entries.CALIPER_NODE_EDITOR]` goes in `registry/env.toml` right after `CALIPER_DEMO_CATALOG`, disjoint from PR `#381` through PR `#386`. The command `python3 scripts/registry.py --write env` updates `src/host/env_gen.h` (`caliper_env::kNodeEditor`), `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, and `docs/reference/folders-and-environment.md`. For tests, `BuilderPane::Options` also accepts `std::optional<bool> node_editor`.
+The Node Editor stays off by default via `CALIPER_NODE_EDITOR` (bool, default `0`). When unset or `0`, `BuilderPane` runs its Canvas path, and `test_builder_shot` (40 commands, 6 PNGs) stays pixel-identical. The entry `[entries.CALIPER_NODE_EDITOR]` goes in `registry/env.toml` right after `CALIPER_DEMO_CATALOG`, disjoint from PR `#381` through PR `#386`. The command `python3 scripts/registry.py --write env` updates `src/host/env_gen.h` (`caliper_env::kNodeEditor`), `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, and `docs/reference/folders-and-environment.md`. For tests, `BuilderPane::Options` also accepts `std::optional<bool> node_editor`.
 
 To open the Node Editor in Caliper App:
 
 1. Start Caliper App with `CALIPER_NODE_EDITOR=1`.
 2. Open any blueprint instrument.
-3. Press `⌘B` (`Ctrl+B` off macOS) to enter Build mode.
-4. Click **Graph** above the canvas, or press `⌘G` (`Ctrl+G` off macOS), to switch between **Canvas** and **Graph**.
+3. Click **Build** to enter Build mode.
+4. Click **Graph** above the canvas. Click **Canvas** to switch back.
 
-Host edits stay clear of PR `#397` hunks in `page_bar()`. In `src/host/builder/builder_pane.h`, M19 adds `graph_mode()`, `set_graph_mode()`, and `node_editor_enabled()` beside `text_open()`, plus private `draw_graph()` beside `draw_body()`. In `src/host/builder/builder_pane_draw.cpp`, M19 edits only `keys()` and `draw_body()`. The function `keys()` handles `⌘G` and graph delete keys. The function `draw_body()` draws the **Canvas** and **Graph** strip inside `L.canvas` and calls `draw_graph()`.
+Host edits stay clear of PR `#397` hunks in `page_bar()`. In `src/host/builder/builder_pane.h`, M19 adds `graph_mode()`, `set_graph_mode()`, and `node_editor_enabled()` beside `text_open()`, plus private `draw_graph()` beside `draw_body()`. In `src/host/builder/builder_pane_draw.cpp`, M19 edits only `keys()` and `draw_body()`. The function `keys()` handles the graph delete keys. The function `draw_body()` draws the **Canvas** and **Graph** strip inside `L.canvas` and calls `draw_graph()`.
 
 ## Blueprint Nodes and Edges
 
