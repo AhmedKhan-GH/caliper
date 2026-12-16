@@ -39,6 +39,133 @@ async def receive(ws, cls, predicate=lambda message: True):
             await ws.send(w.encode(w.Pong(message.nonce)))
 
 
+@pytest.mark.parametrize("hub_support", [False, True], ids=["legacy-hub", "current-hub"])
+def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
+    import torch
+
+    import caliper
+    from caliper import _net
+    from caliper._net_native import NativeServer
+    from caliper._watch_eval import WatchEvalService
+
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    owner = _controls.Controls()
+    monkeypatch.setattr(_controls, "CONTROLS", owner)
+    monkeypatch.setattr(caliper, "_CTL", owner)
+    # A producer without a listener leaves the series tap in place on close.
+    monkeypatch.setattr(caliper, "_series_tap", None)
+    producer = NativeServer(port=None)
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(1, 2))
+    evaluation = WatchEvalService(caliper, model, []).attach()
+    feature = w.CAP_EVAL_FULL_OCCLUDE
+    view = "eval.own1.stroke"
+    request = {"version": 1, "method": "run.eval", "params": {
+        "shape": [1, 1, 1, 1], "data_b64": ["AACAPw=="], "reply": "full", "key": "stroke",
+        "eval_id": "a" * 32, "expand": {"occlude": {"size": 1, "stride": 1, "fill": 0}},
+    }}
+
+    def wait_for_replay():
+        # The native thread can send VIEW_REPLY before the pump wakes the model service.
+        with owner.cond:
+            owner.cond.wait_for(lambda: evaluation.pending or producer.closed)
+            assert evaluation.pending
+
+    async def check():
+        done = asyncio.get_running_loop().create_future()
+
+        async def hub(ws):
+            offers = {}
+
+            async def outcome():
+                nonlocal offers
+                while True:
+                    message = await receive(ws, (w.Views, w.ControlReply, w.ViewReply, w.Snapshot, w.Error))
+                    if not isinstance(message, w.Views):
+                        return message
+                    assert message.session == IDENTITY["id"]
+                    offers = {entry["name"]: entry["id"] for entry in message.views}
+
+            async def evaluate(rid, command):
+                await ws.send(w.encode(w.Control(rid, "interpret", interpretation=command)))
+                reply = await outcome()
+                assert isinstance(reply, w.ControlReply), reply
+                assert (reply.request_id, reply.op) == (rid, "interpret")
+                if not hub_support:
+                    assert reply.status == "error"
+                    assert reply.error["code"] == "interpret.unsupported"
+                    assert not evaluation.pending
+                    return
+                assert reply.status == "queued"
+                assert evaluation.step(0) == 1
+                final = await outcome()
+                assert isinstance(final, w.ControlReply), final
+                assert (final.request_id, final.op, final.status) == (rid, "interpret", "ok")
+                assert final.result["eval_id"] == command["params"]["eval_id"]
+                assert view in final.result["sources"]
+                with producer.ring.lock:
+                    assert offers.get(view) == producer.ring.views[view].id
+
+            try:
+                hello = w.decode(await ws.recv())
+                assert isinstance(hello, w.Hello) and hello.role == "producer"
+                assert set(CAPS + [feature]) <= set(hello.capabilities)
+                caps = CAPS + [feature] if hub_support else CAPS
+                await ws.send(w.encode(w.Welcome("hub", caps, session=IDENTITY, control=True)))
+                assert isinstance(await receive(ws, (w.Controls, w.Error)), w.Controls)
+                await evaluate(11, request)
+                if hub_support:
+                    await ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                        "request_id": 12, "op": "interpret",
+                        "interpretation": {**request, "version": 0},
+                    }))
+                    error = await outcome()
+                    assert isinstance(error, w.Error), error
+                    assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 12, False)
+                    assert not evaluation.pending
+
+                    # A second result can replace the first before the hub subscribes.
+                    latest = {**request["params"], "eval_id": "b" * 32}
+                    await evaluate(13, {**request, "params": latest})
+                    await ws.send(w.encode(w.Subscribe(1, view, 14)))
+                    confirmation = await outcome()
+                    assert isinstance(confirmation, w.ViewReply), confirmation
+                    assert (confirmation.request_id, confirmation.sub, confirmation.view) == (14, 1, view)
+                    assert confirmation.error is None
+                    await asyncio.to_thread(wait_for_replay)
+                    assert evaluation.step(0) == 0
+                    snapshot = await outcome()
+                    assert isinstance(snapshot, w.Snapshot), snapshot
+                    assert (snapshot.sub, snapshot.view) == (1, view)
+                    data = snapshot.data.array().ravel()
+                    header = json.loads(bytes(data[1:1 + int(data[0])].astype("uint8")))
+                    assert header["id"] == latest["eval_id"]
+                    assert header["single"] and "occlusion" in dict(header["views"])
+                done.set_result(None)
+                await receive(ws, w.Bye)
+            except Exception as exc:
+                if not done.done():
+                    done.set_exception(exc)
+                else:
+                    raise
+
+        async with serve(hub, "127.0.0.1", 0, open_timeout=None, ping_interval=None,
+                         close_timeout=None) as server:
+            producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
+            try:
+                await done
+            finally:
+                await asyncio.to_thread(producer.close)
+
+    try:
+        # Register the same publication route as caliper.connect() before the handshake.
+        with caliper.LOCK:
+            _net._add_route(producer)
+        asyncio.run(check())
+    finally:
+        evaluation.detach()
+        producer.close()
+
+
 def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypatch):
     from caliper._net_native import NativeServer
 

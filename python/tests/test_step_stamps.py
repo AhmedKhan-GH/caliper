@@ -75,7 +75,8 @@ def test_views_timelines_only_with_the_capability():
     back = _wire.decode(_wire.encode(msg))
     assert back.timelines == msg.timelines
     assert _net._Producer.views_msg(p).timelines is None
-    assert _wire.CAP_TIMELINES in _net._Producer.capabilities(p)
+    caps = _net._Producer.capabilities(p, allow_full_occlusion=False)
+    assert _wire.CAP_TIMELINES in caps
 
 
 def test_layout_matches_the_fixture():

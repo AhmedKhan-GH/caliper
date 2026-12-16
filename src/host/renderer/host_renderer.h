@@ -204,6 +204,11 @@ public:
     // buffer's status and error); empty when the renderer does not say.
     virtual std::string window_capture_failure() const { return {}; }
 
+    // Hidden gesture recording. An empty path prepares the layer before
+    // its first drawable. Otherwise copy only this draw to a tightly packed
+    // BGRA8 file. A missed drawable leaves a gap in the recording.
+    virtual void trace_window_frame(uint64_t /*frame*/, const std::string& /*path*/) {}
+
     // Test-only: copy a texture's pixels back to host RGBA8 (w*h*4 bytes), or
     // empty on failure. Metal and Vulkan do the copy on their own queue (a
     // Vulkan CaliperTextureId is an opaque descriptor set). Not used on any hot

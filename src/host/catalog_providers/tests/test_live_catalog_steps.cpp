@@ -10,6 +10,7 @@
 #include <caliper_builder/loaders/store.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
@@ -80,6 +81,155 @@ struct Fixture {
 };
 
 }  // namespace
+
+TEST_CASE("live evaluation: receipt and control have independent, scoped outcomes") {
+    using Signal = caliper_live::EvaluationEvent;
+    Fixture f;
+    f.run_step = 77;
+    f.history.select_run("run");
+    DataSources sources;
+    sources.set(CatalogKind::live, f.catalog);
+    caliper_live::Retention sink;
+    f.catalog->connect_evaluations(sink, "run");
+    CommandInvocation inv;
+    inv.name = "run.eval";
+    inv.source_panel = "pad";
+    inv.evaluation_owner = "stroke";
+    inv.evaluation_attachment = "session/9";
+    inv.evaluation_run = "run";
+    inv.evaluation_id = std::string(32, 'a');
+    inv.args = {{"reply", "full"}, {"expand", {{"occlude", {{"size", 3}, {"stride", 1}, {"fill", 0}}}}}};
+    const auto lane = evaluation_lane(inv.evaluation_owner, "", false);
+    const std::string name = "eval.own1." + lane;
+    CHECK_FALSE(watch_evaluation(&sources, inv));
+    sink.evaluation({Signal::Connection, 9, {}, 0, 0, true});
+    REQUIRE(evaluation_route(&sources, lane).available);
+    const Signal pending{Signal::Pending, 9, name, 1, 4};
+    const Signal open{Signal::Open, 9, name, 1, 4};
+    const Signal refused{Signal::Refused, 9, name, 1, 4};
+
+    SUBCASE("a refusal before admission lasts until a fresh descriptor") {
+        sink.evaluation(pending);
+        sink.evaluation(refused);
+        CHECK_FALSE(evaluation_route(&sources, lane).available);
+        CHECK_FALSE(watch_evaluation(&sources, inv));
+        sink.evaluation({Signal::Removed, 9, name, 1, 4});
+        sink.evaluation({Signal::Pending, 9, name, 2, 5});
+        sink.evaluation(refused);
+        CHECK(watch_evaluation(&sources, inv));
+        return;
+    }
+
+    auto w = watch_evaluation(&sources, inv);
+    REQUIRE(w);
+    CHECK_FALSE(watch_evaluation(&sources, inv));
+    CHECK(f.catalog->admits(inv, lane));
+    auto control = sink.evaluation_control(name, inv.evaluation_id);
+    REQUIRE(control);
+    SUBCASE("a retired inline command cannot issue") {
+        w->retire();
+        CHECK_FALSE(f.catalog->admits(inv, lane));
+        CHECK_FALSE(control->can_issue(9));
+        CHECK(watch_evaluation(&sources, inv));
+        return;
+    }
+    bool sent = false;
+    const auto send = [&] { sent = true; return true; };
+    CHECK_FALSE(control->issue(8, 42, send));
+    CHECK_FALSE(sent);
+    SUBCASE("retirement in the outbox prevents the socket handoff") {
+        w->retire();
+        CHECK_FALSE(control->issue(9, 42, send));
+        CHECK_FALSE(sent);
+        return;
+    }
+    REQUIRE(control->issue(9, 42, send));
+    CHECK(sent);
+    CHECK_FALSE(control->issue(9, 43, send));
+    SUBCASE("only terminal success promises the first offer") {
+        CHECK(w->read().error.empty());
+        control->finish(true, {});
+        CHECK_FALSE(w->read().error.empty());
+        return;
+    }
+    sink.evaluation(pending);
+    const auto packet = [&](char id, std::int64_t step, bool lost, std::uint32_t sub = 4) {
+        const std::string text = "{\"format\":\"instrument_eval/1\",\"id\":\"" + std::string(32, id) +
+            "\",\"step\":0,\"single\":true,\"views\":[[\"occlusion\",[1]]]}";
+        std::vector<float> values{float(text.size())};
+        values.insert(values.end(), text.begin(), text.end());
+        values.push_back(42);
+        caliper_live::Snapshot snap;
+        snap.host_base = values.data();
+        snap.kind = CALIPER_LIVE_KIND_HEATMAP;
+        snap.dtype = CALIPER_DT_F32;
+        snap.ndim = 2;
+        snap.shape[0] = 1;
+        snap.shape[1] = values.size();
+        snap.copied_bytes = values.size() * sizeof(float);
+        snap.step = step;
+        const auto data = caliper_net::wire::Section::make("data", CALIPER_NET_DTYPE_F32, {1, snap.shape[1]},
+                                                          values.data(), snap.copied_bytes);
+        CHECK(sink.evaluation({Signal::Packet, 9, name, 1, sub, false, 12, &data, lost ? nullptr : &snap}));
+        if (!lost && step == INT64_MIN) f.catalog->apply(true, "session", {frame(name, 1, values, {})});
+    };
+    SUBCASE("early data survives foreign replay and duplicate loss") {
+        packet('a', 0, false);
+        CHECK_FALSE(w->read().frame.valid());
+        sink.evaluation(open);
+        packet('b', 0, false);
+        packet('a', 0, true);
+        control->finish(true, {});
+        control->finish(false, "duplicate");
+        const auto result = w->read();
+        REQUIRE(result.frame.valid());
+        CHECK(result.error.empty());
+        CHECK(result.stamp == 0);
+        CHECK(result.request_id == 42);
+        CHECK(result.terminal == true);
+        CHECK(read_evaluation_tensor(result.frame, "single.occlusion").id == inv.evaluation_id);
+        sink.evaluation({Signal::Removed, 9, name, 1, 4});
+        CHECK_FALSE(w->read().frame.valid());
+    }
+    SUBCASE("unstamped receipt stays live through the later catalog poll") {
+        control->finish(true, {});
+        sink.evaluation(open);
+        packet('a', INT64_MIN, false);
+        CHECK(w->read().frame.valid());
+        CHECK_FALSE(w->read().stamp);
+        CHECK_FALSE(f.catalog->step(name));
+        CHECK(f.history.kept_steps().empty());
+    }
+    SUBCASE("only the current loss rejects delivery and it does not drain the control") {
+        sink.evaluation(open);
+        packet('b', 0, true);
+        packet('a', 0, true, 3);
+        CHECK(w->read().error.empty());
+        packet('a', 0, true);
+        packet('a', 0, false);
+        CHECK_FALSE(w->read().frame.valid());
+        CHECK_FALSE(w->read().error.empty());
+        CHECK_FALSE(w->read().terminal.has_value());
+        control->finish(true, {});
+        CHECK(w->read().terminal == true);
+        CHECK(evaluation_route(&sources, lane).available);
+    }
+    SUBCASE("a different evaluated step cannot enter history") {
+        sink.evaluation(open);
+        packet('a', 1, false);
+        CHECK_FALSE(w->read().error.empty());
+        CHECK(f.history.kept_steps().empty());
+    }
+    SUBCASE("a reconnect retires the first scope even for the same run") {
+        sink.evaluation({Signal::Connection, 10, {}, 0, 0, true});
+        CHECK(w->read().terminal == false);
+        CHECK_FALSE(f.catalog->admits(inv, lane));
+        CHECK_FALSE(watch_evaluation(&sources, inv));
+        inv.evaluation_attachment = "session/10";
+        CHECK(watch_evaluation(&sources, inv));
+    }
+    sink.close();
+}
 
 TEST_CASE("the live catalog keeps the step of each view's newest snapshot") {
     Fixture f;
