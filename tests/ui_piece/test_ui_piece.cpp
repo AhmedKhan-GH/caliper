@@ -7,6 +7,8 @@
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_piece_input.h"
+#include "ui_piece/ui_piece_replay.h"
 #include "ui_piece/ui_vector.h"
 #include "ui_piece/ui_vm.h"
 
@@ -6358,6 +6360,11 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"pool_and_channel_detail", "3"},
         {"dense_layer_response", "3"},
         {"stroke_evidence", "2"},
+        {"digit_draw_pad", "6"},
+        {"conv_layer_maps", "4"},
+        {"pool_and_channel_detail", "4"},
+        {"dense_layer_response", "4"},
+        {"stroke_evidence", "3"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
@@ -7706,6 +7713,173 @@ TEST_CASE("ui_piece: Stroke Evidence shows retained scores and submits the indep
     CHECK(frame().commands.empty());
     CHECK(backend.map.empty());
     CHECK(shows("No result at this step"));
+}
+
+TEST_CASE("ui_piece: the published pen takes both buttons before a private frame can run") {
+    using caliper_ui::UiPieceInput;
+    HeadlessImGui context;
+    auto& host = *context.imgui;
+    host.IO.ConfigInputTrickleEventQueue = false;
+    UiPieceInput pad;
+    const auto draw = [&](bool reserve = false) {
+        context.new_frame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({400, 300});
+        ImGui::Begin("Pad", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        ImGui::SetCursorScreenPos({20, 20});
+        ImGui::BeginChild("Body", {200, 200});
+        pad.observe(host, *ImGui::GetCurrentWindow(), {20, 20});
+        if (reserve) UiPieceInput::reserve_escape(host);
+        pad.collect_live(host, false);
+        pad.accept_hits({}, caliper_ui::UiPiecePopup::None);
+        pad.accept_pen({{10, 10}, {110, 110}});
+        ImGui::EndChild();
+        ImGui::End();
+        context.end_frame();
+    };
+    draw();
+    auto button = ImGuiMouseButton_Left;
+    bool cancel = false, reserve = false;
+    SUBCASE("Left endpoint") {}
+    SUBCASE("Right endpoint") { button = ImGuiMouseButton_Right; }
+    SUBCASE("Right press and Escape in one display") { button = ImGuiMouseButton_Right; cancel = true; }
+    SUBCASE("A higher priority command owns Escape") { cancel = reserve = true; }
+    host.IO.AddMousePosEvent(60, 60);
+    host.IO.AddMouseButtonEvent(button, true);
+    if (cancel) host.IO.AddKeyEvent(ImGuiKey_Escape, true);
+    draw(reserve);
+    CHECK(UiPieceInput::keyboard_owner(host) == &pad);
+    CHECK(UiPieceInput::pen_cancelled(host) == (cancel && !reserve));
+    host.IO.AddMousePosEvent(350, 240);
+    host.IO.AddMouseButtonEvent(button, false);
+    if (cancel) host.IO.AddKeyEvent(ImGuiKey_Escape, false);
+    draw();
+    CHECK_FALSE(UiPieceInput::pen_cancelled(host));
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> piece(
+        ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::SetCurrentContext(&host);
+    int press = 0, escape = 0, release = 0, batch = 0;
+    ImVec2 point;
+    while (pad.pending_action()) {
+        ++batch;
+        pad.begin(host, *piece);
+        REQUIRE_FALSE(piece->InputEventsQueue.empty());
+        for (const auto& event : piece->InputEventsQueue) {
+            if (event.Type == ImGuiInputEventType_MousePos) point = {event.MousePos.PosX, event.MousePos.PosY};
+            if (event.Type == ImGuiInputEventType_MouseButton) {
+                CHECK(event.MouseButton.Button == button);
+                if (event.MouseButton.Down) {
+                    press = batch;
+                    CHECK(point.x == 60);
+                } else {
+                    release = batch;
+                    if (!cancel) CHECK(point.x == 350);
+                }
+            }
+            if (event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down)
+                escape = batch;
+        }
+        piece->IO.ClearEventsQueue();
+    }
+    CHECK(press > 0);
+    CHECK(release > press);
+    if (cancel && !reserve) CHECK(escape > press);
+    else CHECK(escape == 0);
+    host.IO.AddKeyEvent(ImGuiKey_Escape, true);
+    draw();
+    CHECK_FALSE(UiPieceInput::pen_cancelled(host));
+}
+
+TEST_CASE("ui_piece: live pad repeats unconfirmed ink and submits the clamped release endpoint") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/6/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct Pad final : RecordingBackend {
+        bool current = false, escape = false;
+        caliper_ui::UiCanvasInput pointer;
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view name, float, float) override {
+            current = name == "digit_pad";
+            return canvas_input();
+        }
+        caliper_ui::UiCanvasInput canvas_input() const override {
+            return current ? pointer : caliper_ui::UiCanvasInput{};
+        }
+        caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+            caliper_ui::UiCanvasLocalPointer p;
+            p.x = pointer.x;
+            p.y = pointer.y;
+            p.hovered = pointer.hovered;
+            p.active = pointer.active;
+            return p;
+        }
+        bool escape_pressed() const override { return escape; }
+    } pad;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = true;
+    auto& pen = input.props["stroke"];
+    pen = {{"epoch", 1}, {"revision", 0}, {"gesture", 0}, {"square", 3}, {"submitted", 0},
+           {"pixels", std::vector<float>(784)}, {"request_full", false}, {"updating", false}, {"missing", false}};
+    auto frame = [&]() {
+        ++input.frame;
+        auto out = vm.frame(input, pad);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        return out;
+    };
+    pad.pointer.hovered = pad.pointer.active = true;
+    pad.pointer.x = pad.pointer.y = 60;
+    pad.pointer.pressed.left = pad.pointer.down.left = true;
+    auto first = frame();
+    REQUIRE(first.commands.size() == 2);
+    const auto& edit = first.commands.front();
+    REQUIRE(edit.name == "stroke.edit");
+    REQUIRE(edit.buffers.size() == 2);
+    const auto& request = first.commands.back();
+    REQUIRE(request.name == "run.eval");
+    CHECK(request.args.at("reply") == "full");
+    CHECK(request.args.at("expand").at("occlude").at("size") == 3);
+    CHECK(request.args.at("tag") == 1);
+    CHECK(request.parent_evaluation.empty());
+    CHECK_FALSE(request.args.contains("key"));
+    pad.pointer.pressed.left = false;
+    const auto retry = frame();
+    REQUIRE_FALSE(retry.commands.empty());
+    CHECK(retry.commands.front().args == edit.args);
+    CHECK(*retry.commands.front().buffers.at("raw") == *edit.buffers.at("raw"));
+    auto pixels = [&](const auto& command) {
+        std::vector<float> data(784);
+        const auto& bytes = *command.buffers.at("raw");
+        REQUIRE(bytes.size() == data.size() * sizeof(float));
+        std::memcpy(data.data(), bytes.data(), bytes.size());
+        return data;
+    };
+    pen["pixels"] = pixels(edit);
+    pen["revision"] = edit.args.at("revision");
+    pen["gesture"] = edit.args.at("gesture");
+    pen["backup"] = std::vector<float>(784);
+    CHECK(frame().commands.empty());
+    SUBCASE("Release beyond the right edge") {
+        pad.pointer.hovered = pad.pointer.active = pad.pointer.down.left = false;
+        pad.pointer.released.left = true;
+        pad.pointer.x = 800;
+        auto last = frame();
+        REQUIRE(last.commands.size() == 2);
+        CHECK(last.commands.front().args.at("action") == "release");
+        const auto data = pixels(last.commands.front());
+        bool right_edge = false;
+        for (int y = 0; y < 28; ++y) right_edge |= data[28 * y + 27] > 0;
+        CHECK(right_edge);
+        CHECK(*last.commands.back().buffers.at("values") != *request.buffers.at("values"));
+    }
+    SUBCASE("Escape restores a blank backup without a command to the model") {
+        pad.escape = true;
+        const auto cancelled = frame();
+        REQUIRE(cancelled.commands.size() == 1);
+        CHECK(cancelled.commands.front().args.at("action") == "cancel");
+        CHECK(pixels(cancelled.commands.front()) == std::vector<float>(784));
+    }
 }
 
 TEST_CASE("ui_piece: Stroke Evidence pad records a held edit and restores the accepted live ink") {

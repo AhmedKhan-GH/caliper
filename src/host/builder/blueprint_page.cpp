@@ -1527,7 +1527,12 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         !ImGui::GetIO().WantTextInput &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         im.new_instrument();
+    auto& display = *ImGui::GetCurrentContext();
+    if (im.widget_open() || im.command_open || ImGui::GetIO().WantTextInput ||
+        (prompt && prompt->waiting()) || clicked_command)
+        caliper_ui::UiPieceInput::reserve_escape(display);
     im.draw_blueprint();
+    if (caliper_ui::UiPieceInput::pen_cancelled(display)) escape = false;
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
