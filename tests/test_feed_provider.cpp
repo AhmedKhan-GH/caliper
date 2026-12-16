@@ -164,6 +164,8 @@ TEST_CASE("feed provider: live smoke — each guaranteed channel yields a sample
 
 #include "feed_provider_linux.h"
 
+#include <atomic>
+#include <memory>
 #include <sstream>
 
 namespace {
@@ -245,8 +247,9 @@ TEST_CASE("feed provider: Linux memory rejects missing or invalid fields") {
 TEST_CASE("feed provider: Linux fan accepts RPM and skips failed reads") {
     std::istringstream running("1800\n");
     std::istringstream stopped("0\n");
+    std::istringstream healthy("0\n");
     const auto running_rpm = linux_feed::read_fan_rpm(running);
-    const auto stopped_rpm = linux_feed::read_fan_rpm(stopped);
+    const auto stopped_rpm = linux_feed::read_fan_rpm(stopped, &healthy);
     REQUIRE(running_rpm.has_value());
     REQUIRE(stopped_rpm.has_value());
     CHECK(*running_rpm == 1800.0f);
@@ -260,6 +263,12 @@ TEST_CASE("feed provider: Linux fan accepts RPM and skips failed reads") {
     std::istringstream unavailable("1800\n");
     unavailable.setstate(std::ios::badbit);
     CHECK_FALSE(linux_feed::read_fan_rpm(unavailable).has_value());
+
+    for (const char* text : {"1\n", "", "error\n"}) {
+        CAPTURE(text);
+        std::istringstream input("1800\n"), fault(text);
+        CHECK_FALSE(linux_feed::read_fan_rpm(input, &fault).has_value());
+    }
 }
 
 TEST_CASE("feed provider: Linux start registers the feed contract and publishes readable memory") {
@@ -306,28 +315,67 @@ TEST_CASE("feed provider: Linux start registers the feed contract and publishes 
     CHECK(sample.value <= 100.0f);
 }
 
-TEST_CASE("feed provider: Linux stop joins and restart advances the existing sequence") {
+TEST_CASE("feed provider: Linux restart keeps CPU history and hides unreadable channels") {
+    constexpr char cpu_id[] = "sys.cpu.util";
+    constexpr char memory_id[] = "sys.mem.used";
+    std::atomic<bool> advance_cpu{false};
+    std::weak_ptr<linux_feed::CpuTicks> worker_ticks;
+    const auto cpu_reader = [&] {
+        auto ticks = std::make_shared<linux_feed::CpuTicks>();
+        worker_ticks = ticks;
+        return [&advance_cpu, ticks] {
+            if (advance_cpu.load()) {
+                ++(*ticks)[0];
+                ++(*ticks)[3];
+            }
+            return *ticks;
+        };
+    };
     FeedStore store, second_store;
     StopFeed stop;
-    // Start publishes the probe sample and stop joins the sampler.
-    caliper_host::feed_provider_stop();
-    caliper_host::feed_provider_start(store);
-    caliper_host::feed_provider_start(second_store);
-    CHECK(second_store.channel_count() == 0u);
-    caliper_host::feed_provider_stop();
-    caliper_host::feed_provider_stop();
-
-    CaliperFeedSample before{};
+    CaliperFeedSample sample{};
     uint64_t cursor = 0;
-    REQUIRE(store.read("sys.mem.used", &before, 1, &cursor) == 1u);
-    CHECK(store.read("sys.mem.used", &before, 1, &cursor) == 0u);
+    const auto wait_for_cpu = [&] {
+        while (store.read(cpu_id, &sample, 1, &cursor) == 0) std::this_thread::yield();
+    };
 
-    caliper_host::feed_provider_start(store);
+    linux_feed::start(store, cpu_reader(), [] { return 75.0f; });
+    linux_feed::start(second_store, [] { return std::nullopt; }, [] { return 75.0f; });
+    CHECK(second_store.channel_count() == 0u);
+    REQUIRE(store.ring_state(cpu_id, nullptr, nullptr));
+    REQUIRE(store.ring_state(memory_id, nullptr, nullptr));
+    advance_cpu = true;
+    wait_for_cpu();
+    CHECK(sample.value == 50.0f);
     caliper_host::feed_provider_stop();
-    CaliperFeedSample after{};
-    REQUIRE(store.read("sys.mem.used", &after, 1, &cursor) == 1u);
-    CHECK(after.seq == before.seq + 1);
-    CHECK(after.t_ns >= before.t_ns);
+    caliper_host::feed_provider_stop();
+    CHECK(worker_ticks.expired());
+
+    cursor = 0;
+    REQUIRE(store.read(cpu_id, &sample, 1, &cursor) == 1u);
+    const auto before = sample;
+
+    // Keep the counters steady until the test checks the saved sequence.
+    advance_cpu = false;
+    linux_feed::start(store, cpu_reader(), [] { return std::nullopt; });
+    CHECK_FALSE(store.ring_state(memory_id, nullptr, nullptr));
+    uint64_t memory_cursor = 0;
+    CHECK(store.read(memory_id, &sample, 1, &memory_cursor) == 0u);
+    for (uint32_t i = 0; i < store.channel_count(); ++i) {
+        CaliperFeedChannelInfo info{};
+        info.struct_size = sizeof(info);
+        REQUIRE(store.channel_info(i, &info) == 1u);
+        CHECK(std::strcmp(info.id, memory_id) != 0);
+    }
+
+    uint64_t retained_seq = 0;
+    REQUIRE(store.ring_state(cpu_id, nullptr, &retained_seq));
+    REQUIRE(retained_seq == before.seq);
+    advance_cpu = true;
+    wait_for_cpu();
+    CHECK(sample.seq > before.seq);
+    CHECK(sample.t_ns >= before.t_ns);
+    CHECK(sample.value == 50.0f);
 }
 
 #else  // no provider on this platform: zero channels (honest degradation, T1)

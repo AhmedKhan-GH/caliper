@@ -7,14 +7,17 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace caliper_host {
 namespace {
@@ -25,6 +28,14 @@ bool read_unsigned(std::istream& input, uint64_t& value) {
     const auto end = token.data() + token.size();
     const auto result = std::from_chars(token.data(), end, value);
     return result.ec == std::errc{} && result.ptr == end;
+}
+
+std::optional<uint64_t> read_hwmon_value(std::istream& input) {
+    uint64_t value = 0;
+    if (!read_unsigned(input, value)) return std::nullopt;
+    input >> std::ws;
+    if (!input.eof() || input.bad()) return std::nullopt;
+    return value;
 }
 
 }  // namespace
@@ -77,12 +88,14 @@ std::optional<float> read_memory_used(std::istream& input) {
     return static_cast<float>(100.0 * static_cast<double>(*total - *available) / *total);
 }
 
-std::optional<float> read_fan_rpm(std::istream& input) {
-    uint64_t rpm = 0;
-    if (!read_unsigned(input, rpm)) return std::nullopt;
-    input >> std::ws;
-    if (!input.eof() || input.bad()) return std::nullopt;
-    return static_cast<float>(rpm);
+std::optional<float> read_fan_rpm(std::istream& input, std::istream* fault) {
+    if (fault) {
+        const auto status = read_hwmon_value(*fault);
+        if (!status || *status != 0) return std::nullopt;
+    }
+    const auto rpm = read_hwmon_value(input);
+    if (!rpm) return std::nullopt;
+    return static_cast<float>(*rpm);
 }
 
 }  // namespace linux_feed
@@ -102,6 +115,23 @@ int64_t timestamp(Clock::time_point time) {
 std::optional<linux_feed::CpuTicks> read_cpu() {
     std::ifstream input("/proc/stat");
     return linux_feed::read_cpu_ticks(input);
+}
+
+std::optional<float> read_memory() {
+    std::ifstream input("/proc/meminfo");
+    return linux_feed::read_memory_used(input);
+}
+
+std::optional<float> read_hwmon_fan(const std::string& path) {
+    const auto fault_path = path.substr(0, path.rfind('_')) + "_fault";
+    std::ifstream fault(fault_path);
+    if (!fault.is_open()) {
+        std::error_code error;
+        const auto status = std::filesystem::symlink_status(fault_path, error);
+        if (status.type() != std::filesystem::file_type::not_found) return std::nullopt;
+    }
+    std::ifstream input(path);
+    return linux_feed::read_fan_rpm(input, fault.is_open() ? &fault : nullptr);
 }
 
 // Minimal NVML ABI. The driver supplies these symbols at runtime.
@@ -148,24 +178,30 @@ struct Nvml {
 
 class Provider {
 public:
-    explicit Provider(FeedStore& store) : store_(store) {}
+    Provider(FeedStore& store, linux_feed::ReadCpu read_cpu, linux_feed::ReadMemory read_memory)
+        : store_(store), read_cpu_(std::move(read_cpu)), read_memory_(std::move(read_memory)) {}
 
     bool probe() {
         nvml_.open();
-        cpu_ticks_ = read_cpu();
-        if (cpu_ticks_) store_.add_channel(kCpuId, "CPU Utilization", "%", kSampleHz, kRingCapacity);
+        std::vector<std::string_view> available;
+        cpu_ticks_ = read_cpu_();
+        if (cpu_ticks_) {
+            store_.add_channel(kCpuId, "CPU Utilization", "%", kSampleHz, kRingCapacity);
+            available.emplace_back(kCpuId);
+        }
 
-        bool has_channels = cpu_ticks_.has_value();
         const int64_t time = timestamp(Clock::now());
         for (auto& channel : channels_) {
-            const auto value = (this->*channel.read)();
-            if (!value) continue;
-            channel.active = true;
-            has_channels = true;
+            channel.initial_value = (this->*channel.read)();
+            if (!channel.initial_value) continue;
             store_.add_channel(channel.id, channel.name, channel.units, kSampleHz, kRingCapacity);
-            store_.push(channel.id, time, *value);
+            available.emplace_back(channel.id);
         }
-        return has_channels;
+        store_.set_available_channels(available);
+        for (const auto& channel : channels_) {
+            if (channel.initial_value) store_.push(channel.id, time, *channel.initial_value);
+        }
+        return !available.empty();
     }
 
     void run(std::stop_token stop) {
@@ -180,7 +216,7 @@ public:
             const auto now = Clock::now();
             const int64_t time = timestamp(now);
             if (cpu_ticks_) {
-                if (auto ticks = read_cpu()) {
+                if (auto ticks = read_cpu_()) {
                     const auto value = linux_feed::cpu_utilization(*cpu_ticks_, *ticks);
                     // Use the latest counters as the baseline after a reset.
                     cpu_ticks_ = ticks;
@@ -188,7 +224,7 @@ public:
                 }
             }
             for (const auto& channel : channels_) {
-                if (!channel.active) continue;
+                if (!channel.initial_value) continue;
                 if (const auto value = (this->*channel.read)())
                     store_.push(channel.id, time, *value);
             }
@@ -198,15 +234,11 @@ public:
 
 private:
     std::optional<float> memory_used() {
-        std::ifstream input("/proc/meminfo");
-        return linux_feed::read_memory_used(input);
+        return read_memory_();
     }
 
     std::optional<float> fan_rpm() {
-        if (!fan_path_.empty()) {
-            std::ifstream input(fan_path_);
-            return linux_feed::read_fan_rpm(input);
-        }
+        if (!fan_path_.empty()) return read_hwmon_fan(fan_path_);
         // glob sorts the paths. Keep the first readable input for this run.
         struct FanPaths {
             glob_t matches{};
@@ -216,8 +248,7 @@ private:
             return std::nullopt;
         for (size_t i = 0; i < paths.matches.gl_pathc; ++i) {
             const char* path = paths.matches.gl_pathv[i];
-            std::ifstream input(path);
-            if (const auto value = linux_feed::read_fan_rpm(input)) {
+            if (const auto value = read_hwmon_fan(path)) {
                 fan_path_ = path;
                 return value;
             }
@@ -247,6 +278,8 @@ private:
     }
 
     FeedStore& store_;
+    linux_feed::ReadCpu read_cpu_;
+    linux_feed::ReadMemory read_memory_;
     std::optional<linux_feed::CpuTicks> cpu_ticks_;
     std::string fan_path_;
     Nvml nvml_;
@@ -256,7 +289,7 @@ private:
         const char* name;
         const char* units;
         std::optional<float> (Provider::*read)();
-        bool active = false;
+        std::optional<float> initial_value{};
     };
     Channel channels_[5] = {
         {"sys.mem.used", "Memory Used", "%", &Provider::memory_used},
@@ -274,14 +307,18 @@ std::jthread& sampler() {
 
 }  // namespace
 
-void feed_provider_start(FeedStore& store) {
+void linux_feed::start(FeedStore& store, ReadCpu cpu, ReadMemory memory) {
     if (sampler().joinable()) return;
-    auto provider = std::make_unique<Provider>(store);
+    auto provider = std::make_unique<Provider>(store, std::move(cpu), std::move(memory));
     if (provider->probe()) {
         sampler() = std::jthread([provider = std::move(provider)](std::stop_token stop) {
             provider->run(stop);
         });
     }
+}
+
+void feed_provider_start(FeedStore& store) {
+    linux_feed::start(store, read_cpu, read_memory);
 }
 
 void feed_provider_stop() {
