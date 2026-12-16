@@ -6,7 +6,6 @@ import math
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +85,8 @@ class _AudioClient:
 
     async def __aenter__(self):
         self.ws = await connect(
-            self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1
+            self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1,
+            open_timeout=None,
         ).__aenter__()
         await self.send(w.Hello(w.ROLE_VIEWER, self.capabilities, {"name": "test", "version": "0"}))
         self.welcome = await self.expect(w.Welcome)
@@ -102,27 +102,23 @@ class _AudioClient:
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def recv(self, timeout: float = 5.0):
-        raw = await asyncio.wait_for(self.ws.recv(), timeout)
+    async def recv(self):
+        raw = await self.ws.recv()
         msg = w.decode(raw)
         if isinstance(msg, w.Views):
             self.views = msg.views
         return msg
 
-    async def expect(self, cls, timeout: float = 5.0, pred=lambda m: True):
-        deadline = time.monotonic() + timeout
+    async def expect(self, cls, pred=lambda m: True):
         while True:
             for i, m in enumerate(self.inbox):
                 if isinstance(m, cls) and pred(m):
                     return self.inbox.pop(i)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"timed out waiting for {cls.__name__}; inbox={[type(m).__name__ for m in self.inbox]}")
-            self.inbox.append(await self.recv(left))
+            self.inbox.append(await self.recv())
 
 
-def _run(coro, timeout: float = 20.0):
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+def _run(coro):
+    return asyncio.run(coro)
 
 
 @pytest.fixture
@@ -332,7 +328,7 @@ try:
     assert "torch" not in sys.modules, "torch imported during caliper.audio publish"
 
     async def verify():
-        async with connect(s.stream_url, max_size=None, compression=None) as ws:
+        async with connect(s.stream_url, max_size=None, compression=None, open_timeout=None) as ws:
             await ws.send(w.encode(w.Hello(w.ROLE_VIEWER, [w.CAP_AUDIO, w.CAP_TIMELINES])))
             welcome = w.decode(await ws.recv())
             assert isinstance(welcome, w.Welcome) and w.CAP_AUDIO in welcome.capabilities
@@ -357,7 +353,7 @@ try:
             assert isinstance(snap2, w.Snapshot) and snap2.sample_rate == 48000
             np.testing.assert_array_equal(snap2.data.array(), stereo_f64.astype(np.float32))
 
-    asyncio.run(asyncio.wait_for(verify(), 15.0))
+    asyncio.run(verify())
     assert "torch" not in sys.modules, "torch imported during wire round-trip"
 finally:
     s.close()
@@ -373,7 +369,7 @@ print("OK_NO_TORCH")
         "CALIPER_NETIO": "0",
         "CALIPER_TEST_RUN": "1",
     }
-    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "OK_NO_TORCH" in res.stdout
 

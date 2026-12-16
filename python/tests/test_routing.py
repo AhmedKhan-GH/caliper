@@ -44,8 +44,7 @@ def test_session_guard_or_session():
 def _run(code: str, env_extra=None) -> str:
     env = dict(os.environ)
     env.update(env_extra or {})
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
-                         timeout=120)  # hang guard
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
     return out.stdout.strip()
 

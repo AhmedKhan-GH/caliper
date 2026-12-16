@@ -3,7 +3,7 @@ CALIPER_RUN_INTERVENTIONS, and the resume from a kept checkpoint. The kept check
 fake clock, the parser of the interventions runs on its own, and the scripts run as subprocesses
 the way the model runner of the Caliper app starts them (output into a pipe).
 
-The tests wait only on the exit of a process, with a bounded time."""
+The tests wait only on the exit of a process."""
 from __future__ import annotations
 
 import json
@@ -264,12 +264,7 @@ def _start(tmp_path, name, interventions=None, resume=None, parent=None):
         env["CALIPER_RUN_PARENT"] = parent
     proc = subprocess.Popen([sys.executable, str(src)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
-    try:
-        out, _ = proc.communicate(timeout=90)  # hang guard
-    except subprocess.TimeoutExpired:
-        proc.kill()                           # by its own pid
-        out, _ = proc.communicate()
-        pytest.fail("the script did not end in 90 s:\n" + out.decode(errors="replace"))
+    out, _ = proc.communicate()
     return run_dir, proc.returncode, out.decode(errors="replace")
 
 

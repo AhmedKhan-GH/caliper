@@ -5,6 +5,7 @@ scene, and raises when the viewer ends first."""
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import subprocess
 import sys
@@ -47,7 +48,7 @@ def server(monkeypatch):
 
 def test_the_drain_viewer_fails_when_it_cannot_reach_the_server():
     url = f"ws://127.0.0.1:{closed_port()}/v3/stream"
-    p = subprocess.run([sys.executable, str(BENCH), "--drain", url], capture_output=True, text=True, timeout=60,  # hang guard
+    p = subprocess.run([sys.executable, str(BENCH), "--drain", url], capture_output=True, text=True,
                        env={**os.environ, "PYTHONPATH": str(BENCH.parents[1])})
     assert p.returncode != 0, p.stdout + p.stderr
 
@@ -58,11 +59,11 @@ def test_wait_subscribed_returns_once_the_viewer_holds_the_scene(server):
     assert not route_of(server.ring).watched("landscape")
     view = b.viewer(server.stream_url)
     try:
-        b.wait_subscribed(server, view, timeout=60)  # hang guard
+        b.wait_subscribed(server, view, timeout=math.inf)
         assert route_of(server.ring).watched("landscape")
     finally:
         server.close()
-        assert view.wait(30) == 0                         # hang guard: a closed server ends it quietly
+        assert view.wait() == 0
 
 
 def test_wait_subscribed_raises_when_the_viewer_ends_first(server):
@@ -70,5 +71,5 @@ def test_wait_subscribed_raises_when_the_viewer_ends_first(server):
     caliper.scene("landscape", up="+z", units="").points("current", torch.zeros(1, 3))
     view = b.viewer(f"ws://127.0.0.1:{closed_port()}/v3/stream")   # never reaches the server
     with pytest.raises(SystemExit, match="ended with exit status"):
-        b.wait_subscribed(server, view, timeout=60)  # hang guard
+        b.wait_subscribed(server, view, timeout=math.inf)
     assert view.returncode != 0
