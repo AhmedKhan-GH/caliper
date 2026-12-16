@@ -38,8 +38,10 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#ifdef __APPLE__
 #include <objc/message.h>
 #include <objc/runtime.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,7 +67,9 @@
 #include <vector>
 #include "test_wait.h"
 
+#ifdef __APPLE__
 extern "C" id MTLCreateSystemDefaultDevice();
+#endif
 
 namespace wire = caliper_net::wire;
 using caliper_net::Json;
@@ -178,7 +182,7 @@ public:
         s.sub = sub_of.at(view);
         s.view = view;
         s.seq = ++seq;
-        s.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        s.stamp_ns = caliper_live_now_ns();
         s.kind = kind;
         return s;
     }
@@ -226,7 +230,7 @@ public:
         u.sub = sub_of.at("world");
         u.view = "world";
         u.seq = ++seq;
-        u.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        u.stamp_ns = caliper_live_now_ns();
         u.path = path;
         u.part = part;
         u.is_static = is_static;
@@ -297,7 +301,7 @@ public:
         s.view = "loss";
         s.start = start;
         s.total = std::max<uint64_t>(series.size(), start + v.size());
-        s.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        s.stamp_ns = caliper_live_now_ns();
         s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)v.size()}, v.data(), v.size() * 4);
         send(s);
     }
@@ -672,8 +676,17 @@ std::vector<uint8_t> map_ref(const std::vector<float>& v, int W, int H, int32_t 
     return out;
 }
 
-// Waits until `done` holds without polling the core, so nothing is drawn meanwhile.
-bool wait_until(const std::function<bool()>& done, int ms = 10000) {
+// Waits for the receiver or producer event without drawing a frame.
+bool wait_until(const std::function<bool()>& done) {
+    for (;;) {
+        if (done()) return true;
+        std::this_thread::yield();
+    }
+}
+
+#ifdef __APPLE__
+// The legacy RTT case measures the built-in probe interval.
+bool wait_until(const std::function<bool()>& done, int ms) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
@@ -681,6 +694,7 @@ bool wait_until(const std::function<bool()>& done, int ms = 10000) {
     }
     return done();
 }
+#endif
 
 // The producer pings the viewer and waits for the PONG, which the viewer's
 // network thread sends only after it has handled every message the producer
@@ -698,6 +712,7 @@ bool viewer_caught_up(FakeProducer& p) {
     });
 }
 
+#ifdef __APPLE__
 // The receiver calls only this allocation method on the device for heatmaps.
 class FailSecondMetalAllocation {
 public:
@@ -744,17 +759,16 @@ private:
     id device_ = nil;
     id proxy_ = nil;
 };
+#endif
 
 // Polls and draws until `done` holds (the producer runs on its own thread).
-bool poll_until(CaliperCore* core, const std::function<bool()>& done, int ms = 5000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    while (std::chrono::steady_clock::now() < end) {
-        caliper_core_live_poll(core);
+bool poll_until(CaliperCore* core, const std::function<bool()>& done) {
+    for (;;) {
+        if (caliper_core_live_poll(core) < 0) return false;
         caliper_core_frame(core);
         if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::yield();
     }
-    return false;
 }
 
 std::vector<float> ramp(int W, int H, float scale) {
@@ -1444,22 +1458,32 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     CHECK(vi.kind == CALIPER_LIVE_KIND_HEATMAP);
     CHECK(vi.width == 8);
     CHECK(vi.height == HH);
+#ifdef __APPLE__
     CHECK(vi.imported == 1);   // read in place from the slot's MTLBuffer
+    constexpr uint64_t texture_uploads = 0, point_uploads = 0;
+#else
+    CHECK(vi.imported == 0);
+    CHECK(std::string(vi.path) == "cpu-staged");
+    constexpr uint64_t texture_uploads = 1, point_uploads = 2;
+#endif
     CHECK(readback(core, "heat", 8, HH) == map_ref(heat, 8, HH, CALIPER_NET_COLORMAP_MAGMA, 0.0f, 1.0f));
     // Image: the bytes as sent.
     CHECK(readback(core, "img", 4, 4) == img);
-    // Copy counters (embed/render_stats.h): a network snapshot is copied once,
-    // into its slot as it arrives, and the view then reads the slot in place.
-    // A series and a histogram also copy their values at apply, as on every route.
-    for (const auto& [n, bytes, per] : std::vector<std::tuple<const char*, uint64_t, uint64_t>>{
-             {"heat", 8u * HH * 4u, 1}, {"img", 4u * 4u * 4u, 1}, {"pts", N * 12u + N * 4u, 1},
-             {"hist", 2u * 8u * 4u, 2}, {"loss", 2u * 10u * 4u, 2}}) {
+    // Each snapshot has a receive copy. The Linux renderer uploads one texture
+    // or two points buffers. Series and histograms copy their values at apply.
+    constexpr uint64_t texture_copies = 1 + texture_uploads;
+    const uint64_t point_bytes = N * (3u + 1u) * sizeof(float);
+    for (const auto& [n, copies, bytes] : std::vector<std::tuple<const char*, uint64_t, uint64_t>>{
+             {"heat", texture_copies, texture_copies * 8u * HH * 4u},
+             {"img", texture_copies, texture_copies * 4u * 4u * 4u},
+             {"pts", 1 + point_uploads, point_uploads ? 2 * point_bytes : point_bytes},
+             {"hist", 2, 2u * 8u * 4u}, {"loss", 2, 2u * 10u * 4u}}) {
         CAPTURE(std::string(n));
         caliper_stats::ViewCopies vc{};
         REQUIRE(caliper_stats::view_copies(core, n, &vc));
         const uint64_t upd = view_status(core, n).updates;
         CHECK(upd == 1);
-        CHECK(vc.total.copies == per * upd);
+        CHECK(vc.total.copies == copies * upd);
         CHECK(vc.total.bytes == bytes * upd);
     }
     // Points: (N, 2) arrived as the (N, 3) the view draws, in palette colours.
@@ -1469,8 +1493,12 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     CHECK(ps.stats_count == 8);
     vi = view_info(core, "pts");
     CHECK(vi.count == N);
+#ifdef __APPLE__
     CHECK(std::string(vi.path) == "points-imported");
-    for (int i = 0; i < 3; ++i) caliper_core_frame(core);
+#else
+    CHECK(std::string(vi.path) == "points-cpu-staged");
+#endif
+    REQUIRE(poll_until(core, [&] { return view_info(core, "pts").width > 0; }));
     vi = view_info(core, "pts");
     REQUIRE(vi.width > 0);
     const std::vector<uint8_t> px = readback(core, "pts", vi.width, vi.height);
@@ -1518,17 +1546,17 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     CHECK(view_status(core, "loss").series_total == 17);
 
     // Several snapshots between two polls: the newest wins and the skipped ones count.
-    p.call([&](FakeProducer& f) {
+    const uint64_t latest = p.call([&](FakeProducer& f) {
         for (int k = 1; k <= 4; ++k)
             f.heatmap(std::vector<float>((size_t)8 * HH, 0.2f * (float)k), HH, 8, CALIPER_NET_COLORMAP_VIRIDIS, 0.0,
                       1.0, CALIPER_NET_SNAP_RAW);
-        return 0;
+        return f.seq;
     });
     REQUIRE(viewer_caught_up(p));   // all four are in the viewer's slots before the next poll
-    REQUIRE(poll_until(core, [&] {
-        return readback(core, "heat", 8, HH) ==
-               map_ref(std::vector<float>((size_t)8 * HH, 0.8f), 8, HH, CALIPER_NET_COLORMAP_VIRIDIS, 0.0f, 1.0f);
-    }));
+    REQUIRE(poll_until(core, [&] { return view_status(core, "heat").seq == latest; }));
+    const auto latest_pixels = map_ref(std::vector<float>((size_t)8 * HH, 0.8f), 8, HH,
+                                       CALIPER_NET_COLORMAP_VIRIDIS, 0.0f, 1.0f);
+    CHECK(readback(core, "heat", 8, HH) == latest_pixels);
     CHECK(view_status(core, "heat").skipped >= 1);
     st = status(core);
     CHECK(st.client_alive == 1);
@@ -1547,8 +1575,7 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     REQUIRE(poll_until(core, [&] { return status(core).client_alive == 0; }));
     CHECK(status(core).views == 5);
     CHECK(caliper_core_live_view_count(core) == 5);
-    CHECK(readback(core, "heat", 8, HH) ==
-          map_ref(std::vector<float>((size_t)8 * HH, 0.8f), 8, HH, CALIPER_NET_COLORMAP_VIRIDIS, 0.0f, 1.0f));
+    CHECK(readback(core, "heat", 8, HH) == latest_pixels);
     CHECK(same_values(values(core, "loss"), want));
 
     caliper_core_live_detach(core);
@@ -1979,6 +2006,7 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     guard.close();
 }
 
+#ifdef __APPLE__
 TEST_CASE("live/net: a slot allocation loss preserves the last snapshot and the subscription") {
     FailSecondMetalAllocation device;
     if (!device.has_gpu()) CALIPER_SKIP_NO_GPU("no Metal device for the receiver's snapshot slots");
@@ -2044,6 +2072,8 @@ TEST_CASE("live/net: a slot allocation loss preserves the last snapshot and the 
     CHECK(next.seq == good.seq + 1);
     CHECK(*static_cast<float*>(next.host_base) == 3.0f);
 }
+
+#endif
 
 TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the source's view cadences") {
     std::string no_gpu;
@@ -2140,7 +2170,7 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     CHECK(poll_until(core, [&] { return status(core).views == 5; }));   // listed from the first poll
     caliper_core_live_detach(core);
     // Detaching says goodbye before it closes.
-    REQUIRE(poll_until(core, [&] {
+    REQUIRE(wait_until([&] {
         return p.call([](FakeProducer& f) { return f.byes.size() == 1 && f.conn == 0; });
     }));
     CHECK(p.call([](FakeProducer& f) { return f.byes[0]; }) == CALIPER_NET_BYE_NORMAL);
@@ -2426,6 +2456,7 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
     CHECK_FALSE(log.has("?token="));
 }
 
+#ifdef __APPLE__
 TEST_CASE("live/net: round-trip time uses matching replies on the current connection") {
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
@@ -2504,6 +2535,8 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     caliper_core_live_detach(core);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
 }
+
+#endif
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {
     std::string no_gpu;
@@ -2654,7 +2687,7 @@ TEST_CASE("live/net: without WELCOME's control, or without the script's controls
         CHECK_FALSE(rc->set("lr", Json(0.01)));
         CHECK(rc->notice().text.find("pause") == std::string::npos);   // the last refusal is the set
         CHECK(rc->notice().text.find("set lr") != std::string::npos);
-        poll_until(core, [] { return false; }, 200);
+        REQUIRE(viewer_caught_up(p));
         CHECK(p.call([](FakeProducer& f) { return f.controls_in.size(); }) == 0);
         caliper_core_live_detach(core);
     }
@@ -2670,7 +2703,7 @@ TEST_CASE("live/net: without WELCOME's control, or without the script's controls
         CHECK_FALSE(rc->have());
         CHECK(rc->why_not(CALIPER_NET_OP_SET).find("server takes no controls") != std::string::npos);
         CHECK_FALSE(rc->step());
-        poll_until(core, [] { return false; }, 100);
+        REQUIRE(viewer_caught_up(p));
         CHECK(p.call([](FakeProducer& f) { return f.controls_in.size(); }) == 0);
     }
     guard.close();
@@ -2861,7 +2894,8 @@ TEST_CASE("live/net: a bad frame closes with the decoder's code, a bad message i
 
 TEST_CASE("live/app: Attachment::attach_url through a hosted core, as the Caliper app attaches") {
     caliper_host::core_create_ui_context();
-    std::unique_ptr<caliper_host::HostRenderer> renderer = caliper_host::make_metal_renderer();
+    std::string err;
+    auto renderer = caliper_host::core_select_renderer(&err);
     const bool ok = !caliper_test::force_no_gpu() && renderer &&
                     renderer->canvas_init(nullptr, caliper_host::HostRenderer::CANVAS_OFFSCREEN, 320, 240);
     caliper_host::services_set_renderer(renderer.get());
@@ -2874,12 +2908,12 @@ TEST_CASE("live/app: Attachment::attach_url through a hosted core, as the Calipe
             caliper_host::core_destroy_ui_context();
         }
     } cleanup{renderer};
-    if (!ok) CALIPER_SKIP_NO_GPU("no Metal device for the host's offscreen canvas");
+    if (!ok) CALIPER_SKIP_NO_GPU("no GPU for the host's offscreen canvas: "
+                                 << (renderer ? renderer->start_error() : err));
 
     FakeProducer p;
     p.start();
     caliper_live::Attachment a;
-    std::string err;
     CHECK_FALSE(a.attach_url(renderer.get(), "ws://127.0.0.1:" + std::to_string(p.port()) +
                                                  "/v3/stream?token=wrong-token-0123456789abc", &err));
     CHECK(err.find("403") != std::string::npos);
@@ -2892,8 +2926,7 @@ TEST_CASE("live/app: Attachment::attach_url through a hosted core, as the Calipe
         f.append({3.0f, 2.0f, 1.0f});
         return 0;
     });
-    bool got = false;
-    for (int i = 0; i < 2000 && !got; ++i) {
+    REQUIRE(wait_until([&] {
         a.poll();
         ImGuiIO& io = ImGui::GetIO();
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
@@ -2902,15 +2935,16 @@ TEST_CASE("live/app: Attachment::attach_url through a hosted core, as the Calipe
         renderer->canvas_new_frame();
         a.draw(0.0f, 0.0f, 320.0f, 240.0f, 1.0f);
         renderer->canvas_render();
-        got = values(a.core(), "loss") == std::vector<float>{3.0f, 2.0f, 1.0f};
-        if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    CHECK(got);
+        return view_status(a.core(), "loss").updates > 0;
+    }));
+    CHECK(values(a.core(), "loss") == std::vector<float>{3.0f, 2.0f, 1.0f});
     CHECK(a.status().views == 5);
     a.detach();
     CHECK_FALSE(a.attached());
 }
 
+#ifdef __APPLE__
+// These input scripts still use the Apple fixture's frame waits.
 // The run bar as the app draws it, driven by real ImGui input (live_ui_driver.h):
 // clicks on Pause and on an action, a typed parameter value and a shift-drag
 // across a heatmap reach the script, and the bar shows what the script echoes.
@@ -3499,6 +3533,8 @@ TEST_CASE("live/app: against a server that refuses controls the bar's clicks sen
     a.detach();
 }
 
+#endif
+
 // ---- RunControls on a scripted source (no network, no GPU) -----------------------------------
 namespace {
 // A Source whose 3.1 side the test scripts: what it allows, its CONTROLS, the
@@ -3882,6 +3918,7 @@ TEST_CASE("live/controls: the details shown are those of the selection that chan
     CHECK(std::find(log.begin(), log.end(), "selection step: 1 item, details failed") != log.end());
 }
 
+#ifdef __APPLE__
 // The data view picker under a view's header, clicked through ImGui's input
 // queue as the run bar is: a heatmap of attention maps (head x query x key)
 // shows one head; picking another head, then "all" heads, sends VIEW_REQUEST
@@ -3964,6 +4001,8 @@ TEST_CASE("live/app: the data view picker changes the head of an attention map, 
     CHECK(v->map.tile_cols == 2);
     a.detach();
 }
+
+#endif
 
 // ---- GPU programs (protocol 3.2 draft): ProgramSync against a fake link ------------------------
 

@@ -15,6 +15,9 @@
 #include <doctest/doctest.h>
 #include "gpu_skip.h"
 
+// The local viewer cases below use Metal imports and the Apple session layout.
+// Linux exercises local claims and device reads in the POSIX and Vulkan slot suites.
+#ifdef __APPLE__
 #import <Metal/Metal.h>
 
 #include <caliper/embed.h>
@@ -1641,5 +1644,7 @@ TEST_CASE("live/app: detach clears the heartbeat at once; the script keeps runni
     a.detach();
     caliper_live_client_close(c);
 }
+
+#endif  // __APPLE__
 
 CALIPER_GPU_TEST_MAIN()

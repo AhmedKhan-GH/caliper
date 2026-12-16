@@ -745,19 +745,27 @@ if(APPLE)
     set_tests_properties(caliper_shader_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
 endif()
 
-# caliper_gfx_texture_tests: the texture path's rows of the graphics suite (tests/gfx/
-# gfx_texture_path.mm). Each case puts a tensor into a texture through the tensor bridge, an embed
-# view or a heatmap or image live view of an offscreen core and reads it back, against the
-# committed record of tests/gfx/references/texture_path.txt and the CPU reference. Labelled gfx
-# with caliper_gfx_tests; skips (77) without a Metal device.
-if(APPLE)
+# Both desktop renderers use an offscreen canvas. The Linux renderer target
+# is defined after this directory, when the CUDA producer is available.
+set(_linux_desktop OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"
+   AND CALIPER_WITH_VULKAN AND NOT SKBUILD)
+    set(_linux_desktop ON)
+endif()
+
+# Compare every heatmap and RGBA readback with the CPU result.
+if(APPLE OR _linux_desktop)
     add_executable(caliper_gfx_texture_tests gfx/gfx_texture_path.mm)
     target_link_libraries(caliper_gfx_texture_tests PRIVATE doctest::doctest libcaliper caliper::sdk)
     target_include_directories(caliper_gfx_texture_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host
         ${CMAKE_SOURCE_DIR}/third_party/stb)
     target_compile_definitions(caliper_gfx_texture_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
     set_target_properties(caliper_gfx_texture_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-    set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    if(APPLE)
+        set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    else()
+        set_source_files_properties(gfx/gfx_texture_path.mm PROPERTIES LANGUAGE CXX)
+    endif()
     add_test(NAME caliper_gfx_texture_tests COMMAND caliper_gfx_texture_tests)
     set_tests_properties(caliper_gfx_texture_tests PROPERTIES LABELS "gfx;nightly" SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_texture_tests")
@@ -875,11 +883,11 @@ set_tests_properties(caliper_embed_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE
 
 # ---------------------------------------------------------------------------
 # caliper_live_tests — the live-streaming attach (src/host/live, include/caliper/
-# live.h): client segments + viewer-side attach driven in ONE process over an
-# offscreen core. Links exactly like caliper_embed_tests. GPU cases skip
-# without a device (counted; exit 77 -> ctest "Skipped", gpu_skip.h).
+# live.h): network attach over an offscreen core on both backends, and local
+# Metal attach on Apple. The Linux local path has POSIX and CUDA slot tests.
+# GPU cases skip without a device (counted; exit 77, gpu_skip.h).
 # ---------------------------------------------------------------------------
-if(APPLE)   # the live session code is macOS-only so far
+if(APPLE OR _linux_desktop)
 add_executable(caliper_live_tests test_live.cpp)
 target_link_libraries(caliper_live_tests PRIVATE
     doctest::doctest libcaliper caliper::sdk caliper_test_run_marker)
@@ -932,10 +940,12 @@ add_test(NAME caliper_live_views_tests COMMAND caliper_live_views_tests)
 set_tests_properties(caliper_live_views_tests PROPERTIES ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_views_tests")
 set_tests_properties(caliper_live_views_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+endif()
 
 # caliper_gfx_views_tests — the graphics suite's rows of the live views drawn by an offscreen core
 # (tests/gfx/gfx_points_view.mm), with saved PNG references under tests/match_references.
 # Labelled gfx with caliper_gfx_tests.
+if(APPLE)
 add_executable(caliper_gfx_views_tests gfx/gfx_points_view.mm)
 target_link_libraries(caliper_gfx_views_tests PRIVATE doctest::doctest libcaliper caliper::sdk)
 target_include_directories(caliper_gfx_views_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host
@@ -947,7 +957,7 @@ set_source_files_properties(gfx/gfx_points_view.mm PROPERTIES COMPILE_OPTIONS "-
 add_test(NAME caliper_gfx_views_tests COMMAND caliper_gfx_views_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_gfx_views_tests PROPERTIES LABELS "gfx" SKIP_RETURN_CODE 77 COST 25 RESOURCE_LOCK gpu ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_gfx_views_tests;CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
-endif()  # APPLE (live tests)
+endif()
 
 if(CALIPER_WITH_TORCH)
 set_tests_properties(caliper_torch_tests PROPERTIES LABELS "torch")

@@ -3,7 +3,7 @@
 // tests/image_match/image_match_rig.h. The cases cover each option of a mask: u8 class ids over a
 // class table at the default opacity, u16 ids up to 65,535 with a translucent class color and ids
 // throughout the palette at another opacity, the image plane of a camera in 3-D, one pixel,
-// a minified mask, invalid dimensions and an empty mask. Without a Metal device the test skips (exit 77).
+// a minified mask, invalid dimensions and an empty mask. Without a GPU the test skips (exit 77).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
@@ -88,7 +88,7 @@ Tensor native_tensor(const std::vector<T>& ids, std::uint32_t w, std::uint32_t h
 }
 
 struct Fixture {
-    Metal m;
+    Canvas m;
     cs::Piece piece;
     bool ready = false;
     Fixture() {
