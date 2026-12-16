@@ -5,6 +5,10 @@ inputs:
     description: Job ID of the build that supplies the archive.
     required: false
     default: ''
+outputs:
+  save-key:
+    description: The primary key unless an exact archive already exists.
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
 runs:
   using: composite
   steps:
@@ -18,7 +22,8 @@ runs:
         echo "SCCACHE_DIRECT=false" >> "$GITHUB_ENV"
         echo "SCCACHE_CACHE_SIZE=${{ env.SANITIZER && '1G' || '512M' }}" >> "$GITHUB_ENV"
     # Repeat builds of a commit reuse its immutable key. The common prefix selects the latest archive from main.
-    - uses: ./.github/actions/main-cache
+    - id: restore
+      uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/sccache
         key: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-${{ github.sha }}

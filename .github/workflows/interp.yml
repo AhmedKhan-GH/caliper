@@ -51,7 +51,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: ./.github/actions/pip-cache
+      - id: pip-cache
+        uses: ./.github/actions/pip-cache
       - name: Fixture Dependencies
         run: >-
           python -m pip install
@@ -64,3 +65,11 @@ jobs:
           safetensors numpy "pytest>=9.2.0" "pytest-xdist>=3.8.0" websockets Pillow psutil datasets jsonschema
       - name: CPU Fixture Checks
         run: python -m pytest -q -n auto --dist worksteal tests/interp -m "not local_model and not gpu" --strict-markers
+      - name: Save the pip cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.pip-cache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.pip-cache.outputs.path }}
+          key: ${{ steps.pip-cache.outputs.save-key }}
