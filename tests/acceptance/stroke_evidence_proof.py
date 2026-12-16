@@ -248,6 +248,8 @@ def shown_values(frame, request, read):
     row = tensor("draw_pad", "eval_result", 795)
     if row[0] != request["step"] or not close_values(row[1:785], request["input"]):
         raise ProofError("displayed classification has a different step or input")
+    if any(tensor(panel, "eval_result", 795) != row for panel in PANELS[1:]):
+        raise ProofError("the displayed regions disagree on the classification data")
     if not close_values(tensor("draw_pad", "eval_input", 784), row[1:785]):
         raise ProofError("displayed input role disagrees with the classification digit")
     probs = row[785:]
@@ -279,7 +281,7 @@ def shown_values(frame, request, read):
     if zoom != conv[:26**2]:
         raise ProofError("visible channel detail differs from the selected convolution channel")
     return (
-        probs, conv, tensor("pool_inspector", "eval_pool1", 64 * 12**2), zoom,
+        probs, conv, tensor("pool_inspector", "eval_pool1", 64 * 12**2), tuple(max(0, value) for value in zoom),
         tensor("dense_layers", "eval_fc2", 10),
         tuple(math.exp(value) for value in evidence[14 + target::12]),
     )
