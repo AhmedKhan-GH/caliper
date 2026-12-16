@@ -186,6 +186,7 @@ private:
     uint32_t steps_left_ = 0;
     std::optional<std::chrono::steady_clock::time_point> last_step_broadcast_;
     std::optional<int64_t> reported_step_;
+    std::optional<int> release_grace_ms_;  // Only an explicit caller value enables timed release.
     bool shutting_down_ = false;
 
     std::map<std::string, std::shared_ptr<ParamImpl>> params_;

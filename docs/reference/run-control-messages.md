@@ -18,7 +18,7 @@ A script opts in when it calls a checkpoint in its training loop, once per step,
 2. It runs the queued actions one at a time, in the order the producer accepted them.
 3. It waits, when the run pauses here. While it waits, it sets parameter values and runs actions as they arrive, until a `resume` or a `step` releases it.
 
-A waiting checkpoint stays interruptible, so the person who runs the script can still stop it, for example with Ctrl-C or the interrupt of a notebook. After such an interrupt, the run is no longer paused. A pause also ends when its last transport route closes. Controller absence does not release a pause while a route remains. A viewer can reconnect and resume the run. No elapsed limit applies.
+A waiting checkpoint stays interruptible, so the person who runs the script can still stop it, for example with Ctrl-C or the interrupt of a notebook. After such an interrupt, the run is no longer paused. A pause also ends when its last transport route closes. By default, controller absence does not release a pause while a route remains. A viewer can reconnect and resume the run. A C++ caller can set an explicit controller absence grace with `Session::set_release_grace_ms(ms)`. Its expiry resumes the run.
 
 ### Pause, Resume and Step
 

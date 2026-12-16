@@ -48,11 +48,11 @@ Program code can also trigger a halt with `session.pause()`, which returns `true
 
 ### Pause Route Lifetime
 
-A route holds a pause when no controller is attached. A controller can reconnect and resume the run. The pause ends on explicit resume or removal of the last route. A call to `session.close()` also ends the pause.
+By default, a route holds a pause when no controller is attached. A controller can reconnect and resume the run. The pause ends on explicit resume or removal of the last route. A call to `session.close()` also ends the pause.
 
 The viewer shows “Waiting for data before pause.” with **Stop** while data waits. Stop sends `resume` and shows “Stop requested.” until its reply, then “Stopped.” The terminal reports “Waiting for a controller.” during controller absence and includes “Press CTRL+C to quit”.
 
-`session.set_release_grace_ms(ms)` remains available for source compatibility. It has no effect because a pause has no elapsed release limit.
+By default, controller absence has no elapsed release limit. An explicit `session.set_release_grace_ms(ms)` call sets the grace for controller absence. Negative values become zero. A controller reconnection starts a new grace interval at the next absence. If the interval expires, the producer resumes and cancels any pending pause announcement.
 
 ## Parameters and Actions
 

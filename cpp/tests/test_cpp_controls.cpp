@@ -86,8 +86,8 @@ bool caliper::detail::await_selection_details(std::future<SelectionDetailsOutcom
 
 TEST_CASE("run controls: a frame built before a state change never reaches the transport after the newer state") {
     // The transport keeps the newest CONTROLS frame that it receives for a link. The pump thread builds "pausing"
-    // for a viewer's PAUSE and is held between the build and the hand-off until the trainer thread has set
-    // reached the data wait (the data_pending hook runs before the trainer publishes "paused"). When the trainer could
+    // for a viewer's PAUSE and is held between the build and the hand-off until the trainer thread reaches
+    // the data wait (the data_pending hook runs before the trainer publishes "paused"). When the trainer could
     // hand "paused" off first, the stale "pausing" arrived last and the viewer showed "pausing" for a paused run
     // (caliper_cpp_sending_tests, CI run 47525282639). With the publish lock the order is fixed and the test cannot
     // fail. Without it, the released pump and the trainer race for the test's lock after data_pending, thus the

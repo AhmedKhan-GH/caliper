@@ -150,8 +150,12 @@ void ControlsState::set_hooks(ControlsTransportHooks hooks) {
     hooks_ = std::move(hooks);
 }
 
-void ControlsState::set_release_grace_ms(int) {
-    // Kept for source compatibility. A route holds the pause until explicit resume or close.
+void ControlsState::set_release_grace_ms(int ms) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        release_grace_ms_ = std::max(0, ms);
+    }
+    cv_.notify_all();
 }
 
 void ControlsState::notify_shutdown() {
@@ -874,6 +878,7 @@ void ControlsState::wait_while_paused() {
     bool announced = false;
     bool data_notice = false;
     bool controller_notice = false;
+    std::optional<std::chrono::steady_clock::time_point> controller_absent_since;
     std::function<void()> data_wait_done;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -886,12 +891,14 @@ void ControlsState::wait_while_paused() {
     for (;;) {
         service_work();
         ControlsTransportHooks hooks;
+        std::optional<int> release_grace_ms;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if ((state_ != CALIPER_NET_RUN_PAUSING && state_ != CALIPER_NET_RUN_PAUSED) || shutting_down_) return;
             hooks = hooks_;
+            release_grace_ms = release_grace_ms_;
         }
-        // A listening server or hub route can accept a controller again. Only its removal releases the pause.
+        // By default, a listening server or hub route holds the pause through controller absence.
         if (!hooks.has_transport || !hooks.has_transport()) {
             resume();
             return;
@@ -912,9 +919,20 @@ void ControlsState::wait_while_paused() {
                 announced = true;
             }
         }
-        if ((!hooks.controllers_count || hooks.controllers_count() == 0) && !controller_notice) {
-            std::fputs("Waiting for a controller. Press CTRL+C to quit.\n", stderr);
-            controller_notice = true;
+        if (hooks.controllers_count && hooks.controllers_count() > 0) {
+            controller_absent_since.reset();
+            controller_notice = false;
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            if (!controller_absent_since) controller_absent_since = now;
+            if (release_grace_ms && now - *controller_absent_since >= std::chrono::milliseconds(*release_grace_ms)) {
+                resume();
+                return;
+            }
+            if (!controller_notice) {
+                std::fputs("Waiting for a controller. Press CTRL+C to quit.\n", stderr);
+                controller_notice = true;
+            }
         }
         std::unique_lock<std::mutex> lk(mu_);
         const auto held_state = announced ? CALIPER_NET_RUN_PAUSED : CALIPER_NET_RUN_PAUSING;
