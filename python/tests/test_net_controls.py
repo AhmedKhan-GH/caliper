@@ -26,7 +26,6 @@ from net_helpers import close_viewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
-from websockets.exceptions import ConnectionClosed  # noqa: E402
 
 try:
     from caliper import _netio  # noqa: F401
