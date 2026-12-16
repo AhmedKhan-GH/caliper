@@ -532,6 +532,20 @@ TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion throug
         CHECK_FALSE(pen.submit(group.pad));
         CHECK(pen.waiting_revision() == 3);
     }
+    SUBCASE("The subscription changes between preparation and the group vote") {
+        watch->outcome.error = "View replaced";
+        watch->outcome.frame = {};
+        pen.stage(pending);
+        CHECK(watch->retired);
+        CHECK(pen.current == pen.wanted);
+        CHECK_FALSE(saved.at(0));
+        CHECK(pen.displayed_id().empty());
+        CHECK_FALSE(pen.submit(group.pad));
+        p.begin();
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+    }
     SUBCASE("A Square release wins before promotion") {
         UiPanelDrawOutput out;
         out.state_writes = {{"square_size", 3.0}};
@@ -971,28 +985,33 @@ struct Surface {
     }
 
     template<class Draw>
+    bool frame(Draw draw) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::Begin("Pen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        const bool done = draw();
+        ImGui::End();
+        ImGui::Render();
+        for (auto* t : ImGui::GetPlatformIO().Textures) {
+            if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) {
+                t->SetTexID(reinterpret_cast<ImTextureID>(t));
+                t->SetStatus(ImTextureStatus_OK);
+            } else if (t->Status == ImTextureStatus_WantDestroy) {
+                t->SetTexID(ImTextureID_Invalid);
+                t->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+        return done;
+    }
+
+    template<class Draw>
     void until(Draw draw) {
         // Same hang guard as the native private-context fixture. Readiness
         // comes from the uploads and worker output, independent of frame time.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         do {
-            ImGui::NewFrame();
-            ImGui::SetNextWindowPos({0, 0});
-            ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
-            ImGui::Begin("Pen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-            const bool done = draw();
-            ImGui::End();
-            ImGui::Render();
-            for (auto* t : ImGui::GetPlatformIO().Textures) {
-                if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) {
-                    t->SetTexID(reinterpret_cast<ImTextureID>(t));
-                    t->SetStatus(ImTextureStatus_OK);
-                } else if (t->Status == ImTextureStatus_WantDestroy) {
-                    t->SetTexID(ImTextureID_Invalid);
-                    t->SetStatus(ImTextureStatus_Destroyed);
-                }
-            }
-            if (done) return;
+            if (frame(draw)) return;
             std::this_thread::yield();
         } while (std::chrono::steady_clock::now() < deadline);
         FAIL("The live panels did not reach the requested state");
@@ -1572,6 +1591,90 @@ struct Upload final : UiSceneProvider {
     UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
     void abort_viewport() override {}
 };
+
+TEST_CASE("Live Stroke Evidence dispatches the last edit on the first shared replay") {
+    Surface surface;
+    Pen p(true);
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    Upload upload;
+    UiPanelHost pad{UiPanelHost::Mode::Live}, evidence{UiPanelHost::Mode::Live};
+    evidence.set_scene_provider(&upload);
+    const auto script = R"luau(
+return { draw = function(ctx: UiContext)
+    canvas.begin("marker", 120, 90)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+end }
+)luau";
+    pad.set_piece(group.pad, group.pad, script);
+    evidence.set_piece(group.evidence, group.evidence, script);
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    auto first = full(id('a'), 0, 0, {}, false, 6);
+    p.history.append_view(group.full.catalog, 0, first);
+    watch->outcome.frame = first;
+    watch->outcome.stamp = 0;
+    *request->receipt = true;
+    auto input = [&](const std::string& panel) {
+        auto frame = p.input(panel);
+        frame.frame = ImGui::GetFrameCount();
+        return frame;
+    };
+    auto draw = [&] {
+        p.begin();
+        Controller::Placements places;
+        auto& slow = places[group.evidence];
+        slow.current = pen.current;
+        auto map = UiLivePanel::draw_linked(evidence, {270, 12}, {490, 210}, input(group.evidence), {}, slow);
+        auto& fast = places[group.pad];
+        fast.current = pen.current;
+        fast.draw_previous = !pen.ready(places);
+        fast.controls = [&](auto& frame, const auto*) { pen.prepare(frame, true); };
+        auto ink = UiLivePanel::draw_linked(pad, {12, 12}, {232, 210}, input(group.pad), {}, fast);
+        pen.stage(places);
+        slow.commit(map, input(group.evidence));
+        fast.commit(ink, input(group.pad));
+        REQUIRE_MESSAGE(map.error.ok(), map.error.message);
+        REQUIRE_MESSAGE(ink.error.ok(), ink.error.message);
+        if (pen.displayed_id().empty()) {
+            CHECK_FALSE(watch->retired);
+            CHECK_FALSE(pen.submit(group.pad));
+            CHECK_FALSE(map.published);
+            return !upload.ready && upload.visited && ink.published;
+        }
+        REQUIRE(upload.ready);
+        REQUIRE(map.published);
+        REQUIRE(ink.published);
+        CHECK(watch->retired);
+        CHECK(pen.displayed_id() == id('a'));
+        for (auto* panel : {&pad, &evidence}) {
+            const auto* shown = UiLivePanel::linked_frame(*panel, ImGui::GetFrameCount());
+            REQUIRE(shown);
+            REQUIRE_FALSE(shown->bound_sources.empty());
+            for (const auto& source : shown->bound_sources) CHECK(source.evaluation_id == id('a'));
+        }
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK(pen.active_revision() == 3);
+        return true;
+    };
+    while (!surface.frame(draw)) std::this_thread::yield();
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    p.edit('c', .75f, "release");
+    pen.accept_input(false);
+    while (!surface.frame(draw)) std::this_thread::yield();
+    CHECK(pen.waiting_revision() == 3);
+    upload.ready = true;
+    while (!surface.frame(draw)) std::this_thread::yield();
+}
 
 TEST_CASE("Stroke Evidence follows the cursor while the pad retains its stopped body") {
     Surface surface;

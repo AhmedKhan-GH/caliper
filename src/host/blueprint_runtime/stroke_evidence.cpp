@@ -395,6 +395,7 @@ void Controller::retire_full() {
 
 void Controller::poll_live(cb::DataSources* sources) {
     const auto route = [&] {
+        if (!sources) return cb::EvaluationRoute{};
         return cb::evaluation_route(sources, bindings.full.catalog.substr(cb::kOwnedSingleEvalPrefix.size()));
     };
     if (blocked_ && sources) {
@@ -413,11 +414,17 @@ void Controller::poll_live(cb::DataSources* sources) {
         if (receipt) full_.reset();
         return;
     }
-    if (!flight.watch || received_) return;
+    if (!flight.watch) return;
     const auto delivery = flight.watch->read();
     const auto& command = flight.request.command;
     const bool rejected = receipt == false || delivery.terminal == false || !delivery.error.empty();
-    if (!rejected) {
+    if (received_) {
+        // The accepted subscription can disappear while the GPU prepares
+        // another panel. Only the route can invalidate the frozen frame.
+        if (!rejected && delivery.frame.valid()) return;
+        revoke_scores();
+        invalidated = true;
+    } else if (!rejected) {
         if (receipt != true || !delivery.frame.valid()) return;
         auto parent = read_full(delivery.frame, !delivery.stamp);
         if (parent && parent->id == command.evaluation_id && echoes(command, *parent) &&
@@ -858,7 +865,8 @@ bool Controller::ready(const Placements& places) const {
     return true;
 }
 
-void Controller::stage(Placements& places) {
+void Controller::stage(Placements& places, cb::DataSources* sources) {
+    if (bindings.combined && received_) poll_live(sources);
     // Intake can span frames. Wait for the input decision, independent of uploads.
     if (!bindings.combined && received_ && std::none_of(places.begin(), places.end(), [](const auto& item) {
             return item.second.active() && item.second.pending();
@@ -867,7 +875,7 @@ void Controller::stage(Placements& places) {
         for (auto& [id, place] : places) place.discard();
     } else if (ready(places) && std::any_of(places.begin(), places.end(),
                                            [](const auto& item) { return item.second.active(); })) {
-        if (bindings.combined && received_) {
+        if (bindings.combined && received_ && same_pair(next_, received_->pair)) {
             trace("pen.ready", received_->pair->full->id);
             accept_scores();
         }
@@ -877,6 +885,10 @@ void Controller::stage(Placements& places) {
     // Install every replay before committing even the first panel's effects.
     for (auto& [id, place] : places) {
         const auto* retained = place.stage(current);
+        // A new action or a failed placement can defer the group after the
+        // pad drew. Leave its worker free to draw ink over the old result.
+        if (bindings.combined && id == bindings.pad && current != wanted && !place.publishing())
+            place.discard();
         // The piece supplies its own absence text once it draws the miss.
         if (retained && (place.mark_previous || (missing_ && shown_)))
             place.mark_previous = !retained->props.at("stroke").at("missing").get<bool>();

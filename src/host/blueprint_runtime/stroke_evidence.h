@@ -118,7 +118,7 @@ public:
     std::uint64_t current = 1, wanted = 1;
     using Placements = std::map<std::string, caliper_ui::UiLivePanel::Placement>;
     bool ready(const Placements& places) const;
-    void stage(Placements& places);
+    void stage(Placements& places, caliper_builder::DataSources* sources = nullptr);
     bool same_cursor(const caliper_builder::CursorState& cursor) const;
     bool updating() const;
     std::string work_id() const {

@@ -5024,7 +5024,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             pen->invalidated = true;
             pen->writes.clear();
         }
-        pen->stage(placements);
+        pen->stage(placements, instruments.sources);
         auto apply = [&](const auto& writes) {
             if (values_) needs_update |= apply_ui_state_writes(&shown, writes, values_, events_);
             else for (const auto& write : writes) ui_states_->pending_writes.push_back(write);
