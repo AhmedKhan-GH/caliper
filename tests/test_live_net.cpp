@@ -5799,7 +5799,7 @@ TEST_CASE("live/net: NetSender coalescing compact CONTROLS onto unsent full CONT
             if (const auto* c = std::get_if<wire::Controls>(&m))
                 if (const Json* st = c->run.find("step"); st && st->as_double() == 11.0) return true;
         return false;
-    }, 15000));
+    }));
 
     std::vector<const wire::Controls*> controls_seen;
     size_t views_seen = 0;
