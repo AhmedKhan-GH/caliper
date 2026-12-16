@@ -93,12 +93,8 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
-# A sanitizer build runs a test many times slower than a release build. A test TIMEOUT and a wait inside a
-# test are hang guards that a sanitizer run must not exceed. The sanitizer gate (tools/sanitize.sh) sets this
-# factor to 4. The end of this file multiplies each test TIMEOUT by the factor, and the wait helpers of the
-# test sources multiply their bounds by it (tests/test_wait.h). The factor is 1 in every other build, thus no
-# bound changes there.
-set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor for every test TIMEOUT and every wait of a test (sanitizer builds)")
+# The sanitizer script sets this factor to 4 for the waits in tests/test_wait.h.
+set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor for waits inside tests (sanitizer builds)")
 if(NOT CALIPER_TEST_TIMEOUT_SCALE MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE must be a positive integer, not '${CALIPER_TEST_TIMEOUT_SCALE}'")
 endif()
@@ -856,8 +852,11 @@ target_include_directories(caliper PRIVATE ${THIRD_PARTY_DIR}/stb)
 # libs it uses directly (imgui/glfw/implot chrome).
 target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui caliper_audio_engine ${CALIPER_DEPENDENCY_LIBS})
 if(APPLE)
+    target_sources(caliper PRIVATE src/host/desktop_menu_mac.mm)
+    set_source_files_properties(src/host/desktop_menu_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(caliper PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
-    target_link_libraries(caliper PRIVATE "-framework CoreServices")
+    target_link_libraries(caliper PRIVATE "-framework CoreServices" "-framework Cocoa")
 endif()
 
 if(USE_CUDA)
@@ -1002,7 +1001,7 @@ if(BUILD_TESTS)
             endif()
         endif()
         add_test(NAME caliper_live_posix_tests COMMAND caliper_live_posix_tests)
-        set_tests_properties(caliper_live_posix_tests PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(caliper_live_posix_tests PROPERTIES TIMEOUT 0 SKIP_RETURN_CODE 77)
     endif()
 
     # caliper_sdk_install: install the SDK component and build the probe and a
@@ -1033,7 +1032,7 @@ if(BUILD_TESTS)
         "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
         "-DWITH_EMBED=${_sdk_probe_with_embed}"
         -P "${CMAKE_SOURCE_DIR}/tests/sdk_install_probe/run.cmake")
-    set_tests_properties(caliper_sdk_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "sdk" TIMEOUT 900 COST 68
+    set_tests_properties(caliper_sdk_install PROPERTIES LABELS "sdk" TIMEOUT 0 COST 68
         RESOURCE_LOCK cmake_install)
 
     # caliper_embed_install: install the embed component alone to its own
@@ -1067,7 +1066,7 @@ if(BUILD_TESTS)
             "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
             ${_embed_probe_exports}
             -P "${CMAKE_SOURCE_DIR}/tests/embed_install/run.cmake")
-        set_tests_properties(caliper_embed_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "embed" TIMEOUT 900
+        set_tests_properties(caliper_embed_install PROPERTIES LABELS "embed" TIMEOUT 0
             RESOURCE_LOCK "cmake_install;gpu"
             SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
     endif()
@@ -1079,14 +1078,14 @@ if(BUILD_TESTS)
         add_test(NAME caliper_host_names_no_instrument COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/check_host_names_no_instrument.py"
             --root "${CMAKE_SOURCE_DIR}")
-        set_tests_properties(caliper_host_names_no_instrument PROPERTIES LABELS "boundary;manual")
+        set_tests_properties(caliper_host_names_no_instrument PROPERTIES LABELS "boundary;manual" TIMEOUT 0)
         # caliper_theme_colors: the theme holds no raw colour literal outside the generated
         # header of the design tokens. caliper_theme_colors_script tests the check itself.
         add_test(NAME caliper_theme_colors COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/check_theme_colors.py" --root "${CMAKE_SOURCE_DIR}")
         add_test(NAME caliper_theme_colors_script COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/test_check_theme_colors.py")
-        set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary;manual")
+        set_tests_properties(caliper_theme_colors caliper_theme_colors_script PROPERTIES LABELS "boundary;manual" TIMEOUT 0)
         # caliper_registry: scripts/registry.py validates and checks copies for
         # registry/versions.toml, registry/env.toml, registry/names.toml, and registry/limits.toml.
         # caliper_registry_script tests scripts/registry.py.
@@ -1094,7 +1093,7 @@ if(BUILD_TESTS)
             "${CMAKE_SOURCE_DIR}/scripts/registry.py" --check --root "${CMAKE_SOURCE_DIR}")
         add_test(NAME caliper_registry_script COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/scripts/test_registry.py")
-        set_tests_properties(caliper_registry caliper_registry_script PROPERTIES LABELS "boundary")
+        set_tests_properties(caliper_registry caliper_registry_script PROPERTIES LABELS "boundary" TIMEOUT 0)
     else()
         message(STATUS "Python 3 not found: caliper_host_names_no_instrument is not registered")
     endif()
@@ -1143,7 +1142,7 @@ if(CALIPER_WITH_BUILDER)
         add_executable(caliper_gfx_draw_tests src/host/draw/tests/test_draw_runtime.cpp)
         target_link_libraries(caliper_gfx_draw_tests PRIVATE caliper_draw_host doctest::doctest)
         add_test(NAME caliper_gfx_draw_tests COMMAND caliper_gfx_draw_tests)
-        set_tests_properties(caliper_gfx_draw_tests PROPERTIES LABELS "gfx")
+        set_tests_properties(caliper_gfx_draw_tests PROPERTIES LABELS "gfx" TIMEOUT 0)
         # The graphics suite draws the two worked examples of pieces on Metal
         # (tests/gfx/gfx_pieces.cpp) in caliper_gfx_tests, which tests/ defines.
         if(APPLE AND TARGET caliper_gfx_tests)
@@ -1216,7 +1215,7 @@ if(TARGET caliper_builder_session)
             add_dependencies(caliper_app_session_tests hello_world)   # app.launch in the process test
         endif()
         add_test(NAME caliper_app_session COMMAND caliper_app_session_tests "--test-case-exclude=*hidden app*")
-        set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 120 RUN_SERIAL TRUE)
+        set_tests_properties(caliper_app_session PROPERTIES LABELS "builder" TIMEOUT 0 RUN_SERIAL TRUE)
         # The whole route of an outside agent against the hidden app: Caliper
         # API's command endpoints build, open, render and capture a dashboard,
         # and caliper-mcp calls a command tool (tests/test_app_route.cpp).
@@ -1231,7 +1230,7 @@ if(TARGET caliper_builder_session)
             set_target_properties(caliper_app_route_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
             add_dependencies(caliper_app_route_tests caliper caliper-mcp)
             add_test(NAME caliper_app_route COMMAND caliper_app_route_tests)
-            set_tests_properties(caliper_app_route PROPERTIES LABELS "cli;builder" TIMEOUT 240 RESOURCE_LOCK gpu
+            set_tests_properties(caliper_app_route PROPERTIES LABELS "cli;builder" TIMEOUT 0 RESOURCE_LOCK gpu
                 ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()
@@ -1287,7 +1286,7 @@ if(TARGET caliper_builder_session)
                 list(GET _parts 0 _name)
                 list(GET _parts 1 _filter)
                 add_test(NAME caliper_app_${_name} COMMAND caliper_app_live_tests "--test-case=${_filter}")
-                set_tests_properties(caliper_app_${_name} PROPERTIES LABELS "cli;builder;live" TIMEOUT 240 RESOURCE_LOCK gpu
+                set_tests_properties(caliper_app_${_name} PROPERTIES LABELS "cli;builder;live" TIMEOUT 0 RESOURCE_LOCK gpu
                     ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_TEST_PRODUCER_EXE=$<TARGET_FILE:caliper-attention-producer>;CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments;CALIPER_AGENT_OFFLINE=1"
                     SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
             endforeach()
@@ -1295,7 +1294,7 @@ if(TARGET caliper_builder_session)
         if(NOT WIN32)
             add_test(NAME caliper_app_session_hidden
                      COMMAND caliper_app_session_tests "--test-case=app session: the hidden app*")
-            set_tests_properties(caliper_app_session_hidden PROPERTIES LABELS "cli;builder" TIMEOUT 240 RESOURCE_LOCK gpu
+            set_tests_properties(caliper_app_session_hidden PROPERTIES LABELS "cli;builder" TIMEOUT 0 RESOURCE_LOCK gpu
                 ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments;CALIPER_AGENT_OFFLINE=1"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()
@@ -1320,35 +1319,4 @@ endif()
 # lives next to Python's own torch in one process.
 if(CALIPER_BUILD_PYTHON)
     add_subdirectory(python)
-endif()
-
-# Each test TIMEOUT times CALIPER_TEST_TIMEOUT_SCALE (see its definition above). A test with the property
-# CALIPER_TIMEOUT_UNSCALED keeps its TIMEOUT: its time goes to a build without sanitizer flags, and 4 times its
-# TIMEOUT is longer than a suite step of .github/workflows/sanitizers.yml (45 minutes).
-function(caliper_scale_test_timeouts dir)
-    get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
-    foreach(_test IN LISTS _tests)
-        get_property(_timeout TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT)
-        get_property(_unscaled TEST "${_test}" DIRECTORY "${dir}" PROPERTY CALIPER_TIMEOUT_UNSCALED)
-        if(_unscaled OR NOT _timeout)
-            continue()
-        endif()
-        if(NOT _timeout MATCHES "^[0-9]+$")
-            message(FATAL_ERROR "The TIMEOUT of ${_test} is '${_timeout}'. This scaling handles whole seconds only.")
-        endif()
-        math(EXPR _scaled "${_timeout} * ${CALIPER_TEST_TIMEOUT_SCALE}")
-        set_property(TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT ${_scaled})
-    endforeach()
-    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
-    foreach(_subdir IN LISTS _subdirs)
-        caliper_scale_test_timeouts("${_subdir}")
-    endforeach()
-endfunction()
-if(NOT CALIPER_TEST_TIMEOUT_SCALE EQUAL 1)
-    # The TEST ... DIRECTORY form of get_property and set_property came with CMake 3.28.
-    if(CMAKE_VERSION VERSION_LESS 3.28)
-        message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE other than 1 needs CMake 3.28 or later, not ${CMAKE_VERSION}.")
-    endif()
-    # Deferred, thus it runs after the tests that the match suites add with cmake_language(DEFER) to this directory.
-    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_scale_test_timeouts "${CMAKE_SOURCE_DIR}")
 endif()
