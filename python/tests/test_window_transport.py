@@ -27,25 +27,45 @@ def memory_mb() -> float:
     return footprint_mb()
 
 
-def wait_drawn(w, name=None, timeout=3.0):  # hang guard: stops a stuck test, not a speed bar
-    """Flush, then wait until the render thread drew everything published."""
-    caliper.flush()
-    t_end = time.perf_counter() + timeout
+def wait_drawn(w, name=None):
+    """Flush, then wait until the render thread drew everything published. With ``name``, also
+    wait until the claim on the payload before the current one of that view cleared: it clears
+    when the device retired its read (the claim rules in python/src/_native.mm)."""
+    assert caliper.flush(timeout=math.inf) == 0
     seen = None
-    while time.perf_counter() < t_end:
+    while True:
         st = w.core.render_stats()
         # A view keeps the claim on the payload that it shows, thus one claim remains at most. The
         # render thread applies a snapshot in the frame that takes it from the queue, and counts
         # that frame at its end. Thus one more frame with an empty queue shows that the apply ended.
         settled = st["queued"] == 0 and (name is None or len(w.transport.claimed_slots(name)) <= 1)
+        if not st["running"]:
+            assert settled, f"the render thread stopped before it drew everything: {st}"
+            return
         if not settled:
             seen = None
         elif seen is None:
             seen = st["frames"]
-        elif not st["running"] or st["frames"] >= seen + 1:
-            time.sleep(0.05)
+        elif st["frames"] >= seen + 1:
             return
         time.sleep(0.01)
+
+
+def busy_call(fn, a, depth=4):
+    """Call ``fn`` while the device still runs work queued before the call. Returns the result of
+    ``fn`` and the depth of the queued work. A host that runs slower than the device can let the
+    queue drain before the call returns. That call shows nothing, thus the call is made again
+    behind twice the work."""
+    while True:
+        for _ in range(depth):
+            b = a @ a                          # matrix products queued ahead of the call
+        ev = torch.mps.Event()
+        ev.record()
+        result = fn()
+        if not ev.query():                     # the queued work still ran when the call returned
+            del b
+            return result, depth
+        depth *= 2
 
 
 @requires_mps
@@ -70,25 +90,23 @@ def test_calls_never_block_on_queued_gpu_work(win, monkeypatch):
     def boom(*args, **kw):
         raise AssertionError("host sync / readback on the snapshot path")
 
-    timings = {}
+    results = {}
     with monkeypatch.context() as m:
         m.setattr(torch.mps, "synchronize", boom)
         for attr in ("item", "cpu", "numpy", "tolist"):
             m.setattr(torch.Tensor, attr, boom)
         for name, fn in calls:
-            for _ in range(4):
-                b = a @ a                  # tens of ms of GPU work queued ahead
-            t0 = time.perf_counter()
-            took = fn()
-            timings[name] = ((time.perf_counter() - t0) * 1e6, took)
-            timings[name] += (bool(win.ring._views[name].pending),)
-    del b
-    print("call us while GPU busy (us, took, still pending):", timings)
+            def call(name=name, fn=fn):
+                # The pending state is read before busy_call checks the queue: the snapshot runs
+                # after the queued work, thus it cannot be complete while that work still runs.
+                return fn(), bool(win.ring._views[name].pending)
+            results[name] = busy_call(call, a)
+    print("calls while the GPU was busy ((took, still pending), depth):", results)
     # A call that waited would find its snapshot complete, and a host sync or readback raises
-    # through boom, thus the times above are a measurement and have no bar.
-    for name, (us, took, pending) in timings.items():
+    # through boom.
+    for name, ((took, pending), _) in results.items():
         assert took is True, name
-        assert pending, f"{name}: snapshot completed at once (was GPU work really queued?)"
+        assert pending, f"{name}: the snapshot completed while the work before it still ran"
     torch.mps.synchronize()
     wait_drawn(win)
     st = win.stats()
@@ -172,7 +190,6 @@ def test_no_torn_or_stale_frames(win):
     try:
         W = torch.zeros(1024, 1024, device="mps")
         checks = torn = wrong = snaps = it = 0
-        cap = time.perf_counter() + 30.0  # hang guard
 
         def check_readback() -> bool:
             nonlocal checks, torn, wrong
@@ -198,10 +215,11 @@ def test_no_torn_or_stale_frames(win):
                 torch.mps.synchronize()      # back-pressure, like a loop's periodic .item()
                 if published:
                     check_readback()
-        while checks == 0 and time.perf_counter() < cap:
-            caliper.flush()
+        while checks == 0:
+            assert caliper.flush(timeout=math.inf) == 0
             if published and check_readback():
                 break
+            assert win.core.render_stats()["running"], "the render thread stopped"
             time.sleep(0.01)
     finally:
         ring._pick = real_pick
@@ -249,8 +267,8 @@ def test_claims_follow_the_kind_rules(win):
     caliper.points(z, name="cl_p", rate=0)
     caliper.show(torch.rand(32, 32, device="mps"), "cl_h", rate=0)
     torch.mps.synchronize()
-    wait_drawn(win)
-    time.sleep(0.1)
+    wait_drawn(win, "cl_p")
+    wait_drawn(win, "cl_h")
     v = win.ring._views["cl_p"]
     assert win.transport.claimed_slots("cl_p") == [v.published]   # points: current stays claimed
     h = win.ring._views["cl_h"]

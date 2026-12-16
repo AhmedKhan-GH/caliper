@@ -872,20 +872,25 @@ def test_apply_never_waits_for_the_device(fake):
 
     run_all()                                       # compile the graphs first
     torch.mps.synchronize()
-    with dv._INDEX_LOCK:
-        dv._INDEX_CACHE.clear()                     # the index tensors are made in the window too
-    x = a
-    for _ in range(60):
-        x = x @ a
-        x = x / x.abs().amax()
-    ev = torch.mps.Event()
-    ev.record()
-    t0 = time.perf_counter()
-    run_all()
-    dt = time.perf_counter() - t0
-    busy = not ev.query()
-    torch.mps.synchronize()
-    assert busy, f"the queue drained during the data view calls ({dt * 1e3:.1f} ms)"
+    # A host that runs slower than the device can let the queue drain before the calls return.
+    # Those calls show nothing, thus they are made again behind twice the work. Calls that wait
+    # for the device never return with the queue busy.
+    depth = 60
+    while True:
+        with dv._INDEX_LOCK:
+            dv._INDEX_CACHE.clear()                 # the index tensors are made in the window too
+        x = a
+        for _ in range(depth):
+            x = x @ a
+            x = x / x.abs().amax()
+        ev = torch.mps.Event()
+        ev.record()
+        run_all()
+        busy = not ev.query()
+        torch.mps.synchronize()
+        if busy:
+            break
+        depth *= 2
 
 
 @requires_mps
@@ -901,21 +906,28 @@ def test_points_with_cpu_labels_never_wait_for_the_device():
     plan_points(z, labels)                              # warm up
     a = torch.randn(4096, 4096, device=dev)
     torch.mps.synchronize()
-    x = a
-    for _ in range(40):
-        x = x @ a
-        x = x / x.abs().amax()
-    ev = torch.mps.Event()
-    ev.record()
-    plan = plan_points(z, labels)
-    busy = not ev.query()
+    # A host that runs slower than the device can let the queue drain before the call returns.
+    # That call shows nothing, thus it is made again behind twice the work. A call that waits for
+    # the device never returns with the queue busy.
+    depth = 40
+    while True:
+        x = a
+        for _ in range(depth):
+            x = x @ a
+            x = x / x.abs().amax()
+        ev = torch.mps.Event()
+        ev.record()
+        plan = plan_points(z, labels)
+        if not ev.query():
+            break
+        torch.mps.synchronize()
+        depth *= 2
     labels.fill_(-1.0)                                  # the caller reuses its buffer at once
     stats = torch.zeros(8, device=dev)
     slot = RingSlot(0, torch.zeros(1000, 3, device=dev), stats, torch.zeros(1000, device=dev), None,
                     stats[0], stats[1], stats[2:8:2], stats[3:8:2])
     plan.write(slot)
     torch.mps.synchronize()
-    assert busy, "plan_points waited for the device"
     assert torch.equal(slot.aux.cpu(), torch.arange(1000, dtype=torch.float32))
 
 

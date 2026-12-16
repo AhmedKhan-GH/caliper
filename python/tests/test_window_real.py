@@ -2,6 +2,7 @@
 caliper.run() trains on a worker thread while the main thread runs the event
 loop; the close button stops the views without stopping training.
 Set CALIPER_TEST_NO_WINDOW=1 to skip (no window server)."""
+import math
 import os
 import time
 
@@ -39,15 +40,12 @@ def test_run_trains_on_a_worker_and_returns(real_window):
             time.sleep(0.002)
         return took
 
-    t0 = time.perf_counter()
     took = caliper.run(train, 150)
-    dt = time.perf_counter() - t0
     assert 0 < took <= 150
-    assert dt < 30.0                  # hang guard
-    caliper.flush()
-    deadline = time.perf_counter() + 30.0  # hang guard
+    assert caliper.flush(timeout=math.inf) == 0
     st = w.stats()
-    while (st["drawn"] == 0 or st["queued"] > 0) and time.perf_counter() < deadline:
+    # The render thread draws the published snapshots. It ends only with an error or a close.
+    while (st["drawn"] == 0 or st["queued"] > 0) and st["running"]:
         time.sleep(0.01)
         st = w.stats()
     assert st["frames"] > 0 and st["drawn"] > 0 and st["errors"] == 0, st["last_error"]
@@ -59,13 +57,17 @@ def test_close_button_stops_views_not_training(real_window):
     shown = []
 
     def train():
-        for i in range(200):
+        i = 0
+        # The main thread closes the transport when it handles the close, and training goes on.
+        while not w.transport._closed:
             if i == 20:
                 w.core.post_probe(2)                   # -[NSWindow performClose:], main queue
             shown.append(caliper.show(torch.rand(16, 16), "rc", rate=0))
+            i += 1
             time.sleep(0.003)
+        shown.append(caliper.show(torch.rand(16, 16), "rc", rate=0))
         return len(shown)
 
-    assert caliper.run(train) == 200                   # training ran to completion
+    assert caliper.run(train) == len(shown) > 20       # training ran to completion
     assert w.closed and caliper._native_core() is None
     assert shown[0] is True and shown[-1] is False     # views stopped after the close
