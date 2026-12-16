@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from concurrent.futures import Future
 from pathlib import Path
 
@@ -979,103 +980,134 @@ def _memory_now_mb():
     return _rss_now_mb(), footprint_mb()
 
 
-def _held_mb(frame_bytes, views=1):
-    """The MB that ``views`` subscriptions with frames of at most ``frame_bytes`` can hold in this
-    process at once. On the producer's side each holds its pending snapshot (latest wins) and the
-    frame in the socket write, and the next frame goes only when less than WRITE_LIMIT bytes are
-    queued. On the side of the test's viewer it holds at most the queued frame of max_queue=1 and
-    the frame that the viewer reads."""
-    return views * (4 * frame_bytes + _net.WRITE_LIMIT) / 2**20
+def _storage_check(server, monkeypatch):
+    """Track the snapshots that the producer retains across training passes."""
+    from caliper._net_ring import STAGE_SETS
+
+    retained = _net.Retained
+    live = weakref.WeakValueDictionary()
+
+    def record(*args, **kwargs):
+        item = retained(*args, **kwargs)
+        live[id(item)] = item
+        return item
+
+    monkeypatch.setattr(_net, "Retained", record)
+
+    def check(*names):
+        gc.collect()
+        with server.ring.lock:
+            expected = set()
+            for name in names:
+                view = server.ring.views[name]
+                group, = view.groups.values()
+                assert set(view.retained) == {group.key}
+                latest = view.retained[group.key]
+                assert latest.seq == view.seq
+                expected.add(id(latest))
+                assert 0 < len(group.stages) <= STAGE_SETS
+                assert not any(stage.busy for stage in group.stages)
+            assert set(live) == expected
+        # Keep the process samples for diagnosis. Allocation and reuse vary by host.
+        print("RSS and physical footprint (MB)", _memory_now_mb())
+
+    return check
 
 
-def _growth_check(samples, held_mb):
-    """The scaling rule of the memory checks, in its high-water form. ``samples`` holds pairs of
-    RSS and physical footprint in MB, after the warm-up (r0), after a short window (r1) and after
-    a long window twice as long (r2). The rule judges the footprint where macOS gives one, because
-    RSS also counts reusable pages (footprint.py), and RSS elsewhere.
-    The short window grew max(r1 - r0, 0), and the long window grew r2 - max(r0, r1), from the
-    highest sample before it. The rule fails only when the long window grew more than the short
-    one by more than ``held_mb``, what can be in flight at once. A leak at rate r grows the long
-    window by r times the short window's length more, and fails. Memory that the short window
-    released and the long window used again gives a long growth of at most zero, and passes.
-    Returns the growth of both windows."""
-    def windows(r):
-        return max(r[1] - r[0], 0.0), r[2] - max(r[0], r[1])
-
-    rss = [s[0] for s in samples]
-    footprint = [s[1] for s in samples]
-    line = (f"RSS {rss[0]:.2f}, {rss[1]:.2f}, {rss[2]:.2f} MB: {windows(rss)[0]:+.2f} MB, then "
-            f"{windows(rss)[1]:+.2f} MB")
-    # The rule judges the physical footprint, because RSS also counts reusable pages (footprint.py).
-    judged = rss if None in footprint else footprint
-    if judged is footprint:
-        line += (f"; physical footprint {footprint[0]:.2f}, {footprint[1]:.2f}, {footprint[2]:.2f} MB: "
-                 f"{windows(footprint)[0]:+.2f} MB, then {windows(footprint)[1]:+.2f} MB")
-    short, long = windows(judged)
-    print(f"\n{line} (bound on the difference {held_mb:.1f} MB)")
-    assert long - short <= held_mb, (line, held_mb)
-    return short, long
+async def _training_pass(train, *args):
+    """Join the worker before the reader can close its subscriptions."""
+    stopped = threading.Event()
+    worker = asyncio.create_task(asyncio.to_thread(train, stopped, *args))
+    try:
+        await asyncio.shield(worker)
+    finally:
+        stopped.set()
+        await worker
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_slow_viewer_latest_wins(server, device):
-    """A viewer that stops reading: no view call waits for it (newer snapshots
-    replace older ones instead), the producer's memory does not grow, and the
-    viewer gets the latest snapshot when it reads again."""
+def test_slow_viewer_latest_wins(server, device, cadence, monkeypatch):
+    """The writer can block while training continues. Only the latest offer waits."""
     W = torch.randn(1024, 1024, device=device)
-    show = lambda: caliper.show(W, name="big", rate=0)  # noqa: E731
-    stall_s = 2.0                                       # the first window of the stall
+    check = _storage_check(server, monkeypatch)
 
-    def steps(seconds):
-        """The slowest view call in ``seconds`` of steps: a call that waited for
-        the socket would not return before the viewer reads again, after the stall."""
-        worst, end = 0.0, time.perf_counter() + seconds
-        while time.perf_counter() < end:
-            W.add_(1e-3)
-            t0 = time.perf_counter()
+    def show():
+        with server.ring.immediate_publish():
+            assert caliper.show(W, name="big", rate=0)
+        cadence()
+
+    def train(stopped, pulse=None):
+        for row in W:
+            if stopped.is_set():
+                return
+            row.add_(1e-3)
             show()
-            worst = max(worst, time.perf_counter() - t0)
-        return worst
+            if pulse is not None:
+                pulse()
 
     async def go():
         async with Client(server, max_queue=1) as c:
-            await c.subscribe(1, "big", {"budget": {"max_extent": 1024}}, max_rate=240, pump=show)
-            await c.expect(w.Snapshot, pump=show)
-            loop = asyncio.get_running_loop()
+            caliper.show(W, name="big", rate=0)
+            await subscribe_and_join(server, c, monkeypatch, 1, "big",
+                                     data_view={"budget": {"max_extent": 1024}}, max_rate=240)
+            show()
+            latest = await c.expect(w.Snapshot)
+            received = 1
+
+            async def receive_snapshot():
+                nonlocal received, latest
+                while True:
+                    msg = await c.recv()
+                    if isinstance(msg, w.Snapshot):
+                        assert msg.seq > latest.seq
+                        latest = msg
+                        received += 1
+                        return
 
             async def drain():
                 while True:
-                    await c.recv()
+                    await receive_snapshot()
+
             async with asyncio.TaskGroup() as tasks:
                 reader = tasks.create_task(drain())
-                await loop.run_in_executor(None, steps, 1.0)        # warm-up, the viewer reads
+                await _training_pass(train)
                 reader.cancel()
-            sent0 = server.stats()["connections"][0]["snapshots_sent"]
-            rss, slow = [], 0.0
-            for seconds in (0.0, stall_s, 2 * stall_s):              # the viewer reads nothing
-                slow = max(slow, await loop.run_in_executor(None, steps, seconds))
-                gc.collect()
-                rss.append(_memory_now_mb())
-            st = server.stats()["connections"][0]
-            seq_last = server.stats()["views"]["big"]["seq"]
-            # Latest wins: once the viewer reads again it gets the last snapshot taken. The
-            # sequence identifies the snapshot that completes the wait.
-            last = await c.expect(w.Snapshot, pred=lambda m: m.seq == seq_last)
-            return slow, rss, st, st["snapshots_sent"] - sent0, last
-    slow, rss, st, sent, last = run(go())
-    assert slow < stall_s, slow                     # no call waits for the stalled socket
-    assert st["superseded"] > 0 and sent < 20      # stalled sends; newer snapshots replaced older
-    # Nothing queues up: the long window grows no more than the short one, but for what can be in
-    # flight (_growth_check). The frame is the whole 1024 x 1024 float32 tensor (max_extent 1024),
-    # thus the bound is 16.1 MB. Measured on Apple silicon on 2026-11-28 in 5 runs of each case,
-    # with each window taken from the sample just before it: the first window grew 0.00 to
-    # 15.83 MB, the second -56.69 to 11.14 MB, and the second grew at most 3.55 MB more than the
-    # first. In 3 more runs of each case with the high-water form, the short window grew 0.00 to
-    # 10.61 MB, the long -0.02 to 2.78 MB, and the long grew at most 0.30 MB more than the short.
-    # Judged by the physical footprint, three runs of both devices on 2026-11-28 (Apple silicon): the
-    # long window grew at most 4.03 MB more than the short one.
-    _growth_check(rss, _held_mb(W.numel() * 4))
-    assert last.view == "big"
+
+            loop = asyncio.get_running_loop()
+
+            def pulse():
+                # A viewer can still send while its receive queue is full.
+                asyncio.run_coroutine_threadsafe(c.send(w.Ping(0)), loop).result()
+
+            c.ws.transport.pause_reading()
+            try:
+                await _wait_for_stall(server, show, replacements=1)
+                initial, = server.stats()["connections"]
+                check("big")
+                for passes in (1, 2):
+                    for _ in range(passes):
+                        await _training_pass(train, pulse)
+                    await _wait_for_stall(server, show, replacements=1)
+                    check("big")
+                stats = server.stats()
+                stalled, = stats["connections"]
+                assert stalled["superseded"] > initial["superseded"]
+                # Account for every publication. The kernel can accept more
+                # data even after the first write that blocks.
+                sent = stalled["snapshots_sent"]
+                pending = stats["producer"]["published"] - sent - stalled["superseded"]
+                assert pending in (0, 1)
+                seq_last = stats["views"]["big"]["seq"]
+            finally:
+                c.ws.transport.resume_reading()
+            # Read the writes already in flight. No stale snapshot can
+            # precede the latest one after these writes.
+            while received < sent:
+                await receive_snapshot()
+            if pending:
+                await receive_snapshot()
+            assert latest.view == "big" and latest.seq == seq_last
+    run(go())
 
 
 def test_series_coalesced_never_dropped(server):
@@ -1372,7 +1404,6 @@ def test_shutdown_with_frames_queued(server):
 def test_flood_of_control_messages(server, monkeypatch):
     """Training can proceed while a control request waits for processing."""
     W = torch.randn(64, 64, device=DEV)
-    caliper.show(W, name="w", rate=0)
     requests = range(5_000)
     rows = range(5_000)
     producer = server.producer
@@ -1380,6 +1411,8 @@ def test_flood_of_control_messages(server, monkeypatch):
     event = producer.event
     subscribe_entered = Future()
     release_subscribe = threading.Event()
+    event_entered = Future()
+    release_event = threading.Event()
     last_event = Future()
 
     def hold_subscribe(link, msg):
@@ -1390,47 +1423,81 @@ def test_flood_of_control_messages(server, monkeypatch):
         subscribe(link, msg)
 
     def record_event(link, msg):
+        if msg.detail == {"row": rows.start, "col": 0}:
+            event_entered.set_result(None)
+            release_event.wait()
         event(link, msg)
         if msg.detail == {"row": rows[-1], "col": 0}:
             last_event.set_result(None)
 
+    def offer():
+        # A flood checks snapshot acceptance independently of tick pacing.
+        with caliper.LOCK, server.ring.immediate_publish():
+            assert caliper.show(W, name="w", rate=0) is True
+
     async def go():
         async with Client(server, max_queue=4096) as c:
-            reply = await c.subscribe(1, "w", pump=lambda: caliper.show(W, name="w", rate=0))
-            assert reply.error is None
+            caliper.show(W, name="w", rate=0)
+            await subscribe_and_join(server, c, monkeypatch, 1, "w")
 
-            async def send_subscriptions():
-                for i in requests:
-                    await c.send(w.Subscribe(1 + i % 50, "w", i, 30.0))
+            async def receive():
+                msg = await c.recv()
+                assert not isinstance(msg, (w.Error, w.Bye)), msg
+                return msg
+
+            async def send_remaining(messages):
+                for msg in messages:
+                    await c.send(msg)
+
+            async def offer_during_burst(tasks, messages, entered, release):
+                try:
+                    # Let the first callback enter before the burst can fill the queue.
+                    await c.send(next(messages))
+                    await asyncio.shield(asyncio.wrap_future(entered))
+                    await c.send(next(messages))
+                    tasks.create_task(send_remaining(messages))
+                    await asyncio.to_thread(offer)
+                finally:
+                    release.set()
 
             async def read_subscription_replies():
                 # Pending SUBSCRIBEs can fill the native input queue. Read each
                 # reply before the EVENT burst so it can use the full queue.
                 pending = set(requests)
                 while pending:
-                    msg = await c.recv()
+                    msg = await receive()
                     if isinstance(msg, w.ViewReply):
                         pending.remove(msg.request_id)
+
+            def event_messages():
+                for i in rows:
+                    yield w.Event("w", "hover", {"row": i, "col": 0})
+                yield w.Ping(9)
+
+            pong = asyncio.Event()
+
+            async def read_during_events():
+                while True:
+                    msg = await receive()
+                    if isinstance(msg, w.Pong):
+                        assert msg.nonce == 9
+                        pong.set()
 
             with monkeypatch.context() as hooks:
                 hooks.setattr(_net.Link, "subscribe", hold_subscribe)
                 hooks.setattr(producer, "event", record_event)
                 async with asyncio.TaskGroup() as tasks:
-                    try:
-                        tasks.create_task(send_subscriptions())
-                        tasks.create_task(read_subscription_replies())
-                        # Cancellation of this task must leave the sender's signal valid.
-                        await asyncio.shield(asyncio.wrap_future(subscribe_entered))
-                        await asyncio.to_thread(caliper.show, W, name="w", rate=0)
-                    finally:
-                        release_subscribe.set()
+                    tasks.create_task(read_subscription_replies())
+                    subscriptions = (w.Subscribe(1 + i % 50, "w", i, 30.0) for i in requests)
+                    await offer_during_burst(tasks, subscriptions, subscribe_entered, release_subscribe)
 
-                for i in rows:
-                    await c.send(w.Event("w", "hover", {"row": i, "col": 0}))
-                await c.send(w.Ping(9))
-                assert (await c.expect(w.Pong)).nonce == 9
-                # The native sender can answer PING before Python processes the last EVENT.
-                await asyncio.shield(asyncio.wrap_future(last_event))
+                async with asyncio.TaskGroup() as tasks:
+                    reader = tasks.create_task(read_during_events())
+                    await offer_during_burst(tasks, event_messages(), event_entered, release_event)
+                    await pong.wait()
+                    # The native sender can answer PING before Python processes the last EVENT.
+                    await asyncio.shield(asyncio.wrap_future(last_event))
+                    reader.cancel()
                 assert [ev["detail"] for ev in server.events()] == [
                     {"row": i, "col": 0} for i in rows[-w.MAX_QUEUED_EVENTS:]
                 ]
@@ -1438,59 +1505,73 @@ def test_flood_of_control_messages(server, monkeypatch):
     run(go())
 
 
-def test_memory_flat_long_run(server):
+def test_memory_flat_long_run(server, cadence, monkeypatch):
     W = torch.randn(1024, 1024, device=DEV)
     Z = torch.randn(100_000, 3, device=DEV)
     L = torch.randint(0, 4, (100_000,), device=DEV).float()
+    check = _storage_check(server, monkeypatch)
     views = ("w", "z", "loss")
 
-    def step(i=[0]):
-        i[0] += 1
-        W.add_(1e-3)
+    progress = 0
+
+    def step():
+        nonlocal progress
+        W[progress % W.shape[0]].add_(1e-3)
+        progress += 1
         caliper.show(W, name="w")
         caliper.points(Z, L, name="z", classes=4)
-        caliper.series(float(i[0]), name="loss")
+        caliper.series(float(progress), name="loss")
+        cadence(wait=False)
+
+    def train(stopped):
+        for _ in W:
+            if stopped.is_set():
+                return
+            step()
+        # Let the pump finish the last tick even if it remains open.
+        with server.ring.immediate_publish():
+            pass
+        cadence()
 
     async def go():
         async with Client(server, max_queue=1) as c:
-            for v in views:
-                await c.subscribe(len(c.views) + hash(v) % 1000, v, pump=step)
-            loop = asyncio.get_running_loop()
-            largest = [0]
+            step()
+            for sub, view in enumerate(views, 1):
+                await subscribe_and_join(server, c, monkeypatch, sub, view)
+            received = {}
+            changed = asyncio.Event()
 
             async def drain():
                 while True:
-                    _, size = await c.recv_frame()
-                    largest[0] = max(largest[0], size)
-            def run_for(seconds):
-                end = time.monotonic() + seconds
-                while time.monotonic() < end:
-                    step()
-            # Join the reader before Client.close starts to drain the socket.
+                    msg = await c.recv()
+                    if isinstance(msg, w.Snapshot):
+                        received[msg.view] = msg.seq
+                    elif isinstance(msg, w.Series):
+                        received[msg.view] = float(msg.values.array()[-1])
+                    changed.set()
+
+            async def train_and_drain():
+                previous = server.stats()["views"]
+                await _training_pass(train)
+                stats = server.stats()["views"]
+                for name in ("w", "z"):
+                    assert stats[name]["seq"] > previous[name]["seq"]
+                expected = {"w": stats["w"]["seq"], "z": stats["z"]["seq"], "loss": progress}
+                while received != expected:
+                    changed.clear()
+                    await changed.wait()
+                assert server.stats()["series"]["loss"] == progress
+                check("w", "z")
+
             async with asyncio.TaskGroup() as tasks:
                 reader = tasks.create_task(drain())
-                await loop.run_in_executor(None, run_for, 2.0)          # warm-up
-                rss = []
-                for seconds in (0.0, 6.0, 12.0):                        # a window of 6 s, then 12 s
-                    await loop.run_in_executor(None, run_for, seconds)
-                    gc.collect()
-                    rss.append(_memory_now_mb())
+                await train_and_drain()  # warm-up
+                for passes in (1, 2):
+                    for _ in range(passes):
+                        await train_and_drain()
                 reader.cancel()
-            return rss, largest[0]
-    rss, largest = run(go())
-    # The long window grows no more than the short one, but for what can be in flight
-    # (_growth_check). The frames of the three views take at most _held_mb of the largest frame
-    # that the viewer received, which is the 1.6 MB frame of the 100,000 points and their labels:
-    # 18.5 MB. The series takes at most 4 MiB more, because the producer retains up to
-    # SERIES_RETAIN (1 << 20) of its float32 values by design. Thus the bound is 22.5 MB here.
-    # Measured on Apple silicon on 2026-11-28 in 5 runs of each sender, with each window taken
-    # from the sample just before it: the first window grew -0.02 to 1.70 MB, the second -94.73 to
-    # 3.88 MB, and the second grew at most 3.77 MB more than the first. In 3 more runs of each
-    # sender with the high-water form, the short window grew 0.00 to 5.06 MB, the long -93.19 to
-    # 0.80 MB, and the long grew at most 0.78 MB more than the short.
-    # Judged by the physical footprint, three runs of both devices on 2026-11-28 (Apple silicon): the
-    # long window grew at most 4.03 MB more than the short one.
-    _growth_check(rss, _held_mb(largest, len(views)) + 4 * _net.SERIES_RETAIN / 2**20)
+
+    run(go())
 
 
 # ---------------------------------------------------------------------------
@@ -1726,8 +1807,9 @@ def test_connect_never_blocks_training(monkeypatch):
     W = torch.randn(64, 64, device=DEV)
 
     def training_calls():
-        caliper.show(W, name="w")
-        caliper.series(1.0, name="s")
+        with caliper.LOCK:
+            caliper.show(W, name="w")
+            caliper.series(1.0, name="s")
 
     # Reserve a loopback port without a listener. Keep it unavailable throughout
     # both attempts, even if other tests bind ports on this host.
@@ -1736,28 +1818,57 @@ def test_connect_never_blocks_training(monkeypatch):
         port = unavailable.getsockname()[1]
         try:
             conn = caliper.connect(f"ws://127.0.0.1:{port}/v3/stream?token=" + "x" * 32)
+            while conn.stats()["attempts"] == 0:
+                assert not conn.connected
+            training_calls()
+            completed = conn.stats()["attempts"]
             while True:
-                training_calls()
                 state = conn.stats()
                 assert state["state"] in ("connecting", "waiting") and not state["connected"]
-                if state["attempts"] >= 2:
+                if state["attempts"] > completed:
                     break
         finally:
             caliper.close()
 
-    hub = FakeHub(hold_welcome=True)
+    hub = FakeHub()
+    make_sender = _netio.Server
+
+    async def connect_after_training():
+        release = asyncio.Event()
+
+        async def start(connect_upstream, url, identity):
+            await release.wait()
+            # Use the same lock as the normal caliper.connect call.
+            with caliper.LOCK:
+                connect_upstream(url, identity)
+
+        class HeldSender:
+            def __init__(self, *args, **kwargs):
+                self.native = make_sender(*args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self.native, name)
+
+            def connect_upstream(self, url, identity):
+                tasks.create_task(start(self.native.connect_upstream, url, identity))
+
+        async with asyncio.TaskGroup() as tasks:
+            try:
+                # Hold the start before the native handshake can run its clock.
+                with monkeypatch.context() as hooks:
+                    hooks.setattr(_netio, "Server", HeldSender)
+                    conn = caliper.connect(hub.url)
+                await asyncio.to_thread(training_calls)
+                state = conn.stats()
+                assert state["attempts"] == 0 and not state["connected"]
+            finally:
+                release.set()
+        return conn
+
     try:
-        try:
-            conn = caliper.connect(hub.url)
-            hub.wait_hello()
-            training_calls()
-            state = conn.stats()
-            assert state["state"] == "connecting" and state["attempts"] == 1
-            assert not state["connected"]
-        finally:
-            hub.release_welcome()
+        conn = run(connect_after_training())
         hub.wait_for(lambda m: isinstance(m, w.Views), connection=1)
-        assert conn.connected
+        assert conn.connected and conn.stats()["attempts"] == 1
     finally:
         try:
             caliper.close()
@@ -1824,7 +1935,7 @@ def test_serve_and_connect_share_one_producer(hub, monkeypatch):
 # ---------------------------------------------------------------------------
 # ticks: the views of a step share one event
 # ---------------------------------------------------------------------------
-async def subscribe_and_join(server, client, monkeypatch, sub_id, name, pump=None):
+async def subscribe_and_join(server, client, monkeypatch, sub_id, name, pump=None, **options):
     """The native sender can send VIEW_REPLY before the pump joins the group."""
     loop = asyncio.get_running_loop()
     joined = asyncio.Event()
@@ -1837,7 +1948,7 @@ async def subscribe_and_join(server, client, monkeypatch, sub_id, name, pump=Non
 
     with monkeypatch.context() as hooks:
         hooks.setattr(server.producer, "join", record_join)
-        reply = await client.subscribe(sub_id, name, pump=pump)
+        reply = await client.subscribe(sub_id, name, pump=pump, **options)
         assert reply.error is None
         await joined.wait()
 
@@ -1855,8 +1966,12 @@ def cadence(server, monkeypatch):
     clock.now = time.perf_counter()
 
     failures = []
+    delivering = False
 
     def publish(pending):
+        nonlocal delivering
+        with published:
+            delivering = True
         try:
             deliver(pending)
         except Exception as exc:
@@ -1864,16 +1979,17 @@ def cadence(server, monkeypatch):
             raise
         finally:
             with published:
+                delivering = False
                 published.notify_all()
 
-    def advance(interval=None):
+    def advance(interval=None, *, wait=True):
         # Only a closed tick has given its stages to the pump.
-        if ring.tick is None:
+        if wait and ring.tick is None:
             with published:
-                while not failures and any(
+                while not failures and (delivering or any(
                     stage.busy for view in ring.views.values()
                     for group in view.groups.values() for stage in group.stages
-                ):
+                )):
                     published.wait()
                 if failures:
                     raise failures[0]
