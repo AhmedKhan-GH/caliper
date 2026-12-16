@@ -99,6 +99,7 @@ def stage_package(args: argparse.Namespace, stage: Path) -> None:
         REPO_ROOT / "examples" / "mnist", runtime / "examples" / "mnist",
         ignore=shutil.ignore_patterns(".DS_Store", "__pycache__", "*.pyc", "build", "cmake-build-*"),
     )
+    shutil.copy2(REPO_ROOT / "scripts" / "INSTALL-LINUX.md", stage / "INSTALL.md")
     installer = runtime / "install.sh"
     shutil.copyfile(REPO_ROOT / "scripts" / "install_linux_package.sh", installer)
     installer.chmod(0o755)
