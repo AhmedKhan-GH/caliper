@@ -26,7 +26,7 @@ import torch.nn.functional as F
 
 import caliper
 from caliper import _net, _wire as w
-from net_helpers import RawViewer, confirm_attachment
+from net_helpers import RawViewer, close_viewer, confirm_attachment
 
 PKG = Path(caliper.__file__).resolve().parent
 websockets = pytest.importorskip("websockets")
@@ -122,15 +122,7 @@ class Client:
         await self.close()
 
     async def close(self):
-        closing = asyncio.create_task(self.ws.close())
-        try:
-            # A full receive queue can pause reads before the peer's close frame.
-            async for _ in self.ws:
-                pass
-        except ConnectionClosed:
-            pass
-        finally:
-            await closing
+        await close_viewer(self.ws)
 
     async def send(self, msg):
         await self.ws.send(w.encode(msg))

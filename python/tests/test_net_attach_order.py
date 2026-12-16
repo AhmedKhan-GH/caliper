@@ -30,6 +30,7 @@ from caliper import _wire as w
 
 pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
+from net_helpers import close_viewer  # noqa: E402
 
 try:
     from caliper import _netio  # noqa: F401
@@ -59,20 +60,18 @@ class Viewer:
         self._pending = deque()
 
     async def __aenter__(self):
-        self._conn = connect(self.url, max_size=None, compression=None, ping_interval=None,
-                             open_timeout=None, close_timeout=None)
-        self.ws = await self._conn.__aenter__()
+        self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
+                                open_timeout=None, close_timeout=None)
         try:
             await self.send(w.Hello("viewer", capabilities=self.capabilities,
                                     software={"name": "test", "version": "0"}))
         except BaseException:
-            self.ws.transport.abort()
-            await self.ws.wait_closed()
+            await close_viewer(self.ws, failed=True)
             raise
         return self
 
     async def __aexit__(self, *exc):
-        await self._conn.__aexit__(*exc)
+        await close_viewer(self.ws, failed=exc[0] is not None)
 
     async def send(self, msg) -> None:
         await self.ws.send(w.encode(msg))
