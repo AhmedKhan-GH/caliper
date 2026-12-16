@@ -742,14 +742,12 @@ copies = [
 ]
 
 [limit.job_shutdown_deadline_ms]
-summary = "Maximum wait in milliseconds for background jobs to stop before JobSystem detaches workers."
-source = "Trust-model 5 s shutdown rule documented in docs/instruments/trust-model.md."
-status = "active"
+summary = "Former 5 s limit that detached background workers during shutdown."
+source = "Replaced by ordered cancellation and thread joins. The desktop status and Stop follow the Jupyter busy and Interrupt pattern."
+status = "retired"
+replaced_by = "ordered_job_shutdown"
 class = "wait"
-value = 5000
-copies = [
-    { file = "src/host/job_system.h", pattern = 'kShutdownDeadline\{(?P<value>\d+)\};' },
-]
+copies = []
 
 [limit.frame_watchdog_budget_ms]
 summary = "Frame time threshold in milliseconds above which FrameWatchdog counts a slow instrument frame."

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <chrono>
+#include <future>
 #include <cstdio>
 #include <exception>
 #include <system_error>
@@ -43,6 +45,7 @@ std::shared_ptr<JobOwner> JobOwnerScope::current() {
 struct ControlBlock {
     CaliperJobControl ctl{};
     std::atomic<bool> cancelled{false};
+    mutable std::atomic<bool> cancel_observed{false};
     std::atomic<bool> pressure_stopped{false};
     std::atomic<float> progress{0.0f};
     mutable std::mutex msg_mutex;
@@ -58,15 +61,25 @@ struct JobSystem::Job {
     std::atomic<bool> failed{false};
     std::function<void(const CaliperJobControl*)> fn;
     std::thread thread;
+    bool started = false;
+    std::promise<void> exited;
+    std::future<void> completion = exited.get_future();
+
+    bool finished() const {
+        return !running.load() &&
+               (!started || completion.wait_for(std::chrono::seconds{0}) == std::future_status::ready);
+    }
 };
 
-JobSystem::JobSystem() : JobSystem(std::chrono::steady_clock::now) {}
-JobSystem::JobSystem(ShutdownClock now) : shutdown_now_(std::move(now)) {}
+JobSystem::JobSystem() = default;
 JobSystem::~JobSystem() { cancel_all_and_join(); }
 
 namespace {
 bool ctl_cancelled(const CaliperJobControl* ctl) {
-    return reinterpret_cast<const ControlBlock*>(ctl)->cancelled.load();
+    const auto* block = reinterpret_cast<const ControlBlock*>(ctl);
+    const bool cancelled = block->cancelled.load();
+    if (cancelled) block->cancel_observed.store(true);
+    return cancelled;
 }
 void ctl_progress(const CaliperJobControl* ctl, float frac, const char* msg) {
     auto* b = const_cast<ControlBlock*>(
@@ -108,10 +121,10 @@ uint64_t JobSystem::submit_guarded(std::string label, CaliperJobFn fn,
 
 JobSystem::Submission JobSystem::start(std::string label, std::function<void(const CaliperJobControl*)> fn,
                                       bool guarded, std::shared_ptr<JobOwner> owner) {
+    reap_finished();
     std::lock_guard<std::mutex> lk(mutex_);
     if (stopped_) return {0, "The job system is closed."};
-    reap_finished_locked();
-    auto job = std::make_unique<Job>();
+    auto job = std::make_shared<Job>();
     job->id = next_id_++;
     job->label = std::move(label);
     job->block.ctl.struct_size = sizeof(CaliperJobControl);
@@ -134,6 +147,7 @@ JobSystem::Submission JobSystem::start(std::string label, std::function<void(con
     }
     raw->fn = std::move(fn);
     auto perform = [raw, guarded, owner = std::move(owner)] {
+        raw->exited.set_value_at_thread_exit();
         auto callback = std::move(raw->fn);
         // A fn that threw or faulted: flag it, put the reason where the Jobs
         // panel already looks (the message), and say so once on stderr.
@@ -180,10 +194,16 @@ JobSystem::Submission JobSystem::start(std::string label, std::function<void(con
             raw->failed.store(true);
         }
         callback = nullptr;
+        if (raw->block.cancel_observed.load() && !raw->failed.load() &&
+            raw->block.progress.load() < 1.0f) {
+            std::lock_guard<std::mutex> lk(raw->block.msg_mutex);
+            raw->block.message = "Stopped.";
+        }
         raw->running.store(false);
     };
     try {
         raw->thread = std::thread(std::move(perform));
+        raw->started = true;
     } catch (const std::system_error&) {
         // Release the refused function after the scheduler mutex is released.
         fn = std::move(raw->fn);
@@ -208,7 +228,7 @@ void JobSystem::request_cancel(uint64_t id) {
 
 bool JobSystem::is_running(uint64_t id) const {
     std::lock_guard<std::mutex> lk(mutex_);
-    if (Job* j = find(id)) return j->running.load();
+    if (Job* j = find(id)) return !j->finished();
     const auto remote = remote_jobs_.find(id);
     return remote != remote_jobs_.end() && remote->second.view.running;
 }
@@ -238,7 +258,7 @@ JobSystem::JobView JobSystem::view_of(const Job& job, std::size_t text_bytes) {
     view.id = job.id;
     // Read running first. A terminal view must include the worker's last
     // progress and message, because the child sends that view only once.
-    view.running = job.running.load();
+    view.running = !job.finished();
     view.failed = job.failed.load();
     view.label = bounded_text(job.label);
     view.progress = job.block.progress.load();
@@ -246,6 +266,8 @@ JobSystem::JobView JobSystem::view_of(const Job& job, std::size_t text_bytes) {
         std::lock_guard<std::mutex> lk(job.block.msg_mutex);
         view.message = bounded_text(job.block.message);
     }
+    if (view.running && job.block.cancelled.load() && !view.failed)
+        view.message = bounded_text("Stop requested.");
     return view;
 }
 
@@ -270,6 +292,7 @@ uint64_t JobSystem::add_remote_view(JobView view) {
     const uint64_t id = next_id_++;
     view.id = id;
     RemoteJob remote{std::move(view)};
+    remote.cancel_requested = stopped_ && remote.view.running;
     if (remote.view.running && critical_pressure_.load(std::memory_order_acquire)) {
         remote.view.failed = true;
         remote.view.message = kPressureStopped;
@@ -304,14 +327,18 @@ void JobSystem::disconnect_remote_view(uint64_t id) {
 }
 
 std::vector<JobSystem::JobView> JobSystem::views() const {
+    // Reap outside mutex_: thread exit can release objects that call services.
+    const_cast<JobSystem*>(this)->reap_finished();
     std::lock_guard<std::mutex> lk(mutex_);
-    // The panel calls this every frame: the natural place to reap. The const
-    // is about the job list, not the thread handles.
-    const_cast<JobSystem*>(this)->reap_finished_locked();
     std::vector<JobView> out;
     out.reserve(jobs_.size() + remote_jobs_.size());
     for (const auto& job : jobs_) out.push_back(view_of(*job));
-    for (const auto& entry : remote_jobs_) out.push_back(entry.second.view);
+    for (const auto& entry : remote_jobs_) {
+        auto view = entry.second.view;
+        if (view.running && entry.second.cancel_requested && !view.failed)
+            view.message = "Stop requested.";
+        out.push_back(std::move(view));
+    }
     std::sort(out.begin(), out.end(), [](const JobView& a, const JobView& b) {
         if (a.running != b.running) return a.running;
         return a.running ? a.id > b.id : a.id < b.id;
@@ -319,25 +346,32 @@ std::vector<JobSystem::JobView> JobSystem::views() const {
     return out;
 }
 
-int JobSystem::reap_finished_locked() {
-    // running==false is the worker's last store, so these joins only wait for
-    // the thread to fall off the end of its lambda — instant.
-    int n = 0;
-    for (auto& j : jobs_)
-        if (!j->running.load() && j->thread.joinable()) {
-            j->thread.join();
-            n++;
-        }
-    return n;
-}
-
 int JobSystem::reap_finished() {
-    std::lock_guard<std::mutex> lk(mutex_);
-    return reap_finished_locked();
+    struct Finished {
+        std::shared_ptr<Job> job;
+        std::thread thread;
+    };
+    std::vector<Finished> finished;
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        for (auto& job : jobs_) {
+            if (!job->finished() || !job->thread.joinable()) continue;
+            finished.push_back({job, std::move(job->thread)});
+            ++joins_in_progress_;
+        }
+    }
+    for (auto& entry : finished) entry.thread.join();
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        joins_in_progress_ -= finished.size();
+        joined_.notify_all();
+    }
+    return static_cast<int>(finished.size());
 }
 
 void JobSystem::clear_finished() {
-    std::vector<std::unique_ptr<Job>> done;
+    reap_finished();
+    std::vector<std::shared_ptr<Job>> done;
     {
         std::lock_guard<std::mutex> lk(mutex_);
         auto remote = remote_jobs_.begin();
@@ -347,74 +381,65 @@ void JobSystem::clear_finished() {
         }
         auto it = jobs_.begin();
         while (it != jobs_.end()) {
-            if (!(*it)->running.load()) {
+            if ((*it)->finished() && !(*it)->thread.joinable()) {
                 done.push_back(std::move(*it));
                 it = jobs_.erase(it);
             } else ++it;
         }
     }
-    // Join outside the lock: the fn has already returned (running==false),
-    // so these joins are instant (usually already reaped) — but join we must
-    // before ~Job.
-    for (auto& j : done)
-        if (j->thread.joinable()) j->thread.join();
+    // Release functions and their captured state outside mutex_.
 }
 
-bool JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline, bool keep_finished) {
-    std::vector<std::unique_ptr<Job>> taken;
+void JobSystem::request_cancel_all() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    stopped_ = true;
+    for (auto& job : jobs_) job->block.cancelled.store(true);
+    for (auto& entry : remote_jobs_)
+        if (entry.second.view.running) entry.second.cancel_requested = true;
+}
+
+bool JobSystem::has_running_jobs() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (joins_in_progress_) return true;
+    for (const auto& job : jobs_)
+        if (!job->finished()) return true;
+    for (const auto& entry : remote_jobs_)
+        if (entry.second.view.running) return true;
+    return false;
+}
+
+bool JobSystem::cancel_all_and_join(bool keep_finished) {
+    request_cancel_all();
+    struct Joining {
+        std::shared_ptr<Job> job;
+        std::thread thread;
+    };
+    std::vector<Joining> joining;
     {
         std::lock_guard<std::mutex> lk(mutex_);
-        if (keep_finished) stopped_ = true;
-        for (auto& j : jobs_) j->block.cancelled.store(true);
-        for (auto& entry : remote_jobs_)
-            if (entry.second.view.running) entry.second.cancel_requested = true;
-        taken.swap(jobs_);
-    }
-    // Poll the running flags, joining each worker the moment it exits. A
-    // worker that honors cancel is joined for real (its post-cancel cleanup
-    // finishes before we return); one that ignores it only costs us the
-    // deadline.
-    const auto until = shutdown_now_() + deadline;
-    for (;;) {
-        bool any_running = false;
-        for (auto& j : taken) {
-            if (!j) continue;
-            if (j->running.load()) { any_running = true; continue; }
-            if (j->thread.joinable()) j->thread.join();
-            if (!keep_finished) j.reset();
+        for (auto& job : jobs_) {
+            if (!job->thread.joinable()) continue;
+            joining.push_back({job, std::move(job->thread)});
+            ++joins_in_progress_;
         }
-        if (!any_running) break;
-        if (shutdown_now_() >= until) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    // Stragglers: say which, detach, and LEAK their Job on purpose. The
-    // detached worker keeps reading its ControlBlock through ctl; destroying
-    // the Job here would be a use-after-free on a thread we no longer control.
-    // The leak is bounded by the process lifetime, which is where we are.
-    int n = 0;
-    std::string names;
-    for (auto& j : taken) {
-        if (!j || !j->thread.joinable()) continue;
-        if (!j->running.load()) {
-            j->thread.join();
-            continue;
-        }
-        if (n++) names += ", ";
-        names += "\"" + j->label + "\" (#" + std::to_string(j->id) + ")";
-        j->thread.detach();
-        (void)j.release();
+    // Cancellation reaches all workers before any join. Keep each Job visible
+    // and retain its control block, function and owner until thread exit.
+    for (auto& entry : joining) entry.thread.join();
+    std::vector<std::shared_ptr<Job>> finished;
+    {
+        std::unique_lock<std::mutex> lk(mutex_);
+        joins_in_progress_ -= joining.size();
+        joined_.notify_all();
+        joined_.wait(lk, [this] { return joins_in_progress_ == 0; });
+        if (!keep_finished) finished.swap(jobs_);
     }
-    if (n)
-        std::fprintf(stderr,
-                     "[jobs] %d job(s) still running %lld ms after cancel; "
-                     "detaching: %s\n",
-                     n, static_cast<long long>(deadline.count()), names.c_str());
-    if (keep_finished) {
-        taken.erase(std::remove(taken.begin(), taken.end(), nullptr), taken.end());
-        std::lock_guard<std::mutex> lk(mutex_);
-        jobs_.swap(taken);
-    }
-    return n == 0;
+    return true;
+}
+
+void JobSystem::resume_submissions() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    stopped_ = false;
 }
 
 void JobSystem::on_memory_pressure(MemoryPressureLevel level) {

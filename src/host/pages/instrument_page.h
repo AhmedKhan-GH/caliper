@@ -104,8 +104,9 @@ public:
 
     // Draws the strip when it is open. Call it after the status bar and
     // before the dock space (dock_space_over_work_area), so the strip lands
-    // above the status bar and the dock space ends above the strip.
-    void draw();
+    // above the status bar and the dock space ends above the strip. Omit
+    // the next strip during teardown, when only job controls can act.
+    void draw(bool include_next_strip = true);
 
     // A strip that draw() draws right after the tray's own, whether the tray
     // is open or not, so that it lands above the tray on every page that
