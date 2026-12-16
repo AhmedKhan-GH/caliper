@@ -1,16 +1,19 @@
-// Headless Vulkan compute on the graphics layer. The core validates handles and ranges.
+// Vulkan compute and optional graphics on one ordered queue. The core validates handles and ranges.
 #include "gfx/vulkan_backend.h"
 #include "gfx/backend_impl.h"
-#include "gfx/vulkan_device.h"
+#include "gfx/vulkan_graphics.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <tuple>
 #include <utility>
 
 namespace caliper_gfx {
@@ -25,9 +28,60 @@ std::string result_message(const char* operation, VkResult result) {
 }
 
 VkDescriptorType descriptor_type(const BindingDesc& binding) {
-    if (binding.type == BindingType::Uniform)
-        return binding.dynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    switch (binding.type) {
+        case BindingType::Uniform:
+            return binding.dynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        case BindingType::Storage:
+        case BindingType::StorageReadWrite: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case BindingType::Texture:
+        case BindingType::UintTexture: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        case BindingType::Sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
+        case BindingType::StorageTexture: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    }
+    return VK_DESCRIPTOR_TYPE_MAX_ENUM;
+}
+
+VkShaderStageFlags shader_stages(uint8_t stages) {
+    VkShaderStageFlags flags = 0;
+    if (stages & kStageVertex) flags |= VK_SHADER_STAGE_VERTEX_BIT;
+    if (stages & kStageFragment) flags |= VK_SHADER_STAGE_FRAGMENT_BIT;
+    if (stages & kStageCompute) flags |= VK_SHADER_STAGE_COMPUTE_BIT;
+    return flags;
+}
+
+bool descriptor_limits(const ProgramDesc& desc, const VkPhysicalDeviceLimits& limits) {
+    // The set limits cover the pipeline layout. A shared binding counts once in each visible stage.
+    constexpr uint8_t stages[] = {0, kStageVertex, kStageFragment, kStageCompute};
+    for (uint8_t stage : stages) {
+        uint32_t uniforms = 0, storage = 0, textures = 0, samplers = 0, images = 0;
+        for (uint32_t i = 0; i < desc.binding_count; ++i) {
+            const auto& b = desc.bindings[i];
+            if (stage && !(b.stages & stage)) continue;
+            switch (b.type) {
+                case BindingType::Uniform: if (stage || !b.dynamic) ++uniforms; break;
+                case BindingType::Storage:
+                case BindingType::StorageReadWrite: ++storage; break;
+                case BindingType::Texture:
+                case BindingType::UintTexture: ++textures; break;
+                case BindingType::Sampler: ++samplers; break;
+                case BindingType::StorageTexture: ++images; break;
+                default: return false;
+            }
+        }
+        if (stage) {
+            if (uniforms > limits.maxPerStageDescriptorUniformBuffers ||
+                storage > limits.maxPerStageDescriptorStorageBuffers ||
+                textures > limits.maxPerStageDescriptorSampledImages ||
+                samplers > limits.maxPerStageDescriptorSamplers ||
+                images > limits.maxPerStageDescriptorStorageImages ||
+                uniforms + storage + textures + images > limits.maxPerStageResources) return false;
+        } else if (uniforms > limits.maxDescriptorSetUniformBuffers ||
+                   storage > limits.maxDescriptorSetStorageBuffers ||
+                   textures > limits.maxDescriptorSetSampledImages ||
+                   samplers > limits.maxDescriptorSetSamplers ||
+                   images > limits.maxDescriptorSetStorageImages) return false;
+    }
+    return true;
 }
 
 VkBufferUsageFlags buffer_usage(uint32_t usage) {
@@ -41,7 +95,7 @@ VkBufferUsageFlags buffer_usage(uint32_t usage) {
     return out;
 }
 
-Caps device_caps(const VulkanDevice& device) {
+Caps device_caps(const VulkanDevice& device, const VkQueueFamilyProperties* graphics) {
     const VkPhysicalDeviceLimits& limits = device.properties.limits;
     Caps out;
     out.backend = "vulkan";
@@ -62,23 +116,52 @@ Caps device_caps(const VulkanDevice& device) {
     out.limits.max_vertex_buffers = 0;
     out.limits.max_vertex_attributes = 0;
     out.limits.max_color_attachments = 0;
+    if (graphics) {
+        out.limits.max_texture_dimension_2d = limits.maxImageDimension2D;
+        out.limits.max_vertex_buffers = std::min(kMaxVertexBuffers, limits.maxVertexInputBindings);
+        out.limits.max_vertex_attributes = std::min(kMaxVertexBuffers * kMaxAttributesPerBuffer,
+                                                    limits.maxVertexInputAttributes);
+        out.limits.max_vertex_stride = limits.maxVertexInputBindingStride;
+        out.limits.max_color_attachments = limits.maxColorAttachments;
+        out.limits.max_storage_buffers_in_vertex_stage = out.limits.max_storage_buffers_per_stage;
+        if (out.limits.max_storage_buffers_in_vertex_stage) out.bits |= kCapVertexStorage;
+        if (graphics->timestampValidBits) out.bits |= kCapTimestamps;
+    }
     return out;
 }
 
 struct ProgramObjects {
     std::shared_ptr<VulkanDevice> device;
     VkShaderModule shader = VK_NULL_HANDLE;
+    std::map<std::pair<uint8_t, std::string>, VkShaderModule> entries;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::array<VkDescriptorSetLayout, kMaxBindGroups> groups{};
-    uint8_t group_mask = 0;
-    std::array<uint8_t, kMaxBindGroups> dynamic_base{};
-    std::array<uint8_t, kMaxBindGroups> dynamic_count{};
+
+    VkShaderModule module(uint8_t stage, const char* name) const {
+        const auto it = entries.find({stage, name});
+        return it == entries.end() ? shader : it->second;
+    }
+
+    bool compile(const uint32_t* words, uint32_t bytes, VkShaderModule& out, std::string* error) {
+        if (!words || bytes < 5 * sizeof(uint32_t) || bytes % sizeof(uint32_t) || words[0] != 0x07230203u) {
+            *error = "a Vulkan program requires SPIR-V words";
+            return false;
+        }
+        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize = bytes;
+        info.pCode = words;
+        VkResult result = device->vk.vkCreateShaderModule(device->device, &info, nullptr, &out);
+        if (result != VK_SUCCESS) { *error = result_message("vkCreateShaderModule", result); return false; }
+        return true;
+    }
 
     ~ProgramObjects() {
         if (layout) device->vk.vkDestroyPipelineLayout(device->device, layout, nullptr);
         for (VkDescriptorSetLayout group : groups)
             if (group) device->vk.vkDestroyDescriptorSetLayout(device->device, group, nullptr);
         if (shader) device->vk.vkDestroyShaderModule(device->device, shader, nullptr);
+        for (const auto& entry : entries)
+            if (entry.second) device->vk.vkDestroyShaderModule(device->device, entry.second, nullptr);
     }
 };
 
@@ -91,18 +174,7 @@ struct PipelineObjects {
     }
 };
 
-struct GroupEntry {
-    uint32_t binding = 0;
-    VkDescriptorType type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceSize offset = 0, size = 0;
-    bool arena = false;
-};
-
-struct GroupObjects {
-    std::shared_ptr<ProgramObjects> program;
-    std::vector<GroupEntry> entries;
-};
+#include "vulkan_render.inc"
 
 struct Submission {
     std::shared_ptr<VulkanDevice> device;
@@ -110,12 +182,60 @@ struct Submission {
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    std::vector<VkFramebuffer> framebuffers;
+    // Record layout changes locally. A refused frame must leave the queue's layouts intact.
+    std::map<Image*, VkImageLayout> layouts;
+    std::map<std::pair<uint64_t, VkDeviceSize>, VkDescriptorSet> sets;
     VulkanBuffer arena;
-    Serial serial = 0;
+    VulkanBuffer staging;
+    std::shared_ptr<Image> upload;
+    Serial serial = 0;  // texture uploads have a fence but no core serial
     bool reported = false;
+
+    void transition(Image& image, VkImageLayout next) {
+        auto& previous = layouts.try_emplace(&image, image.layout).first->second;
+        if (next == previous) return;
+        VkImageMemoryBarrier change{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        change.image = image.image;
+        change.subresourceRange = {image.aspect, 0, 1, 0, 1};
+        change.srcQueueFamilyIndex = change.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        change.oldLayout = previous;
+        change.newLayout = next;
+        if (previous != VK_IMAGE_LAYOUT_UNDEFINED) change.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        change.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        device->vk.vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                        0, 0, nullptr, 0, nullptr, 1, &change);
+        previous = next;
+    }
+
+    void prepare_sample(Image& texture, VkImageLayout layout) {
+        // The tensor bridge requests its ID before the first upload. An unbound draw input
+        // can also sample its initial one-texel image. Clear only on a first read.
+        if ((texture.usage & kCopyDstTex) && texture.layout == VK_IMAGE_LAYOUT_UNDEFINED && !layouts.count(&texture)) {
+            transition(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue black{};
+            const VkImageSubresourceRange range{texture.aspect, 0, 1, 0, 1};
+            device->vk.vkCmdClearColorImage(command, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                            &black, 1, &range);
+        }
+        transition(texture, layout);
+    }
+
+    void copy_to_image(VkBuffer buffer, VkDeviceSize offset, uint32_t row_length, Image& dst) {
+        transition(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = offset;
+        copy.bufferRowLength = row_length;
+        copy.imageSubresource = {dst.aspect, 0, 0, 1};
+        copy.imageExtent = dst.extent;
+        device->vk.vkCmdCopyBufferToImage(command, buffer, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    }
 
     ~Submission() {
         if (fence) device->vk.vkDestroyFence(device->device, fence, nullptr);
+        if (timestamps) device->vk.vkDestroyQueryPool(device->device, timestamps, nullptr);
+        for (VkFramebuffer fb : framebuffers) device->vk.vkDestroyFramebuffer(device->device, fb, nullptr);
         if (descriptors) device->vk.vkDestroyDescriptorPool(device->device, descriptors, nullptr);
         if (command) device->vk.vkFreeCommandBuffers(device->device, command_pool, 1, &command);
     }
@@ -123,16 +243,15 @@ struct Submission {
 
 struct BackendObjects {
     std::shared_ptr<VulkanDevice> device;
+    std::unique_ptr<Graphics> graphics;
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     std::vector<VulkanBuffer> buffers;
     std::vector<std::shared_ptr<ProgramObjects>> programs;
     std::vector<std::shared_ptr<PipelineObjects>> pipelines;
-    std::vector<GroupObjects> groups;
     std::deque<std::unique_ptr<Submission>> submissions;
     ~BackendObjects() {
         submissions.clear();
-        groups.clear();
         pipelines.clear();
         programs.clear();
         buffers.clear();
@@ -152,9 +271,10 @@ void retain_unconfirmed(std::unique_ptr<BackendObjects> objects) {
 
 class VulkanBackend final : public Backend {
 public:
-    explicit VulkanBackend(std::shared_ptr<VulkanDevice> device)
-        : Backend(device_caps(*device)), objects_(new BackendObjects) {
+    explicit VulkanBackend(std::shared_ptr<VulkanDevice> device, std::unique_ptr<Graphics> graphics = {})
+        : Backend(device_caps(*device, graphics ? &graphics->family : nullptr)), objects_(new BackendObjects) {
         objects_->device = std::move(device);
+        objects_->graphics = std::move(graphics);
     }
 
     bool initialize(std::string* error) {
@@ -177,10 +297,7 @@ public:
             if (result == VK_ERROR_DEVICE_LOST) record_failure(result, "vkDeviceWaitIdle");
             while (!objects_->submissions.empty()) {
                 const auto& submission = *objects_->submissions.front();
-                if (!submission.reported) {
-                    if (failure_ == VK_SUCCESS) complete(submission.serial);
-                    else ended(submission.serial, failure_message_, failure_ == VK_ERROR_DEVICE_LOST);
-                }
+                finish(submission);
                 objects_->submissions.pop_front();
             }
         } else {
@@ -191,7 +308,12 @@ public:
     }
 
     bool device_lost() const { return failure_ == VK_ERROR_DEVICE_LOST; }
-    bool uploads_pending() const override { return false; }
+    bool uploads_pending() const override {
+        if (!objects_->graphics) return false;
+        const_cast<VulkanBackend*>(this)->on_poll();
+        return std::any_of(objects_->submissions.begin(), objects_->submissions.end(),
+                           [](const auto& s) { return bool(s->upload); });
+    }
 
 protected:
     bool on_create_buffer(uint32_t slot, const BufferDesc& desc, std::string* error) override {
@@ -203,73 +325,104 @@ protected:
         return true;
     }
 
-    bool on_create_texture(uint32_t, const TextureDesc&, std::string* error) override {
-        *error = "the headless Vulkan backend supports compute buffers";
-        return false;
+    bool on_create_texture(uint32_t slot, const TextureDesc& desc, std::string* error) override {
+        if (!graphics_ready(error)) return false;
+        auto& g = *objects_->graphics;
+        auto image = std::make_shared<Image>();
+        image->device = objects_->device;
+        if (!g.create_image(*image, desc, error)) return false;
+        grow(g.images, slot);
+        g.images[slot] = std::move(image);
+        return true;
     }
-    bool on_create_sampler(uint32_t, const SamplerDesc&, std::string* error) override {
-        *error = "the headless Vulkan backend supports compute buffers";
-        return false;
+
+    bool on_create_sampler(uint32_t slot, const SamplerDesc& desc, std::string* error) override {
+        if (!graphics_ready(error)) return false;
+        auto& samplers = objects_->graphics->samplers;
+        const auto& d = *objects_->device;
+        grow(samplers, slot);
+        VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        info.magFilter = info.minFilter = desc.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkResult result = d.vk.vkCreateSampler(d.device, &info, nullptr, &sampler);
+        if (result != VK_SUCCESS) { *error = result_message("vkCreateSampler", result); return false; }
+        samplers[slot] = sampler;
+        return true;
     }
-    bool on_create_render_pipeline(uint32_t, const RenderPipelineDesc&, std::string* error) override {
-        *error = "the headless Vulkan backend supports compute pipelines";
-        return false;
+
+    bool on_create_render_pipeline(uint32_t slot, const RenderPipelineDesc& desc, std::string* error) override {
+        if (!graphics_ready(error)) return false;
+        uint32_t outputs = desc.id_target ? 2 : 1;
+        for (const auto& b : program_info(desc.program).bindings) {
+            if (!(b.stages & kStageFragment)) continue;
+            if (b.type == BindingType::Storage || b.type == BindingType::StorageReadWrite ||
+                b.type == BindingType::StorageTexture) ++outputs;
+        }
+        if (outputs > objects_->device->properties.limits.maxFragmentCombinedOutputResources) {
+            *error = "the pipeline exceeds the device limit for fragment resources and color attachments";
+            return false;
+        }
+        auto pipeline = std::make_shared<PipelineObjects>();
+        pipeline->program = objects_->programs[handle_slot(desc.program.id)];
+        if (!objects_->graphics->create_pipeline(*pipeline, desc, objects_->pipeline_cache, error)) return false;
+        grow(objects_->pipelines, slot);
+        objects_->pipelines[slot] = std::move(pipeline);
+        return true;
     }
 
     bool on_create_program(uint32_t slot, const ProgramDesc& desc, std::string* error) override {
         if (!healthy(error)) return false;
-        if (!desc.spirv || desc.spirv_bytes < 5 * sizeof(uint32_t) || desc.spirv_bytes % sizeof(uint32_t) ||
-            desc.spirv[0] != 0x07230203u) {
-            *error = "a Vulkan program requires SPIR-V words";
-            return false;
-        }
-        for (uint32_t i = 0; i < desc.entry_count; ++i)
-            if (desc.entries[i].stage != kStageCompute) {
-                *error = "the headless Vulkan backend accepts compute entries";
-                return false;
-            }
         const auto& d = *objects_->device;
         auto program = std::make_shared<ProgramObjects>();
         program->device = objects_->device;
-        VkShaderModuleCreateInfo shader{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        shader.codeSize = desc.spirv_bytes;
-        shader.pCode = desc.spirv;
-        VkResult result = d.vk.vkCreateShaderModule(d.device, &shader, nullptr, &program->shader);
-        if (result != VK_SUCCESS) { *error = result_message("vkCreateShaderModule", result); return false; }
-        std::array<std::vector<VkDescriptorSetLayoutBinding>, kMaxBindGroups> bindings;
-        uint32_t group_count = 0, uniforms = 0, storage = 0;
-        for (uint32_t i = 0; i < desc.binding_count; ++i) {
-            const BindingDesc& b = desc.bindings[i];
-            if (!is_buffer_binding(b.type) || b.stages != kStageCompute) {
-                *error = "the headless Vulkan backend accepts compute buffer bindings";
+        for (uint32_t i = 0; i < desc.entry_count; ++i) {
+            const auto& entry = desc.entries[i];
+            if (!objects_->graphics && entry.stage != kStageCompute) {
+                *error = "the headless Vulkan backend accepts compute entries";
                 return false;
             }
-            VkDescriptorSetLayoutBinding binding{};
-            binding.binding = b.binding;
-            binding.descriptorType = descriptor_type(b);
-            binding.descriptorCount = 1;
-            binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-            bindings[b.group].push_back(binding);
-            group_count = std::max(group_count, uint32_t(b.group) + 1);
-            program->group_mask |= uint8_t(1u << b.group);
-            if (b.dynamic) ++program->dynamic_count[b.group];
-            if (b.type == BindingType::Uniform) ++uniforms;
-            else ++storage;
+            if (entry.spirv || entry.spirv_bytes) {
+                auto& module = program->entries[{entry.stage, entry.name}];
+                if (!program->compile(entry.spirv, entry.spirv_bytes, module, error)) return false;
+            } else if (!program->shader && !program->compile(desc.spirv, desc.spirv_bytes, program->shader, error)) {
+                return false;
+            }
         }
-        if (uniforms > d.properties.limits.maxPerStageDescriptorUniformBuffers ||
-            uniforms > d.properties.limits.maxDescriptorSetUniformBuffers ||
-            uint64_t(uniforms) + storage > d.properties.limits.maxPerStageResources) {
+        if (!descriptor_limits(desc, d.properties.limits)) {
             *error = "the program exceeds the device descriptor limits";
             return false;
         }
-        uint8_t dynamic_base = 0;
+        std::array<std::vector<VkDescriptorSetLayoutBinding>, kMaxBindGroups> bindings;
+        uint32_t group_count = 0;
+        for (uint32_t i = 0; i < desc.binding_count; ++i) {
+            const BindingDesc& b = desc.bindings[i];
+            if (!objects_->graphics && (!is_buffer_binding(b.type) || b.stages != kStageCompute)) {
+                *error = "the headless Vulkan backend accepts compute buffer bindings";
+                return false;
+            }
+            if ((b.stages & kStageFragment) &&
+                (b.type == BindingType::StorageReadWrite || b.type == BindingType::StorageTexture) &&
+                !objects_->graphics->features.fragmentStoresAndAtomics) {
+                *error = "writable fragment resources require fragmentStoresAndAtomics";
+                return false;
+            }
+            if (b.type == BindingType::StorageTexture && b.storage_format == Format::RG32Uint &&
+                !objects_->graphics->features.shaderStorageImageExtendedFormats) {
+                *error = "RG32Uint storage requires shaderStorageImageExtendedFormats";
+                return false;
+            }
+            bindings[b.group].push_back({b.binding, descriptor_type(b), 1, shader_stages(b.stages), nullptr});
+            group_count = std::max(group_count, uint32_t(b.group) + 1);
+        }
+        VkResult result;
         for (uint32_t group = 0; group < group_count; ++group) {
             auto& entries = bindings[group];
             std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
                 return a.binding < b.binding;
             });
-            program->dynamic_base[group] = dynamic_base;
-            dynamic_base = uint8_t(dynamic_base + program->dynamic_count[group]);
+            // Include empty sets for holes in the WGSL group indices.
             VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             set.bindingCount = uint32_t(entries.size());
             set.pBindings = entries.data();
@@ -307,7 +460,7 @@ protected:
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        info.stage.module = pipeline->program->shader;
+        info.stage.module = pipeline->program->module(kStageCompute, desc.entry);
         info.stage.pName = desc.entry;
         info.layout = pipeline->program->layout;
         VkResult result = d.vk.vkCreateComputePipelines(d.device, objects_->pipeline_cache, 1, &info,
@@ -318,29 +471,9 @@ protected:
         return true;
     }
 
-    bool on_create_bind_group(uint32_t slot, const BindGroupDesc& desc, std::string* error) override {
-        if (!healthy(error)) return false;
-        GroupObjects group;
-        group.program = objects_->programs[handle_slot(desc.program.id)];
-        for (const BindingDesc& binding : program_info(desc.program).bindings) {
-            if (binding.group != desc.group) continue;
-            const BindEntry* entry = nullptr;
-            for (uint32_t i = 0; i < desc.entry_count; ++i)
-                if (desc.entries[i].binding == binding.binding) entry = &desc.entries[i];
-            GroupEntry out;
-            out.binding = binding.binding;
-            out.type = descriptor_type(binding);
-            out.arena = entry->buffer == kArena;
-            out.buffer = out.arena ? VK_NULL_HANDLE : objects_->buffers[handle_slot(entry->buffer.id)].buffer;
-            out.offset = entry->offset;
-            out.size = entry->size;
-            if (!out.size)
-                out.size = binding.type == BindingType::Uniform ? binding.size : buffer_info(entry->buffer).size - entry->offset;
-            group.entries.push_back(out);
-        }
-        grow(objects_->groups, slot);
-        objects_->groups[slot] = std::move(group);
-        return true;
+    bool on_create_bind_group(uint32_t, const BindGroupDesc&, std::string* error) override {
+        // The core keeps the sorted entries and resolved ranges. The arena belongs to the submission.
+        return healthy(error);
     }
 
     void on_destroy(uint64_t handle) override {
@@ -358,8 +491,18 @@ protected:
             case HandleKind::Pipeline:
                 if (slot < objects_->pipelines.size()) objects_->pipelines[slot].reset();
                 break;
-            case HandleKind::BindGroup:
-                if (slot < objects_->groups.size()) objects_->groups[slot] = GroupObjects{};
+            case HandleKind::Texture:
+                objects_->graphics->images[slot].reset();
+                break;
+            case HandleKind::Sampler: {
+                auto& sampler = objects_->graphics->samplers[slot];
+                const auto& d = *objects_->device;
+                d.vk.vkDestroySampler(d.device, sampler, nullptr);
+                sampler = VK_NULL_HANDLE;
+                break;
+            }
+            case HandleKind::Readback:
+                objects_->graphics->readbacks[slot] = VulkanBuffer{};
                 break;
             default: break;
         }
@@ -367,29 +510,56 @@ protected:
 
     bool on_prepare_buffer_write(Serial last, std::string* error) override {
         if (!healthy(error)) return false;
-        if (!completed(last) && !on_wait(last)) return healthy(error);
-        return true;
+        if (!completed(last)) on_wait(last);
+        return healthy(error);
     }
     void on_write_buffer(uint32_t slot, uint64_t offset, const void* data, uint64_t size, bool) override {
         std::memcpy(static_cast<uint8_t*>(objects_->buffers[slot].mapped) + offset, data, size_t(size));
     }
-    void on_write_texture(uint32_t, const void*, uint32_t, bool) override {}
+
+    void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool) override {
+        on_poll();
+        auto& image = objects_->graphics->images[slot];
+        // The write hook is void. Refuse later uses of a failed upload until this image gets a new write.
+        auto& error = image->upload_error;
+        error.clear();
+        auto submission = begin_submission(0, &error);
+        if (!submission) return;
+        submission->upload = image;
+        const size_t row = size_t(image->extent.width) * format_bytes(image->format);
+        if (!objects_->device->allocate(submission->staging, row * image->extent.height,
+                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &error)) return;
+        auto* dst = static_cast<uint8_t*>(submission->staging.mapped);
+        const auto* src = static_cast<const uint8_t*>(data);
+        for (size_t y = 0; y < image->extent.height; ++y)
+            std::memcpy(dst + y * row, src + y * row_pitch, row);
+        submission->copy_to_image(submission->staging.buffer, 0, 0, *image);
+        queue_submission(std::move(submission), &error);
+    }
+
     void* on_mapped(uint32_t slot) override { return objects_->buffers[slot].mapped; }
 
     bool on_import_buffer(uint32_t slot, const ExternalBuffer& ext, ImportResult* result) override {
         if (!healthy(&result->reason)) return false;
         VulkanBuffer buffer;
+        result->route = Route::InPlace;
         if (ext.kind == ExternalKind::VulkanBuffer) {
             if (!objects_->device->retain_buffer(buffer, ext, &result->reason)) return false;
-        } else if (!objects_->device->import_host(buffer, ext, &result->reason)) return false;
+        } else if (!objects_->device->host_alignment ||
+                   !objects_->device->import_host(buffer, ext, &result->reason)) {
+            if (result->reason.empty()) result->reason = "the device cannot import host memory";
+            if (!objects_->graphics || !ext.allow_copy || ext.kind != ExternalKind::HostMemory) return false;
+            if (!objects_->device->allocate(buffer, ext.size, buffer_usage(ext.usage), &result->reason)) return false;
+            std::memcpy(buffer.mapped, ext.handle, size_t(ext.size));
+            result->route = Route::CopiedFromHost;
+            result->bytes_copied = ext.size;
+        }
         grow(objects_->buffers, slot);
         objects_->buffers[slot] = std::move(buffer);
-        result->route = Route::InPlace;
-        result->bytes_copied = 0;
         return true;
     }
     bool on_import_texture(uint32_t, const ExternalTexture&, ImportResult* result) override {
-        result->reason = "the headless Vulkan backend imports buffers";
+        result->reason = "the Vulkan backend imports buffers";
         return false;
     }
 
@@ -401,83 +571,43 @@ protected:
             VkResult result = d.vk.vkGetFenceStatus(d.device, submission.fence);
             if (result == VK_NOT_READY) return;
             if (result != VK_SUCCESS) { record_failure(result, "vkGetFenceStatus"); return; }
-            complete(submission.serial);
+            finish(submission);
             objects_->submissions.pop_front();
+            if (device_lost()) return;
         }
     }
 
     bool on_submit(Serial serial, const Frame& frame, Stats*, std::string* error) override {
         on_poll();
-        if (!healthy(error)) return false;
-        auto& d = *objects_->device;
+        auto submission = begin_submission(serial, error);
+        if (!submission || !prepare_frame(*submission, frame, error)) return false;
+        const auto& d = *objects_->device;
+        VkDeviceSize base = frame.arena().size;
         for (const Pass& pass : frame.passes()) {
             if (const auto* dispatch = std::get_if<DispatchPass>(&pass)) {
-                const uint32_t counts[] = {dispatch->x, dispatch->y, dispatch->z};
-                for (uint32_t axis = 0; axis < 3; ++axis)
-                    if (counts[axis] > d.properties.limits.maxComputeWorkGroupCount[axis]) {
-                        *error = "the dispatch exceeds the device workgroup limits";
-                        return false;
-                    }
-            } else if (const auto* wait = std::get_if<WaitPass>(&pass)) {
-                if (wait->sync.kind != ExternalSync::Drained) {
-                    *error = "the headless Vulkan backend requires completed external writes";
-                    return false;
-                }
+                for (Texture texture : dispatch->writes)
+                    submission->transition(image(texture), VK_IMAGE_LAYOUT_GENERAL);
+                if (!prepare_groups(*submission, *dispatch, 0, error)) return false;
+                bind(*submission, *dispatch, 0, VK_PIPELINE_BIND_POINT_COMPUTE);
+                d.vk.vkCmdDispatch(submission->command, dispatch->x, dispatch->y, dispatch->z);
+            } else if (const auto* copy = std::get_if<CopyPass>(&pass)) {
+                auto& dst = image(copy->dst);
+                const auto& src = objects_->buffers[handle_slot(copy->src.id)];
+                submission->copy_to_image(src.buffer, copy->offset, copy->row_pitch / format_bytes(dst.format), dst);
+            } else if (const auto* render = std::get_if<RenderPass>(&pass)) {
+                const auto arena = render->list.arena();
+                if (arena.size)
+                    std::memcpy(static_cast<uint8_t*>(submission->arena.mapped) + base, arena.data, arena.size);
+                if (!encode_render(*submission, render->list, base, error)) return false;
+                base += arena.size;
             } else {
-                *error = "the headless Vulkan backend submits compute passes";
-                return false;
+                continue;  // ExternalSync::Drained
             }
+            // A pass can feed any later shader, vertex or index fetch, attachment load or transfer.
+            barrier(submission->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
         }
-        auto submission = std::make_unique<Submission>();
-        submission->device = objects_->device;
-        submission->command_pool = objects_->command_pool;
-        submission->serial = serial;
-        if (frame.arena().size) {
-            if (!d.allocate(submission->arena, align_up(frame.arena().size, 4), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, error))
-                return false;
-            std::memcpy(submission->arena.mapped, frame.arena().data, frame.arena().size);
-        }
-        if (!create_descriptor_pool(*submission, frame, error)) return false;
-        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocation.commandPool = objects_->command_pool;
-        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocation.commandBufferCount = 1;
-        VkResult result = d.vk.vkAllocateCommandBuffers(d.device, &allocation, &submission->command);
-        if (result != VK_SUCCESS) { *error = result_message("vkAllocateCommandBuffers", result); return false; }
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        result = d.vk.vkBeginCommandBuffer(submission->command, &begin);
-        if (result != VK_SUCCESS) { *error = result_message("vkBeginCommandBuffer", result); return false; }
-        barrier(submission->command, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        for (const Pass& pass : frame.passes()) {
-            const auto* dispatch = std::get_if<DispatchPass>(&pass);
-            if (!dispatch) continue;
-            if (!encode_dispatch(*submission, *dispatch, error)) return false;
-            barrier(submission->command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        }
-        barrier(submission->command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-        result = d.vk.vkEndCommandBuffer(submission->command);
-        if (result != VK_SUCCESS) { *error = result_message("vkEndCommandBuffer", result); return false; }
-        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        result = d.vk.vkCreateFence(d.device, &fence, nullptr, &submission->fence);
-        if (result != VK_SUCCESS) { *error = result_message("vkCreateFence", result); return false; }
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &submission->command;
-        // Reserve queue bookkeeping before the driver can accept the command.
-        objects_->submissions.push_back(std::move(submission));
-        result = d.vk.vkQueueSubmit(d.queue, 1, &submit, objects_->submissions.back()->fence);
-        if (result != VK_SUCCESS) {
-            objects_->submissions.pop_back();
-            *error = result_message("vkQueueSubmit", result);
-            if (result == VK_ERROR_DEVICE_LOST) record_failure(result, "vkQueueSubmit");
-            return false;
-        }
-        return true;
+        return queue_submission(std::move(submission), error);
     }
 
     bool on_wait(Serial serial) override {
@@ -488,22 +618,69 @@ protected:
             VkResult result = d.vk.vkWaitForFences(d.device, 1, &submission.fence, VK_TRUE,
                                                  std::numeric_limits<uint64_t>::max());
             if (result != VK_SUCCESS) { record_failure(result, "vkWaitForFences"); return false; }
-            if (failure_ == VK_SUCCESS) complete(submission.serial);
-            else ended(submission.serial, failure_message_);
+            const bool requested = submission.serial == serial;
+            finish(submission);
             objects_->submissions.pop_front();
+            if (requested || device_lost()) break;
         }
         return failure_ == VK_SUCCESS;
     }
 
-    bool on_read_texture(Serial, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
-                         std::string* error) override {
-        *error = "the headless Vulkan backend reads mapped buffers";
+    bool on_read_texture(Serial serial, uint32_t slot, uint32_t texture, uint32_t x, uint32_t y,
+                         uint32_t width, uint32_t height, std::string* error) override {
+        auto submission = begin_submission(serial, error);
+        if (!submission) return false;
+        auto& g = *objects_->graphics;
+        auto& src = *g.images[texture];
+        grow(g.readbacks, slot);
+        auto& buffer = g.readbacks[slot];
+        const VkDeviceSize bytes = VkDeviceSize(width) * height * format_bytes(src.format);
+        if (!objects_->device->allocate(buffer, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, error)) return false;
+        submission->transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {src.aspect, 0, 0, 1};
+        copy.imageOffset = {int32_t(x), int32_t(y), 0};
+        copy.imageExtent = {width, height, 1};
+        objects_->device->vk.vkCmdCopyImageToBuffer(submission->command, src.image,
+                                                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.buffer, 1, &copy);
+        if (queue_submission(std::move(submission), error)) return true;
+        if (!device_lost()) buffer = VulkanBuffer{};
         return false;
     }
-    void on_take_readback(uint32_t, std::vector<uint8_t>*) override {}
-    uint64_t on_imgui_texture_id(uint32_t) override { return 0; }
+
+    void on_take_readback(uint32_t slot, std::vector<uint8_t>* out) override {
+        if (failure_ != VK_SUCCESS) { out->clear(); return; }
+        const auto& buffer = objects_->graphics->readbacks[slot];
+        const auto* bytes = static_cast<const uint8_t*>(buffer.mapped);
+        out->assign(bytes, bytes + buffer.size);
+    }
+
+    uint64_t on_imgui_texture_id(uint32_t slot) override {
+        if (failure_ != VK_SUCCESS) return 0;
+        auto& g = *objects_->graphics;
+        const auto& texture = g.images[slot];
+        if (!(texture->usage & kSampled) || !texture->upload_error.empty()) return 0;
+        if (texture->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            auto submission = begin_submission(0, &texture->upload_error);
+            if (!submission) return 0;
+            submission->upload = texture;
+            submission->prepare_sample(*texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (!queue_submission(std::move(submission), &texture->upload_error)) return 0;
+        }
+        return g.sink.sample(texture->view, texture->layout, texture);
+    }
 
 private:
+    Image& image(Texture texture) const { return *objects_->graphics->images[handle_slot(texture.id)]; }
+
+    bool graphics_ready(std::string* error) const {
+        if (!objects_->graphics) {
+            *error = "the headless Vulkan backend supports compute buffers";
+            return false;
+        }
+        return healthy(error);
+    }
+
     bool healthy(std::string* error) const {
         if (failure_ == VK_SUCCESS) return true;
         if (error) *error = failure_message_;
@@ -516,7 +693,7 @@ private:
         failure_message_ = result_message(operation, result);
         if (result == VK_ERROR_DEVICE_LOST)
             for (const auto& submission : objects_->submissions)
-                if (!submission->reported) {
+                if (submission->serial && !submission->reported) {
                     ended(submission->serial, failure_message_, true);
                     submission->reported = true;
                 }
@@ -531,20 +708,144 @@ private:
                                                 1, &memory, 0, nullptr, 0, nullptr);
     }
 
-    bool create_descriptor_pool(Submission& submission, const Frame& frame, std::string* error) {
+    std::unique_ptr<Submission> begin_submission(Serial serial, std::string* error) {
+        if (!healthy(error)) return {};
+        const auto& d = *objects_->device;
+        auto submission = std::make_unique<Submission>();
+        submission->device = objects_->device;
+        submission->command_pool = objects_->command_pool;
+        submission->serial = serial;
+        VkCommandBufferAllocateInfo allocation{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocation.commandPool = objects_->command_pool;
+        allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocation.commandBufferCount = 1;
+        VkResult result = d.vk.vkAllocateCommandBuffers(d.device, &allocation, &submission->command);
+        if (result != VK_SUCCESS) { *error = result_message("vkAllocateCommandBuffers", result); return {}; }
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        result = d.vk.vkBeginCommandBuffer(submission->command, &begin);
+        if (result != VK_SUCCESS) { *error = result_message("vkBeginCommandBuffer", result); return {}; }
+        // Include earlier UI reads on this queue before an image can become a target again.
+        barrier(submission->command, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+        if (serial && caps().has(kCapTimestamps)) {
+            VkQueryPoolCreateInfo pool{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            pool.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            pool.queryCount = 2;
+            result = d.vk.vkCreateQueryPool(d.device, &pool, nullptr, &submission->timestamps);
+            if (result != VK_SUCCESS) { *error = result_message("vkCreateQueryPool", result); return {}; }
+            d.vk.vkCmdResetQueryPool(submission->command, submission->timestamps, 0, pool.queryCount);
+            d.vk.vkCmdWriteTimestamp(submission->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submission->timestamps, 0);
+        }
+        return submission;
+    }
+
+    bool queue_submission(std::unique_ptr<Submission> submission, std::string* error) {
+        const auto& d = *objects_->device;
+        for (const auto& [texture, layout] : submission->layouts) {
+            if (!texture->upload_error.empty()) { *error = texture->upload_error; return false; }
+            if ((texture->usage & kSampled) && layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                submission->transition(*texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        barrier(submission->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+        if (submission->timestamps)
+            d.vk.vkCmdWriteTimestamp(submission->command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                     submission->timestamps, 1);
+        VkResult result = d.vk.vkEndCommandBuffer(submission->command);
+        if (result != VK_SUCCESS) { *error = result_message("vkEndCommandBuffer", result); return false; }
+        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        result = d.vk.vkCreateFence(d.device, &fence, nullptr, &submission->fence);
+        if (result != VK_SUCCESS) { *error = result_message("vkCreateFence", result); return false; }
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &submission->command;
+        // Reserve queue bookkeeping before the driver can accept the command.
+        objects_->submissions.push_back(std::move(submission));
+        auto& queued = *objects_->submissions.back();
+        result = d.vk.vkQueueSubmit(d.queue, 1, &submit, queued.fence);
+        if (result != VK_SUCCESS) {
+            *error = result_message("vkQueueSubmit", result);
+            if (result == VK_ERROR_DEVICE_LOST) {
+                // Vulkan treats this as pending for object lifetime. The core refused the serial.
+                queued.serial = 0;
+                record_failure(result, "vkQueueSubmit");
+            } else {
+                objects_->submissions.pop_back();
+            }
+            return false;
+        }
+        for (const auto& [texture, layout] : queued.layouts) texture->layout = layout;
+        return true;
+    }
+
+    void finish(const Submission& submission) {
+        if (!submission.serial || submission.reported) return;
+        if (failure_ != VK_SUCCESS) {
+            ended(submission.serial, failure_message_, device_lost());
+            return;
+        }
+        if (!submission.timestamps) { complete(submission.serial); return; }
+        const auto& d = *objects_->device;
+        uint64_t ticks[2]{};
+        VkResult result = d.vk.vkGetQueryPoolResults(d.device, submission.timestamps, 0, 2, sizeof(ticks),
+                                                   ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+        if (result == VK_ERROR_DEVICE_LOST) { record_failure(result, "vkGetQueryPoolResults"); return; }
+        if (result != VK_SUCCESS) {
+            ended(submission.serial, result_message("vkGetQueryPoolResults", result));
+            return;
+        }
+        const auto bits = objects_->graphics->family.timestampValidBits;
+        const uint64_t mask = UINT64_MAX >> (std::numeric_limits<uint64_t>::digits - bits);
+        const uint64_t delta = (ticks[1] - ticks[0]) & mask;
+        const std::chrono::duration<double, std::nano> ns(double(delta) * d.properties.limits.timestampPeriod);
+        complete(submission.serial, std::chrono::duration<double, std::milli>(ns).count());
+    }
+
+    bool prepare_frame(Submission& submission, const Frame& frame, std::string* error) {
+        auto& d = *objects_->device;
         std::map<VkDescriptorType, uint64_t> counts;
-        uint64_t sets = 0;
+        // The core pads each arena to kUniformAlign. Put its base in the descriptor and keep
+        // the caller's dynamic offsets relative to that arena, including on a reused group.
+        auto count_groups = [&](const auto& op, VkDeviceSize base) {
+            const auto& layout = *pipeline_info(op.pipeline).layout;
+            for (uint32_t g = 0; g < kMaxBindGroups; ++g) {
+                if (!(layout.group_mask & (1u << g))) continue;
+                const BindGroup group = op.groups[g];
+                if (!submission.sets.try_emplace({group.id, base}, VK_NULL_HANDLE).second) continue;
+                for (const auto& binding : bind_group_info(group).layout)
+                    ++counts[descriptor_type(binding)];
+            }
+        };
+        VkDeviceSize total = frame.arena().size;
         for (const Pass& pass : frame.passes()) {
-            const auto* dispatch = std::get_if<DispatchPass>(&pass);
-            if (!dispatch) continue;
-            const auto& pipeline = *objects_->pipelines[handle_slot(dispatch->pipeline.id)];
-            for (uint32_t group = 0; group < kMaxBindGroups; ++group) {
-                if (!(pipeline.program->group_mask & (1u << group))) continue;
-                ++sets;
-                for (const auto& entry : objects_->groups[handle_slot(dispatch->groups[group].id)].entries)
-                    ++counts[entry.type];
+            if (const auto* dispatch = std::get_if<DispatchPass>(&pass)) {
+                const uint32_t workgroups[] = {dispatch->x, dispatch->y, dispatch->z};
+                for (uint32_t axis = 0; axis < std::size(workgroups); ++axis)
+                    if (workgroups[axis] > d.properties.limits.maxComputeWorkGroupCount[axis]) {
+                        *error = "the dispatch exceeds the device workgroup limits";
+                        return false;
+                    }
+                count_groups(*dispatch, 0);
+            } else if (const auto* wait = std::get_if<WaitPass>(&pass)) {
+                if (wait->sync.kind != ExternalSync::Drained) {
+                    *error = "the Vulkan backend requires completed external writes";
+                    return false;
+                }
+            } else if (!objects_->graphics) {
+                *error = "the headless Vulkan backend submits compute passes";
+                return false;
+            } else if (const auto* render = std::get_if<RenderPass>(&pass)) {
+                for (const DrawRecord& draw : render->list.records()) count_groups(draw, total);
+                total += render->list.arena().size;
             }
         }
+        if (total) {
+            if (!d.allocate(submission.arena, total, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, error)) return false;
+            if (frame.arena().size) std::memcpy(submission.arena.mapped, frame.arena().data, frame.arena().size);
+        }
+        const auto sets = submission.sets.size();
         if (!sets) return true;
         if (sets > UINT32_MAX) { *error = "too many descriptor sets in one submission"; return false; }
         std::vector<VkDescriptorPoolSize> sizes;
@@ -556,47 +857,185 @@ private:
         pool.maxSets = uint32_t(sets);
         pool.poolSizeCount = uint32_t(sizes.size());
         pool.pPoolSizes = sizes.data();
-        const auto& d = *objects_->device;
         VkResult result = d.vk.vkCreateDescriptorPool(d.device, &pool, nullptr, &submission.descriptors);
         if (result != VK_SUCCESS) { *error = result_message("vkCreateDescriptorPool", result); return false; }
         return true;
     }
 
-    bool encode_dispatch(Submission& submission, const DispatchPass& dispatch, std::string* error) {
+    // A storage image can also have a sampled binding. GENERAL is valid for both descriptors.
+    static VkImageLayout binding_layout(const Image& texture) {
+        return texture.usage & kStorageTex ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    template <class Op>
+    bool prepare_groups(Submission& submission, const Op& op, VkDeviceSize base, std::string* error) {
         const auto& d = *objects_->device;
-        const auto& pipeline = *objects_->pipelines[handle_slot(dispatch.pipeline.id)];
-        const auto& program = *pipeline.program;
-        d.vk.vkCmdBindPipeline(submission.command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.pipeline);
-        for (uint32_t group = 0; group < kMaxBindGroups; ++group) {
-            if (!(program.group_mask & (1u << group))) continue;
-            const auto& bindings = objects_->groups[handle_slot(dispatch.groups[group].id)].entries;
+        const auto& program = *objects_->pipelines[handle_slot(op.pipeline.id)]->program;
+        const auto& layout = *pipeline_info(op.pipeline).layout;
+        for (uint32_t g = 0; g < kMaxBindGroups; ++g) {
+            if (!(layout.group_mask & (1u << g))) continue;
+            const auto& group = bind_group_info(op.groups[g]);
+            // Do all image transitions outside the render pass, even when the set already exists.
+            for (size_t i = 0; i < group.entries.size(); ++i) {
+                const auto type = group.layout[i].type;
+                if (type == BindingType::StorageTexture) {
+                    submission.transition(image(group.entries[i].texture), VK_IMAGE_LAYOUT_GENERAL);
+                } else if (type == BindingType::Texture || type == BindingType::UintTexture) {
+                    auto& texture = image(group.entries[i].texture);
+                    submission.prepare_sample(texture, binding_layout(texture));
+                }
+            }
+            auto& set = submission.sets.at({op.groups[g].id, base});
+            if (set) continue;
             VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
             allocation.descriptorPool = submission.descriptors;
             allocation.descriptorSetCount = 1;
-            allocation.pSetLayouts = &program.groups[group];
-            VkDescriptorSet set = VK_NULL_HANDLE;
+            allocation.pSetLayouts = &program.groups[g];
             VkResult result = d.vk.vkAllocateDescriptorSets(d.device, &allocation, &set);
             if (result != VK_SUCCESS) { *error = result_message("vkAllocateDescriptorSets", result); return false; }
-            std::vector<VkDescriptorBufferInfo> buffers(bindings.size());
-            std::vector<VkWriteDescriptorSet> writes(bindings.size());
-            for (size_t i = 0; i < bindings.size(); ++i) {
-                const GroupEntry& binding = bindings[i];
-                buffers[i].buffer = binding.arena ? submission.arena.buffer : binding.buffer;
-                buffers[i].offset = binding.offset;
-                buffers[i].range = binding.size;
-                writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[i].dstSet = set;
-                writes[i].dstBinding = binding.binding;
-                writes[i].descriptorCount = 1;
-                writes[i].descriptorType = binding.type;
-                writes[i].pBufferInfo = &buffers[i];
+            VkDescriptorBufferInfo buffers[kMaxBindingsPerGroup]{};
+            VkDescriptorImageInfo images[kMaxBindingsPerGroup]{};
+            VkWriteDescriptorSet writes[kMaxBindingsPerGroup]{};
+            for (size_t i = 0; i < group.entries.size(); ++i) {
+                const auto& entry = group.entries[i];
+                const auto& binding = group.layout[i];
+                auto& write = writes[i];
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.dstSet = set;
+                write.dstBinding = entry.binding;
+                write.descriptorCount = 1;
+                write.descriptorType = descriptor_type(binding);
+                if (is_buffer_binding(binding.type)) {
+                    const bool arena = entry.buffer == kArena;
+                    buffers[i].buffer = arena ? submission.arena.buffer : objects_->buffers[handle_slot(entry.buffer.id)].buffer;
+                    buffers[i].offset = arena ? base : entry.offset;
+                    buffers[i].range = entry.size;
+                    write.pBufferInfo = &buffers[i];
+                } else {
+                    if (binding.type == BindingType::Sampler) {
+                        images[i].sampler = objects_->graphics->samplers[handle_slot(entry.sampler.id)];
+                    } else {
+                        const auto& texture = image(entry.texture);
+                        images[i].imageView = texture.view;
+                        images[i].imageLayout = binding_layout(texture);
+                    }
+                    write.pImageInfo = &images[i];
+                }
             }
-            d.vk.vkUpdateDescriptorSets(d.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
-            d.vk.vkCmdBindDescriptorSets(submission.command, VK_PIPELINE_BIND_POINT_COMPUTE, program.layout,
-                                         group, 1, &set, program.dynamic_count[group],
-                                         dispatch.dynamic_offsets + program.dynamic_base[group]);
+            d.vk.vkUpdateDescriptorSets(d.device, uint32_t(group.entries.size()), writes, 0, nullptr);
         }
-        d.vk.vkCmdDispatch(submission.command, dispatch.x, dispatch.y, dispatch.z);
+        return true;
+    }
+
+    template <class Op>
+    void bind(const Submission& submission, const Op& op, VkDeviceSize base, VkPipelineBindPoint point) {
+        const auto& vk = objects_->device->vk;
+        const auto& pipeline = *objects_->pipelines[handle_slot(op.pipeline.id)];
+        const auto& layout = *pipeline_info(op.pipeline).layout;
+        vk.vkCmdBindPipeline(submission.command, point, pipeline.pipeline);
+        for (uint32_t g = 0; g < kMaxBindGroups; ++g) {
+            if (!(layout.group_mask & (1u << g))) continue;
+            const auto& set = submission.sets.at({op.groups[g].id, base});
+            vk.vkCmdBindDescriptorSets(submission.command, point, pipeline.program->layout, g, 1, &set,
+                                       layout.group_dynamic[g], op.dynamic_offsets + layout.dynamic_base[g]);
+        }
+    }
+
+    bool encode_render(Submission& submission, const DrawList& list, VkDeviceSize base, std::string* error) {
+        const auto& d = *objects_->device;
+        const auto& target = list.target();
+        if (target.id == target.color) {
+            *error = "color and pick attachments require separate images";
+            return false;
+        }
+        for (const auto& draw : list.records()) {
+            if (!prepare_groups(submission, draw, base, error)) return false;
+            if (!draw.index_buffer || !draw.count || !draw.instance_count) continue;
+            if (draw.first_vertex > uint32_t(INT32_MAX)) {
+                *error = "the base vertex exceeds the Vulkan signed vertex offset";
+                return false;
+            }
+            // The core cannot derive the vertex range from GPU indices. Vulkan still requires
+            // the start of each bound stream to be inside its buffer.
+            const auto& desc = pipeline_info(draw.pipeline).desc;
+            for (uint32_t i = 0; i < desc.vertex_layout_count; ++i) {
+                if (desc.vertex_layouts[i].attribute_count &&
+                    draw.vertex[i].offset >= buffer_info(draw.vertex[i].buffer).size) {
+                    *error = "the vertex offset is outside the buffer";
+                    return false;
+                }
+            }
+        }
+        auto& color = image(target.color);
+        const uint32_t width = color.extent.width, height = color.extent.height;
+        VkRenderPass pass = objects_->graphics->render_pass(color.format, bool(target.id), bool(target.depth),
+                                                            target.clear, error);
+        if (!pass) return false;
+        VkImageView views[3]{};
+        VkClearValue clears[3]{};
+        uint32_t count = 0;
+        auto attach = [&](Image& texture, VkImageLayout layout) {
+            submission.transition(texture, layout);
+            views[count++] = texture.view;
+        };
+        attach(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (color.format == Format::RGBA8Unorm || color.format == Format::BGRA8Unorm || color.format == Format::R8Unorm) {
+            for (uint32_t i = 0; i < 4; ++i)
+                clears[0].color.float32[i] = float((target.clear_rgba >> (8 * i)) & 0xffu) / 255.0f;
+        }
+        if (target.id) attach(image(target.id), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        if (target.depth) {
+            clears[count].depthStencil.depth = 1.0f;
+            attach(image(target.depth), VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        }
+        VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        info.renderPass = pass;
+        info.attachmentCount = count;
+        info.pAttachments = views;
+        info.width = width;
+        info.height = height;
+        info.layers = 1;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkResult result = d.vk.vkCreateFramebuffer(d.device, &info, nullptr, &framebuffer);
+        if (result != VK_SUCCESS) { *error = result_message("vkCreateFramebuffer", result); return false; }
+        submission.framebuffers.push_back(framebuffer);
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = pass;
+        begin.framebuffer = framebuffer;
+        begin.renderArea.extent = {width, height};
+        begin.clearValueCount = count;
+        begin.pClearValues = clears;
+        const auto command = submission.command;
+        d.vk.vkCmdBeginRenderPass(command, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        // Both Naga paths keep WGSL clip space. Flip Y here, with picks and scissors in top-first pixels.
+        const VkViewport viewport{0, float(height), float(width), -float(height), 0, 1};
+        d.vk.vkCmdSetViewport(command, 0, 1, &viewport);
+        for (const auto& draw : list.records()) {
+            const uint32_t x = std::min<uint32_t>(draw.scissor[0], width);
+            const uint32_t y = std::min<uint32_t>(draw.scissor[1], height);
+            const VkRect2D scissor{{int32_t(x), int32_t(y)},
+                                   {std::min<uint32_t>(draw.scissor[2], width - x),
+                                    std::min<uint32_t>(draw.scissor[3], height - y)}};
+            if (!scissor.extent.width || !scissor.extent.height || !draw.count || !draw.instance_count) continue;
+            d.vk.vkCmdSetScissor(command, 0, 1, &scissor);
+            bind(submission, draw, base, VK_PIPELINE_BIND_POINT_GRAPHICS);
+            const auto& desc = pipeline_info(draw.pipeline).desc;
+            for (uint32_t i = 0; i < desc.vertex_layout_count; ++i) {
+                if (!desc.vertex_layouts[i].attribute_count) continue;
+                const auto& binding = draw.vertex[i];
+                const auto& buffer = objects_->buffers[handle_slot(binding.buffer.id)];
+                d.vk.vkCmdBindVertexBuffers(command, i, 1, &buffer.buffer, &binding.offset);
+            }
+            if (draw.index_buffer) {
+                const auto& indices = objects_->buffers[handle_slot(draw.index_buffer.id)];
+                d.vk.vkCmdBindIndexBuffer(command, indices.buffer, draw.index_offset, VK_INDEX_TYPE_UINT32);
+                d.vk.vkCmdDrawIndexed(command, draw.count, draw.instance_count, 0, int32_t(draw.first_vertex),
+                                      draw.first_instance);
+            } else {
+                d.vk.vkCmdDraw(command, draw.count, draw.instance_count, draw.first_vertex, draw.first_instance);
+            }
+        }
+        d.vk.vkCmdEndRenderPass(command);
         return true;
     }
 
@@ -615,6 +1054,22 @@ std::unique_ptr<Backend> make_vulkan_backend(std::shared_ptr<VulkanDevice> devic
         return {};
     }
     auto backend = std::make_unique<VulkanBackend>(std::move(device));
+    if (!backend->initialize(error)) return {};
+    return backend;
+}
+
+std::unique_ptr<Backend> make_vulkan_graphics(std::shared_ptr<VulkanDevice> device,
+                                              VulkanTextureSink& textures, std::string* error) {
+    std::string ignored;
+    if (!error) error = &ignored;
+    if (!device || !device->instance || !device->physical || !device->device || !device->queue ||
+        device->properties.apiVersion < VK_API_VERSION_1_1) {
+        *error = "Vulkan graphics requires a Vulkan 1.1 device and queue";
+        return {};
+    }
+    auto graphics = std::make_unique<Graphics>(*device, textures);
+    if (!graphics->initialize(error)) return {};
+    auto backend = std::make_unique<VulkanBackend>(std::move(device), std::move(graphics));
     if (!backend->initialize(error)) return {};
     return backend;
 }
