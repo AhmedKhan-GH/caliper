@@ -11,6 +11,7 @@ import torch
 
 import caliper
 from caliper._env_gen import CALIPER_DATA_DIR, CALIPER_TEST_RUN
+from mps_hold import mps_hold as mps_hold
 
 
 def mps_available() -> bool:
