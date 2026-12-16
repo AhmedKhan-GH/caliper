@@ -178,6 +178,8 @@ class Where:
         i = f.index("area")
         self.area = [float(v) for v in f[i + 1:i + 5]]
         self.scale = float(f[f.index("scale") + 1])
+        i = f.index("display")
+        self.display = np.array([float(v) for v in f[i + 1:i + 3]])
         t = f.index("target")
         self.target = np.array([float(v) for v in f[t + 1:t + 4]])
         self.distance = float(f[f.index("distance") + 1])
@@ -195,7 +197,11 @@ class Where:
         ce, se = math.cos(self.elevation), math.sin(self.elevation)
         return (a * math.cos(self.azimuth) + b * math.sin(self.azimuth)) * ce + u * se
 
-    def pixel(self, p, frame_scale: float):
+    def capture_scale(self, img):
+        """Pixels per logical point in the actual capture on each axis."""
+        return np.array([img.shape[1], img.shape[0]]) / self.display
+
+    def pixel(self, p, frame_scale):
         """The frame pixel (x, y) where world point p is drawn."""
         eye = self.target + self.direction() * self.distance
         fwd = (self.target - eye) / np.linalg.norm(self.target - eye)
@@ -208,7 +214,7 @@ class Where:
         f = 1.0 / math.tan(self.fovy / 2)
         nx, ny = f / aspect * xv / -zv, f * yv / -zv
         ax, ay, aw, ah = self.area
-        return ((ax + (nx * 0.5 + 0.5) * aw) * frame_scale, (ay + (0.5 - ny * 0.5) * ah) * frame_scale)
+        return ((ax + (nx * 0.5 + 0.5) * aw) * frame_scale[0], (ay + (0.5 - ny * 0.5) * ah) * frame_scale[1])
 
 
 def near(img, xy, rgb, tol, r=1):
@@ -435,8 +441,8 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         png = app.capture()
         keep("scene-view-app.png", png)
         img = read_png(png)
-        k = img.shape[1] / WINDOW[0]                                   # framebuffer pixels per point
-        ax, ay, aw, ah = (v * k for v in where.area)
+        k = where.capture_scale(img)
+        ax, ay, aw, ah = where.area * np.tile(k, 2)
         area = img[int(ay):int(ay + ah), int(ax):int(ax + aw)]
         assert (area != area[0, 0]).any(), "the scene view is blank"
 
@@ -466,9 +472,11 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         positions, tri, values = surface(shift=2.5)
         assert scene.mesh("surface", positions, tri, values=values, cmap="viridis", vmin=VMIN, vmax=VMAX)
         sub.wait_updates({"surface"})
-        app.where("landscape", reports=2)
+        where = Where(app.where("landscape", reports=2))
         png = app.capture()
         img = read_png(png)
+        k = where.capture_scale(img)
+        centre = where.pixel([0.0, 0.0, float(height(torch.tensor(0.0), torch.tensor(0.0)))], k)
         ok, got = near(img, centre, floor_colour(2.5), 1)
         keep("scene-view-update.png", png)
         assert ok, f"surface centre after the update: {got}, expected {floor_colour(2.5)}"
