@@ -6,8 +6,9 @@ from itertools import chain
 import math
 from pathlib import Path
 import unittest
+from unittest.mock import Mock, call
 
-from stroke_evidence_live_pen import ui_script
+from stroke_evidence_live_pen import STOCK_ARGS, WINDOW_SIZE, ui_script, wait_stock_run
 from stroke_evidence_proof import (
     DRAG_POINTS, DRAG_STEPS, LUT, RELEASE_POINT, SERIES, SLOTS, THEME, Marks, ProofError, centered_ink,
     bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, motion_pair, stroke_events,
@@ -134,6 +135,9 @@ class MotionProofTests(unittest.TestCase):
         for comparison in (None, "solo", "stock"):
             with self.subTest(comparison=comparison):
                 steps = ui_script(comparison, work).split("; ")
+                for phase in ("live", "finished"):
+                    go = steps.index(f"wait-file {work}/{phase}-go")
+                    self.assertEqual(steps[go + 1:go + 3], ["pen ready", f"pen {phase}"])
                 markers = [s for s in steps if s.startswith(("touch ", "wait-file "))]
                 self.assertEqual(markers, [
                     f"touch {work}/booted", f"wait-file {work}/live-go", f"wait-file {work}/live-settled",
@@ -143,6 +147,23 @@ class MotionProofTests(unittest.TestCase):
         for invalid in ("relative", "/private/pen run", "/private/pen;quit"):
             with self.assertRaises(ProofError):
                 ui_script(None, Path(invalid))
+
+    def test_live_stroke_waits_for_the_first_attached_checkpoint(self):
+        run = dict(id="model", script="mnist.py", args=STOCK_ARGS, managed=True, state="running", attached=True)
+        trace, session = Mock(), Mock()
+        trace.app.poll.return_value = None
+        session.call.side_effect = [
+            {"runs": [dict(run, attached=False, step=1)]}, {"cursor": 1},
+            {"runs": [dict(run, step=None)]}, {"cursor": 2},
+            {"runs": [dict(run, step=0)]}, {"cursor": 3},
+            {"runs": [dict(run, step=1)]},
+        ]
+        self.assertEqual(wait_stock_run(trace, session, "running"), "model")
+        self.assertEqual(session.call.call_args_list, [
+            call("run_list"), call("events_wait", {"cursor": 0}),
+            call("run_list"), call("events_wait", {"cursor": 1}),
+            call("run_list"), call("events_wait", {"cursor": 2}), call("run_list"),
+        ])
 
     def test_stale_b_under_c_after_real_early_change(self):
         verified = {}
@@ -279,13 +300,16 @@ class MotionProofTests(unittest.TestCase):
             motion_pair(samples, 10, 18, 1)
 
     def test_original_cadence_and_distinct_release(self):
-        rect = (0, 0, 450, 450)
+        self.assertEqual(WINDOW_SIZE, "1728x1080")
+        rect = (0, 56, 374, 822)
         points = [expected_pointer(rect, p) for p in DRAG_POINTS]
+        self.assertEqual(points[0], (90, 171))
         release = list(expected_pointer(rect, RELEASE_POINT))
+        pad = {"rect": rect, "canvases": {"digit_pad": (24, 152, 326, 326)}}
         frames = [
             {"frame": 1, "events": []},
             {"frame": 2, "events": [["move", *points[0]], ["button", 0, True]],
-             "pointer": points[0], "panels": {"draw_pad": {"rect": rect}}},
+             "pointer": points[0], "panels": {"draw_pad": pad}},
         ]
         for leg, (start, end) in enumerate(zip(points, points[1:])):
             for step in range(1, DRAG_STEPS + 1):
@@ -293,6 +317,11 @@ class MotionProofTests(unittest.TestCase):
                 frames.append({"frame": 2 + leg * DRAG_STEPS + step, "events": [["move", *move]]})
         frames.append({"frame": 2 * DRAG_STEPS + 4, "events": [["move", *release], ["button", 0, False]]})
         self.assertEqual(stroke_events(frames), (2, 48, 92, 94, release))
+        missed = copy.deepcopy(frames)
+        missed[1].update(pointer=(75, 150), events=[["move", 75, 150], ["button", 0, True]])
+        missed[1]["panels"]["draw_pad"] = {"rect": (0, 56, 312, 672), "canvases": {"digit_pad": (18, 152, 276, 276)}}
+        with self.assertRaisesRegex(ProofError, "missed the Digit Canvas"):
+            stroke_events(missed)
         without_release_move = copy.deepcopy(frames)
         without_release_move[-1]["events"] = [["button", 0, False]]
         with self.assertRaisesRegex(ProofError, "same frame"):

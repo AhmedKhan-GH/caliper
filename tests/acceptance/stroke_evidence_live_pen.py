@@ -28,7 +28,9 @@ SUITE = "caliper_stroke_evidence_live_pen_acceptance"
 STOCK_STEPS = 400
 STOCK_ARGS = ["--mode", "app", "--lr", "0.1", "--probe-every", "2", "--steps", "400", "--seed", "1"]
 STOCK_TABS = ["class_separation", "decision_boundary", "digit_occlusion", "spatial_robustness", "stroke_evidence"]
-WINDOW_SIZE = "1440x900"
+# The recorded gesture used 1440 by 900 logical units. The stock DesktopZoom
+# factor is 1.2 window points per logical unit.
+WINDOW_SIZE = "1728x1080"
 EVAL_EVENTS = ("pen.queue", "pen.send", "pen.receive", "pen.checkpoint", "pen.full", "pen.sync.full",
                "pen.occlusion", "pen.sync.occlusion", "pen.copy", "pen.stage", "pen.sender", "pen.receiver", "pen.ready")
 
@@ -53,7 +55,7 @@ def ui_script(comparison, work):
     release_x, release_y = RELEASE_POINT
     for phase in ("live", "finished"):
         script += [
-            f"wait-file {work / (phase + '-go')}", f"pen {phase}",
+            f"wait-file {work / (phase + '-go')}", "pen ready", f"pen {phase}",
             f"drag {a} to {b} then {c} steps {DRAG_STEPS} hold",
             f"release {panel} {release_x} {release_y}", "leave",
             f"wait-file {work / (phase + '-settled')}", "pen off",
@@ -256,7 +258,10 @@ def wait_stock_run(trace, session, state, run_id=None):
             raise ProofError("the attached stock model changed")
         if run["state"] in ("error", "failed", "stopped") or state == "running" and run["state"] == "finished":
             raise ProofError(f"the stock model did not enter {state}")
-        if run["state"] == state and (state != "finished" or run.get("step") == STOCK_STEPS):
+        # ModelRunner can report running as soon as the connection opens.
+        # The recorded stroke starts after the first training checkpoint.
+        step = run.get("step") or 0
+        if run["state"] == state and (step == STOCK_STEPS if state == "finished" else step >= 1):
             return run["id"]
         if run["state"] == "finished":
             raise ProofError("the stock training run did not complete all 400 steps")

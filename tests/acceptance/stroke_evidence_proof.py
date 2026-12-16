@@ -186,7 +186,15 @@ def stroke_events(frames):
         raise ProofError("missing press, original two-leg cadence or release")
     if frames[0]["frame"] >= press["frame"]:
         raise ProofError("the trace must begin before the press")
-    rect = press["panels"]["draw_pad"]["rect"]
+    pad = press["panels"].get("draw_pad", {})
+    canvas_rect = pad.get("canvases", {}).get("digit_pad")
+    if not canvas_rect:
+        raise ProofError("the press has no displayed Digit Canvas")
+    x, y, w, h = canvas_rect
+    px, py = press["pointer"]
+    if not (x <= px < x + w and y <= py < y + h):
+        raise ProofError("the recorded press missed the Digit Canvas")
+    rect = pad["rect"]
     start, turn, end = [expected_pointer(rect, point) for point in DRAG_POINTS]
     if tuple(press["pointer"]) != start or tuple(endpoint) != expected_pointer(rect, RELEASE_POINT):
         raise ProofError("the press or release differs from the recorded gesture setup")
