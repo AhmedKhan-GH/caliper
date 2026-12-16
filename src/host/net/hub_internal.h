@@ -259,6 +259,7 @@ struct Session {
     std::set<std::string> text_params;
     std::map<std::string, SelectionState> selections;
     std::map<uint32_t, ControlRoute> routes;
+    size_t evaluation_replies_waiting = 0;
     uint32_t next_control = 1;
     // 3.2 draft. `controls_plain` is `controls` without the key "interventions",
     // for viewers that did not announce it; null when `controls` has no such key

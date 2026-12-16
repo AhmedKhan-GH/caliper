@@ -131,8 +131,6 @@ void Hub::Impl::detach_all(Peer& p) {
     // The views, controls, state, selections and draw halves of the session it leaves are not sent.
     p.pending_views = false;
     p.sent_views_revision = 0;
-    p.controls_waiting -= p.evaluation_replies.size();
-    p.evaluation_replies.clear();
     p.pending_controls.reset();
     p.sent_points_rev = 0;
     p.pending_controls_rev = 0;
@@ -146,6 +144,7 @@ void Hub::Impl::detach_all(Peer& p) {
     auto it = sessions.find(p.attached);
     if (it != sessions.end()) {
         it->second.viewers.erase(p.conn);
+        it->second.evaluation_replies_waiting -= p.evaluation_replies.size();
         auto& routes = it->second.routes;
         for (auto rt = routes.begin(); rt != routes.end();) {
             if (rt->second.viewer == p.conn && !rt->second.evaluation_view.empty()) {
@@ -156,6 +155,8 @@ void Hub::Impl::detach_all(Peer& p) {
             }
         }
     }
+    p.controls_waiting -= p.evaluation_replies.size();
+    p.evaluation_replies.clear();
     p.attached.clear();
 }
 
@@ -723,7 +724,7 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
                    : "a viewer announces the capability 'interventions' before it sends intervene");
         return;
     }
-    if (p.controls_waiting >= kMaxControlsWaiting || s->routes.size() >= kMaxRoutes) {
+    if (p.controls_waiting >= kMaxControlsWaiting || s->routes.size() + s->evaluation_replies_waiting >= kMaxRoutes) {
         refuse(CALIPER_NET_ERR_LIMIT, "too many controls wait for the producer's answer");
         return;
     }

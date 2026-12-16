@@ -459,6 +459,11 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
     auto it = s.routes.find(m.request_id);
     if (it == s.routes.end()) return;
     ControlRoute route = it->second;
+    if (!route.evaluation_view.empty() && m.op != route.op) {
+        s.routes.erase(it);
+        answer_route(route, CALIPER_NET_ERR_BAD_REQUEST, "the producer returned the wrong control operation");
+        return;
+    }
     const bool queued = m.status == CALIPER_NET_STATUS_QUEUED;
     if (queued) {
         it->second.deadline_ms = monotonic_ms() + kQueuedWaitMs;
@@ -480,6 +485,7 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
         if (!v.closing) {
             if (v.sent_views_revision != s.views_revision) v.pending_views = true;
             v.evaluation_replies.push_back({std::move(route), std::move(r), s.producer, offer->second.id});
+            ++s.evaluation_replies_waiting;
             v.dirty = true;
         } else {
             --v.controls_waiting;
@@ -612,7 +618,9 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     std::vector<uint64_t> gone;
     for (auto& kv : s.channels) {
         auto vi = index.find(kv.second.view);
-        if (vi == index.end() || vi->second.id != kv.second.view_id) gone.push_back(kv.first);
+        if (vi == index.end() || vi->second.id != kv.second.view_id ||
+            (s.eval_full_occlude_cap && is_owned_single_eval(kv.second.view) && vi->second.kind != kv.second.kind))
+            gone.push_back(kv.first);
     }
     for (uint64_t id : gone) destroy_channel(s, id);
     for (auto it = s.series.begin(); it != s.series.end();) {
@@ -804,7 +812,8 @@ void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire:
     if (it == s.by_up_sub.end()) return;
     Channel* ch = channel(s, it->second);
     if (!ch || r.frame.sections.empty()) return;
-    if (s.eval_full_occlude_cap && is_owned_single_eval(ch->view) && (m.view != ch->view || m.kind != ch->kind))
+    if (s.eval_full_occlude_cap && (is_owned_single_eval(ch->view) || is_owned_single_eval(m.view)) &&
+        (m.view != ch->view || m.kind != ch->kind))
         return;
     auto snap = std::make_shared<Snap>();
     snap->frame = std::move(buf);

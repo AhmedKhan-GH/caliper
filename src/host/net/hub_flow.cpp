@@ -122,10 +122,12 @@ void Hub::Impl::offer_draw_half(Peer& p, const std::string& id, const SharedByte
 void Hub::Impl::flush_meta(Peer& p) {
     if (p.closing || !server.is_open(p.conn)) return;
     if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+    const bool required = !p.evaluation_replies.empty();
     if (p.pending_sessions) {
         std::vector<uint8_t> b;
         if (wire::encode(sessions_msg(), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
                 ++c.backpressured;
                 return;
             }
@@ -136,7 +138,6 @@ void Hub::Impl::flush_meta(Peer& p) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         std::vector<uint8_t> b;
         const Session* s = session_of(p);
-        const bool required = !p.evaluation_replies.empty();
         if (wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
                 if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
@@ -201,7 +202,7 @@ void Hub::Impl::flush_meta(Peer& p) {
 // VIEWS coalesces under load. Check that its latest list still contains the
 // exact offer before forwarding a success that waited behind it.
 bool Hub::Impl::flush_evaluation_replies(Peer& p) {
-    const Session* s = session_of(p);
+    Session* s = session_of(p);
     while (!p.evaluation_replies.empty()) {
         const EvaluationReply& pending = p.evaluation_replies.front();
         const ViewInfo* offer = nullptr;
@@ -227,6 +228,7 @@ bool Hub::Impl::flush_evaluation_replies(Peer& p) {
             ++c.control_replies;
         }
         p.evaluation_replies.pop_front();
+        if (s) --s->evaluation_replies_waiting;
         if (p.closing) return false;
     }
     return true;
@@ -396,7 +398,7 @@ void Hub::Impl::pump(Peer& p, uint64_t now) {
 void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     if (has_pending_meta(p)) {
         flush_meta(p);   // control, views, sessions, and draw halves before data/resources
-        if (has_pending_meta(p)) return;
+        if (p.closing || has_pending_meta(p)) return;
     }
     if (p.in_flight) return;
     Session* s = session_of(p);

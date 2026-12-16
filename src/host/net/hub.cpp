@@ -534,7 +534,7 @@ void Hub::Impl::publish(bool force) {
     st.retained_control_bytes = meta_bytes;
     st.retained_scene_bytes = scene_bytes;
     st.retained_resource_bytes = resource_bytes;
-    for (auto& kv : sessions) st.controls_waiting += kv.second.routes.size();
+    for (auto& kv : sessions) st.controls_waiting += kv.second.routes.size() + kv.second.evaluation_replies_waiting;
     const DoorStats& d = door->stats();
     st.refused_host = d.refused_host;
     st.refused_origin = d.refused_origin;
