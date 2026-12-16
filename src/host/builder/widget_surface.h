@@ -154,7 +154,6 @@ std::string widget_plain_reply(std::string text);
 // The actions a state offers, in their order on the surface.
 enum class WidgetAction { accept, reject, refine, diff, ask_in_chat, cancel, retry, rephrase, model, setup, use_ollama, close, text };
 const char* widget_action_label(WidgetAction action);   // the noun on the surface
-const char* widget_action_key(WidgetAction action);     // its key ("⏎", "esc") or ""
 
 // One request and its reply in a widget conversation.
 struct WidgetExchange {
@@ -404,8 +403,7 @@ struct WidgetLayoutMetrics {
     float gap = 6;           // between rows and between buttons
     float button = 22;       // a button's height
     float button_pad = 8;    // inside a button, left and right
-    float key_gap = 6;       // between a button's key and its label
-    float mark = 26;         // the ⌘K mark at the row's left
+    float mark = 26;         // the prompt mark at the row's left
     float live = 16;         // the live diamond before the progress, and its gap
     float min_input = 96;    // the narrowest input before the status collapses
     float min_content = 48;  // the content kept under the band before the band gives way
@@ -437,7 +435,7 @@ struct WidgetLayoutInput {
 struct WidgetLayout {
     float band = 0;               // the height kept under the strip
     WidgetRect prompt;            // the prompt row
-    WidgetRect mark;              // the ⌘K mark
+    WidgetRect mark;              // the prompt mark
     WidgetRect input;             // the text field, or the request as it was sent
     WidgetRect status;            // the model or the progress; empty when collapsed
     std::vector<WidgetRect> row_buttons;   // at the row's right, in row_actions order
@@ -449,15 +447,13 @@ struct WidgetLayout {
     bool diff_folded = false;
     WidgetRect actions;           // the action row
     std::vector<WidgetRect> buttons;   // in card_actions order
-    bool keys = true;             // the buttons show their keys
     bool content_hidden = false;  // the panel is below the minimum: the band takes it all
 };
 
 // Lays the surface out in the panel. What collapses first, as the panel
 // shrinks: the reply line, then compact diff lines past the first (folded
-// into "+N"), then the status label of the prompt row, then the buttons'
-// keys; last, below the minimum height, the band takes the whole panel and
-// the content is hidden.
+// into "+N") and then the status label. Below the minimum height, the band
+// takes the whole panel and the content is hidden.
 WidgetLayout layout_widget_surface(const WidgetLayoutInput& in, const WidgetLayoutMetrics& m,
                                    const WidgetMeasure& measure);
 

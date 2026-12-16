@@ -1021,11 +1021,12 @@ end }
     test('Held Draw Output, Stop, and Fresh Restart', async ({ page }) => {
       const source = `--!strict
 local marker = 0
+local loop = false
 return { draw = function(_ctx: UiContext): ()
     if ui.button("Set Marker") then
         marker += 1
     end
-    local loop = ui.button("Start Loop")
+    local start = ui.button("Start Loop")
     local swatch = canvas.reserve("Result", 32, 32)
     local color = if loop then theme.rule elseif marker == 0 then theme.accent else theme.warning
     canvas.rect_filled(swatch.x, swatch.y, swatch.w, swatch.h, color)
@@ -1034,9 +1035,12 @@ return { draw = function(_ctx: UiContext): ()
         while true do end
     end
     state.set("slice_marker", marker)
+    -- Publish the click in this draw. The next draw runs the loop.
+    loop = start
+    state.set("loop_armed", loop)
 end }
 `;
-      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, { slice_marker: -1, unfinished_write: false });
+      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, { slice_marker: -1, loop_armed: false, unfinished_write: false });
       const { mock, consoleLines, pageErrors } = await openPiece(page, fixture);
       const waitState = (state: string, expectStates?: Record<string, unknown>) =>
         waitUiStats(page, panel, { minFrames: 1, expectState: state, expectErrorCard: false, expectStates }, consoleLines);
@@ -1052,7 +1056,8 @@ end }
       expect(completeColor).not.toEqual(initialColor);
 
       await clickControl(page, complete, 'Start Loop');
-      const held = await waitState('held');
+      // A draw that began before mouse release can also be held.
+      const held = await waitState('held', { loop_armed: true });
       expect(held.heldMark).toBe(true);
       expect(held.states.slice_marker).toBe(1);
       expect(held.states.unfinished_write).toBe(false);
@@ -1079,7 +1084,7 @@ end }
       expect(await swatch()).toEqual(completeColor);
 
       await clickControl(page, stopped, 'Restart');
-      const restarted = await waitState('ready', { slice_marker: 0 });
+      const restarted = await waitState('ready', { slice_marker: 0, loop_armed: false });
       expect(restarted.states.unfinished_write).toBe(false);
       expect(await swatch()).toEqual(initialColor);
       assertReadOnly(mock);

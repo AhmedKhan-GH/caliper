@@ -42,6 +42,19 @@ public:
         popups_dismissed_ = overlays_dismissed_ = false;
     }
 
+    // A linked display reserves its place in the child list during layout.
+    // Check every destination before installing any of the linked replays.
+    struct Anchor {
+        ImGuiWindow* window = nullptr;
+        ImVec2 origin;
+        ImRect clip, surface;
+        int command = -1;
+        bool visible() const;
+    };
+    static Anchor reserve(ImGuiWindow* window, ImVec2 origin, ImRect clip, ImRect surface);
+    bool fits(const Anchor& anchor) const;
+    void install(const Anchor& anchor) const;
+
     // Submit at the body anchor while the destination frame is open.
     bool replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImRect& body_clip, const ImRect& surface_clip) const;
 

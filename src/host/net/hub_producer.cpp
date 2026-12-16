@@ -732,7 +732,6 @@ void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire:
         if (!v) continue;
         if (v->pending) ++c.snapshots_superseded;
         v->pending = snap;
-        ++v->pending_n;
         mark_dirty(k.conn);
     }
     if (retained() > opt.max_retained_bytes) enforce_budget();

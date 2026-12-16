@@ -35,7 +35,7 @@ title = "Stable Diffusion"
 question = "Where does the U-Net respond to each prompt word, and how does the learning rate affect LoRA samples?"
 summary = "On a Mac, Model 3D shows 18 U-Net activation slabs and clean-image previews across 51 PNDM evaluations. Word Attribution shows DAAM maps for each prompt word. Fine-Tune compares samples, adapter norms and loss from two LoRA runs. An NVIDIA GB10 can also run capture and LoRA training on CUDA and stream the results to Caliper Web."
 repository = "https://github.com/AhmedKhan-GH/caliper-stable-diffusion"
-commit = "9ed1b974f305408330ace30eeb30dd503495d9da"
+commit = "5d9c1b976618e7c845c1b0a914e14e62df01f8c1"
 caliper_min = "b8f42403b"
 requirements = [
     "For all three views, run Caliper App and the producer on an Apple Silicon Mac with Metal (MPS).",

@@ -504,7 +504,7 @@ def drive(s: StockSession, run: dict, run_dir: Path, captures: Path, history_ste
     check_finished()
 
     specs = [
-        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .627, "fy": .531, "fx2": .66, "fy2": .56}),   # the handle of class 2 at 1440x900
+        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .7943925234, "fy": .4669867947, "fx2": .8273925234, "fy2": .4959867947}),   # the handle of class 2 at 1440x900
         ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "expect_linked_change": True}),
         ("decision_boundary", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "expect_linked_change": True}),

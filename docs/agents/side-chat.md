@@ -4,7 +4,7 @@ The side chat is a pane in Caliper App where your own agent works with you over 
 
 ## Side Chat Access
 
-⌘L Chat in the page bar (Ctrl+L Chat elsewhere) opens and closes the side chat on the blueprint page and on the live page. The button shows a bronze outline while the chat stays open. The chat occupies the right column of the window. It takes 28 % of the window width and at least 300 points, and the minimum grows with the text scale. The page bar, run bar, status bar, jobs tray, and approval cards keep their places, and the page fills the space beside the column.
+Click **Chat** in the page bar of a blueprint or live page. Press ⌘L on macOS or Ctrl+L elsewhere to open or close the pane. The button shows a bronze outline while the chat stays open. The chat occupies the right column of the window. It takes 28 % of the window width and at least 300 points, and the minimum grows with the text scale. The page bar, run bar, status bar, jobs tray, and approval cards keep their places, and the page fills the space beside the column.
 
 The chat stays open when the page changes. For each un-staged `blueprint.new`, `blueprint.open`, and `instrument.open` from the chat agent, the app shows the blueprint page. When the agent stages a draft with `staged: true`, the app holds it offscreen until `blueprint.check` passes and reveals the verified instrument. Thus you see the verified blueprint beside the same conversation. A library instrument page is the exception, because an agent never closes it. There the blueprint opens in the session, the page stays, and Activity says how to switch to it ([Caliper CLI](../reference/cli.md)).
 
@@ -76,7 +76,7 @@ An edit you approve after the turn ends gets its own step. An automatic turn can
 
 **Groups.** Consecutive calls of the same command fold into one row with the count, the approval outcome, and the status, such as "source.add ×9 · approved · done". A click opens the row. A group with a failed call, or with an approval that was denied, timed out, or failed, uses bronze text and starts open. A single call without an approval stays a plain row.
 
-**Input.** The input is one line that grows to six lines with Shift+Enter or Command+Enter. Enter sends the message, and Shift+Tab changes the app mode. The agent picker beside it lists the agents by name, with NOT FOUND for those absent from `PATH`, plus Custom command and Local model.
+**Input.** The input is one line that grows to six lines with Shift+Enter or Command+Enter. Click **Send** or press Enter to send a message. Shift+Tab changes the app mode. The agent picker beside it lists the agents by name, with NOT FOUND for those absent from `PATH`, plus Custom command and Local model.
 
 ## Modes
 

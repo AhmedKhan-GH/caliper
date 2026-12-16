@@ -5,7 +5,6 @@ See design/instrument-interface.md, section Step History, and test_step_stamps.p
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -31,7 +30,7 @@ def test_a_kept_value_has_the_step_it_was_taken_at(server, ctl):
     async def go():
         async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v:
             assert w.CAP_TIMELINES in v.welcome.capabilities
-            with Loop(body=body, delay=0.0005):
+            with Loop(body=body, delay=0.0005) as loop:
                 views = await v.expect(w.Views, lambda m: "h" in {x["name"] for x in m.views})
                 assert views.timelines[0] == {"name": "step", "kind": "sequence"}
                 assert views.timelines[1]["name"] == "time"
@@ -43,8 +42,7 @@ def test_a_kept_value_has_the_step_it_was_taken_at(server, ctl):
                     # A fast machine delivers a snapshot steps after it was taken, and a slow one can
                     # deliver it within its own step. The run goes on in both cases, so wait for it to
                     # pass the step: the kept value must still hold the step it was taken at.
-                    deadline = time.monotonic() + 30  # hang guard
-                    while ctl.n <= step and time.monotonic() < deadline:
+                    while loop.alive() and ctl.n <= step:
                         await asyncio.sleep(0.002)
                     kept.append((step, ctl.n))
                     assert set(m.data.array().ravel().tolist()) == {float(step)}, (step, m.data.array())

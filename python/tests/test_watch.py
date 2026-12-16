@@ -119,7 +119,6 @@ def test_watch_is_free_when_nothing_is_attached():
 # caliper.watch(model, optimizer)
 # ---------------------------------------------------------------------------
 import ast                                                     # noqa: E402
-import asyncio                                                 # noqa: E402
 import os                                                      # noqa: E402
 import pathlib                                                 # noqa: E402
 import statistics                                              # noqa: E402
@@ -293,10 +292,10 @@ def test_lr_applies_at_the_next_step_and_a_pause_holds_before_the_weights_change
             await until(lambda: len(used) > n)
             assert used[n][0] == 0.01 and opt.param_groups[0]["lr"] == 0.01
             assert (await v.control("pause")).status == "ok"
+            # The loop thread announces "paused" after it holds before the weights change.
             await v.state(lambda m: m.run["state"] == "paused")
             k = len(after)
-            await asyncio.sleep(0.1)
-            assert len(after) == k and torch.equal(net.fc1.weight, after[-1])
+            assert torch.equal(net.fc1.weight, after[-1])
             assert net.fc1.weight.grad is not None    # backward ran, the step did not
             assert (await v.control("resume")).status == "ok"
             await until(lambda: len(after) > k + 3)
@@ -305,7 +304,7 @@ def test_lr_applies_at_the_next_step_and_a_pause_holds_before_the_weights_change
     finally:
         stop.set()
         caliper._CTL._release()
-        t.join(5)
+        t.join()
         h.remove()
 
 

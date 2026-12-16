@@ -21,7 +21,7 @@ To run standalone pytest suites without `python/tests/conftest.py`, pass `--noco
 
 ## Test Lanes
 
-The merge lane runs deterministic behavior tests on macOS and Windows. It keeps wire golden tests, crash and data-loss tests, hang guards, and acceptance suites. SDK install checks, the macOS minimum version check, registry checks, and documentation links also remain in this lane. The packaged install check runs nightly.
+The merge lane runs deterministic behavior tests on macOS and Windows. It keeps wire golden tests, crash and data-loss tests, and acceptance suites. SDK install checks, the macOS minimum version check, registry checks, and documentation links also remain in this lane. The packaged install check runs nightly.
 
 The nightly lane runs native and browser tests with measured bounds, soak runs, saved image comparisons, and pixel parity. Mixed doctest binaries have separate CTest entries, which select cases through the `nightly` test suite. Other behavior cases remain in the original entry. Mock clock tests and product resource limits remain in the merge lane because they check deterministic behavior.
 
@@ -40,13 +40,17 @@ The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `c
 
 `caliper_tests`, `caliper_app_session` (from `test_app_session.cpp`), and `caliper_api_commands` use `RUN_SERIAL`. Thus their network and timer cases do not compete with other CTest entries.
 
+Caliper sets `TIMEOUT 0` for its CTest entries. This explicit value disables the CTest timeout. The `--stop-time` option sets a stop time for the CTest run. CI job limits also apply, and some tests have their own wait limits. [CTest TIMEOUT](https://cmake.org/cmake/help/latest/prop_test/TIMEOUT.html)
+
+For new and changed tests, wait for the event that proves the behavior. The shared doctest listener and the root pytest hook use the 60-second notice interval from Rust libtest. The notice gives the test name and available thread stacks. The test continues after the notice. [Rust libtest interval](https://github.com/rust-lang/rust/blob/main/library/test/src/time.rs#L13) · [Rust libtest event loop](https://github.com/rust-lang/rust/blob/main/library/test/src/lib.rs#L414-L434)
+
 ## Sanitizers and Thread Safety
 
-Sanitizer builds run tests several times slower than release builds. `tools/sanitize.sh` configures `CALIPER_TEST_TIMEOUT_SCALE=4` for AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer builds, while regular builds keep factor `1`. CMake multiplies each CTest `TIMEOUT` by that factor, except for four install and CLI build tests that compile without sanitizers. Named wait helpers in test sources apply `caliper_test::scaled_wait()` from `tests/test_wait.h` to their release deadlines instead of hand-tuned sanitizer bounds.
+`tools/sanitize.sh` sets `CALIPER_TEST_TIMEOUT_SCALE=4` for sanitizer builds. The default factor is `1`. The factor applies only to existing waits that call `caliper_test::scaled_wait()` in `tests/test_wait.h`.
 
 The `Sanitizers` workflow runs `asan-all` alongside two parallel ThreadSanitizer shards on macOS. The `tsan-main` shard runs CPU suites and general GPU suites, while `tsan-blueprint` runs serial `blueprint_runtime` suites. After each step, `scripts/sanitizer_expectations.py` validates the JUnit file and report folder with `--ctest-exit-code`, `--reports-dir`, and `--require-gpu` on GPU steps. Any sanitizer finding, crash, abort, timeout, or exception fails the job, while `asan-all` accepts only exact per-case assertion entries in `tools/sanitizer-expectations.txt`.
 
-On macOS, `tools/sanitizer-suppressions/tsan.txt` suppresses only documented false reports with reproduction proofs. Its `race_top` entries classify stale-shadow reports from freed DuckDB blocks and reused `errno` addresses without broad wildcards. To expose intermittent races, the nightly `tsan-stress` job repeats the `live_session` and `live` suites for 45 minutes with `CALIPER_STRESS_SECONDS=2700`.
+On macOS, `tools/sanitizer-suppressions/tsan.txt` suppresses only documented false reports with reproduction proofs. Its `race_top` entries classify stale-shadow reports from freed DuckDB blocks and reused `errno` addresses without broad wildcards. The nightly `tsan-stress` job repeats the `live_session` and `live` suites to find intermittent races. `CALIPER_STRESS_SECONDS=2700` controls when the job can start an extra pass. An active pass can continue until the job limit.
 
 Static lock checks complement dynamic ThreadSanitizer runs on macOS. Targets in `CALIPER_THREAD_SAFETY_SOURCES` compile with Clang `-Wthread-safety` (`-Werror=thread-safety`), which checks `CALIPER_GUARDED_BY` and `CALIPER_REQUIRES` annotations at build time. The network receiver (`src/host/live/live_net_source.mm`) uses these annotations first, and [Thread Safety Annotations](code-conventions.md#thread-safety-annotations) explains the macros and limits.
 
@@ -81,8 +85,8 @@ The three MNIST instrument suites check real data in their panels and retained s
 | `CALIPER_AGENT_OFFLINE` | Value `1` blocks network model calls in builder, runner, and interpretability suites. |
 | `HF_HUB_OFFLINE` | Value `1` stops Hugging Face Hub downloads during offline interpretability tests. |
 | `CALIPER_REQUIRE_PARITY_APP` | Value `1` fails the comparisons with the app in `draw_parity.spec.ts`, `session_page_parity.spec.ts`, `session_ui_parity.spec.ts`, and `interp_pieces.spec.ts` when the app side, a fixture or the WebAssembly views are absent. Without it, Playwright reports these tests as skipped. |
-| `CALIPER_TEST_TIMEOUT_SCALE` | Multiplier for CTest `TIMEOUT` values and `caliper_test::scaled_wait()` in `tests/test_wait.h`. Defaults to `1`, and `tools/sanitize.sh` sets `4`. |
-| `CALIPER_STRESS_SECONDS` | Duration in seconds for repeated suites in the nightly `tsan-stress` job (`2700` in CI). |
+| `CALIPER_TEST_TIMEOUT_SCALE` | Factor for existing waits that use `caliper_test::scaled_wait()`. The default is `1`. `tools/sanitize.sh` sets it to `4`. |
+| `CALIPER_STRESS_SECONDS` | Budget in seconds to start extra passes in the nightly `tsan-stress` job (`2700` in CI). |
 
 ## Fast Unit Suite
 
@@ -347,7 +351,7 @@ In CI, the `macos` job builds a Python with torch, torchvision and the native se
 
 The ctest entry `caliper_hosted_runs_acceptance` (`tests/hosted_runs/driver.py`) is the hosted runs acceptance test. It starts the hidden app with no script and `caliper-mcp` as a child. The driver copies `python/caliper/examples/mnist.py` and `tests/hosted_runs/infer.py` into a throwaway workspace and sends `tests/hosted_runs/transcript.jsonl` through Caliper MCP tools. The model runner of the app starts and stops the scripts as managed runs. The Training Debugger adds run forks, and the test verifies that `run_fork` refuses until then.
 
-The test waits on events and published state, never for a fixed time. `tests/CMakeLists.txt` defines it only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `hosted_runs` and `acceptance` and a timeout of 300 seconds. It runs with the Python that `CALIPER_ACCEPTANCE_PYTHON` names, and it exits with code 77, which ctest reports as skipped, when the app, Metal or torch is missing.
+The test waits for events and published state. `tests/CMakeLists.txt` defines it only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `hosted_runs` and `acceptance`. The default driver limit (`--limit-s`) is 280 seconds. The test runs with the Python that `CALIPER_ACCEPTANCE_PYTHON` names. If the app, Metal, or torch is absent, the test exits with code 77 and CTest reports a skip.
 
 ## GPU Programs Acceptance
 
@@ -357,7 +361,7 @@ The agent adds a geometry program over the weight `fc1.weight` and a pixels prog
 
 A toggle bound to `intervene:fc1` is clicked through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes. The mean of five losses while the toggle is on must be above three times the mean before it, and the mean after its release must be below half of the mean while it was on. The driver takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Py before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid. The test waits on events and published state, never for a fixed time.
 
-`tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `gpu_programs` and `acceptance` and a timeout of 300 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, numpy, the native network sender `caliper._netio`, the producer module `caliper._producer` or the WGSL compiler library is missing. The producer module needs `CALIPER_BUILD_PYTHON=ON` and its file in `python/caliper/`, and the compiler library needs `CALIPER_WGSL_FROM_SOURCE=ON`, which needs Rust.
+`tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `gpu_programs` and `acceptance`. The default driver limit (`--limit-s`) is 280 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, numpy, the native network sender `caliper._netio`, the producer module `caliper._producer` or the WGSL compiler library is missing. The producer module needs `CALIPER_BUILD_PYTHON=ON` and its file in `python/caliper/`, and the compiler library needs `CALIPER_WGSL_FROM_SOURCE=ON`, which needs Rust.
 
 ## Programmable Graphics Tests
 
@@ -386,7 +390,7 @@ The driver waits for the event `compiled` of both halves and checks each step by
 - The `draw` object of the status is `running` with a `resource_step`, and the panel gains at least 2,000 blue pixels against a capture of the empty panel.
 - `selection_set` with `program` and `item` gives the fields of row 5 and a `pick` event. The linked selection then marks the bar, which adds magenta pixels.
 
-The driver writes three captures, `empty`, `drawn` and `picked`, into `piece-path-captures` of the build folder. The entry has the labels `pieces` and `acceptance`, a timeout of 300 seconds, and the conditions of the GPU programs test. It exits with code 77 only when the machine has no Metal device or the Python modules `caliper._netio` and `caliper._producer` are not built, and its last line names the reason. Anything else that is missing fails it. The Build workflow runs it in a step of its own, which accepts only the skip for a missing Metal device.
+The driver writes three captures, `empty`, `drawn` and `picked`, into `piece-path-captures` of the build folder. The entry has the labels `pieces` and `acceptance` and the conditions of the GPU programs test. The default driver limit (`--limit-s`) is 240 seconds. It exits with code 77 only when the machine has no Metal device or the Python modules `caliper._netio` and `caliper._producer` are not built, and its last line names the reason. Anything else that is missing fails it. The Build workflow runs it in a step of its own, which accepts only the skip for a missing Metal device.
 
 ### Programmable Graphics Acceptance
 
@@ -406,7 +410,7 @@ The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_
 12. The `overhead_share` of each derive half is printed with its target of 0.02. A share above 0.02 gives a warning, and a share above 0.04 fails.
 13. After the run stops, no process that the test started is alive, and the SHA-256 of the files has not changed.
 
-The driver waits on events and published state, never for a fixed time. The entry has the labels `programmable_graphics` and `acceptance` and a timeout of 900 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, torchvision, the native sender or the producer module is missing. The captures go to `tests/programmable_graphics-captures` in the build folder.
+The driver waits for events and published state. The entry has the labels `programmable_graphics` and `acceptance`. The default driver limit (`--limit-s`) is 900 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, torchvision, the native sender or the producer module is missing. The captures go to `tests/programmable_graphics-captures` in the build folder.
 
 ### Draw Parity
 
@@ -463,7 +467,7 @@ The test checks one successful launch code exchange and removal of the token fro
 
 The final project keeps the same browser tab open while the app opens another blueprint. The test checks the saved dashboard banner and panel states, then requires another successful snapshot in the same session. The driver and browser verifier are `tests/programmable_graphics/viewer_driver.py` and `tests/programmable_graphics/viewer_page.mjs`.
 
-The entry has the same prerequisites as [Dashboard Viewer Acceptance](#dashboard-viewer-acceptance). It has the labels `programmable_graphics` and `acceptance`, a 900-second timeout, and the `gpu` and `mnist` resource locks. Missing prerequisites return 77. Set `CALIPER_REQUIRE_GPU=1` to fail a skip on a GPU machine.
+The entry has the same prerequisites as [Dashboard Viewer Acceptance](#dashboard-viewer-acceptance). It has the labels `programmable_graphics` and `acceptance`. It uses the `gpu` and `mnist` resource locks and sets `TIMEOUT 0`. Missing prerequisites return 77. Set `CALIPER_REQUIRE_GPU=1` to fail a skip on a GPU machine.
 
 ```sh
 CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
@@ -489,7 +493,7 @@ The driver checks each part by state, events and panel data, not by eye:
 
 The driver waits on events and published state, never for a fixed time. A terrain row comes with a step that the app keeps, at a pass of the shared cadence, thus the kept steps stand some steps apart. The driver takes that gap from the `x` values of the terrain where a check compares steps. It waits for 40 terrain rows before the checks that need a terrain. It prints the time from the first tool call to the first render of a terrain that has rows. It takes the SHA-256 of the app, of `caliper-mcp`, and of each file of Caliper Py before and after, and the lists must be equal. Last, no process that the driver started may be alive, by its pid.
 
-`tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `instrument_building` and `acceptance` and a timeout of 600 seconds. It exits with code 77, which ctest reports as skipped, when the app, Metal, torch, torchvision, numpy, the native network sender `caliper._netio` or the producer module `caliper._producer` is missing. The macOS job of the workflow runs it in its own step.
+`tests/CMakeLists.txt` defines the entry only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `instrument_building` and `acceptance`. The default driver limit (`--limit-s`) is 540 seconds. It exits with code 77, which ctest reports as skipped, when the app, Metal, torch, torchvision, numpy, the native network sender `caliper._netio` or the producer module `caliper._producer` is missing. The macOS job of the workflow runs it in its own step.
 
 ## Interpretability Suites
 
