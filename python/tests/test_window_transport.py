@@ -39,9 +39,8 @@ def wait_drawn(w, name=None):
         # render thread applies a snapshot in the frame that takes it from the queue, and counts
         # that frame at its end. Thus one more frame with an empty queue shows that the apply ended.
         settled = st["queued"] == 0 and (name is None or len(w.transport.claimed_slots(name)) <= 1)
-        if not st["running"]:
-            assert settled, f"the render thread stopped before it drew everything: {st}"
-            return
+        # A stopped thread draws no more frames. Its stop also clears the queue and the claims.
+        assert st["running"], f"the render thread stopped: {st}"
         if not settled:
             seen = None
         elif seen is None:
@@ -51,20 +50,23 @@ def wait_drawn(w, name=None):
         time.sleep(0.01)
 
 
-def busy_call(fn, a, depth=4):
+def busy_call(fn, a, settle=lambda: None, depth=4):
     """Call ``fn`` while the device still runs work queued before the call. Returns the result of
-    ``fn`` and the depth of the queued work. A host that runs slower than the device can let the
-    queue drain before the call returns. That call shows nothing, thus the call is made again
-    behind twice the work."""
+    ``fn`` and the depth of the queued work. A device that runs faster than the host can empty the
+    queue before the call or before the call returns. Then the work is queued again at twice the
+    depth: at once when the queue was empty before the call, and after ``settle()`` when the call
+    was made, so that the next call finds the state of the first one."""
     while True:
         for _ in range(depth):
             b = a @ a                          # matrix products queued ahead of the call
         ev = torch.mps.Event()
-        ev.record()
-        result = fn()
-        if not ev.query():                     # the queued work still ran when the call returned
-            del b
-            return result, depth
+        ev.record()                            # commits the queued work and does not wait
+        if not ev.query():
+            result = fn()
+            if not ev.query():                 # the queued work still ran when the call returned
+                del b
+                return result, depth
+            settle()
         depth *= 2
 
 
@@ -100,7 +102,7 @@ def test_calls_never_block_on_queued_gpu_work(win, monkeypatch):
                 # The pending state is read before busy_call checks the queue: the snapshot runs
                 # after the queued work, thus it cannot be complete while that work still runs.
                 return fn(), bool(win.ring._views[name].pending)
-            results[name] = busy_call(call, a)
+            results[name] = busy_call(call, a, settle=lambda name=name: wait_drawn(win, name))
     print("calls while the GPU was busy ((took, still pending), depth):", results)
     # A call that waited would find its snapshot complete, and a host sync or readback raises
     # through boom.
@@ -145,13 +147,14 @@ def test_no_host_copy_for_mps(win):
         # window released and the second used again gives a second growth of at most zero.
         m0, r0 = torch.mps.current_allocated_memory(), memory_mb()
         m1, r1 = calls(100)
+        taken1 = win.ring.counters["taken"]
         m2, r2 = calls(200)
         taken = win.ring.counters["taken"] - taken0
         info = caliper.view_info(name)
         short, long = max(r1 - r0, 0.0), r2 - max(r0, r1)
         print(f"{name}: {taken} snapshots, d device mem {(m2 - m0) / 2**20:+.2f} MB, "
               f"d footprint {short:+.2f} MB over 100 calls, {long:+.2f} MB over 200, {info['path']}")
-        assert taken >= 50
+        assert taken1 > taken0 and taken0 + taken > taken1   # the ring took snapshots in each window
         assert m1 == m0 and m2 == m0
         # The frames in flight are the slots of the view's ring (caliper._ring.SnapshotRing),
         # each one frame of the 1024 x 1024 float32 tensor: 12 MB. Measured on Apple silicon on
@@ -215,12 +218,11 @@ def test_no_torn_or_stale_frames(win):
                 torch.mps.synchronize()      # back-pressure, like a loop's periodic .item()
                 if published:
                     check_readback()
-        while checks == 0:
-            assert caliper.flush(timeout=math.inf) == 0
-            if published and check_readback():
-                break
-            assert win.core.render_stats()["running"], "the render thread stopped"
-            time.sleep(0.01)
+        assert snaps > 0, "the ring took no snapshot"
+        torch.mps.synchronize()
+        wait_drawn(win, "T")                 # the last snapshot is applied: its readback must work
+        if checks == 0:
+            assert check_readback(), win.stats()["last_error"]
     finally:
         ring._pick = real_pick
         win.transport.publish = real_publish

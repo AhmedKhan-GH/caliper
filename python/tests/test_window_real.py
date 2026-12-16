@@ -59,7 +59,7 @@ def test_close_button_stops_views_not_training(real_window):
     def train():
         i = 0
         # The main thread closes the transport when it handles the close, and training goes on.
-        while not w.transport._closed:
+        while w.transport.attached():
             if i == 20:
                 w.core.post_probe(2)                   # -[NSWindow performClose:], main queue
             shown.append(caliper.show(torch.rand(16, 16), "rc", rate=0))
@@ -68,6 +68,6 @@ def test_close_button_stops_views_not_training(real_window):
         shown.append(caliper.show(torch.rand(16, 16), "rc", rate=0))
         return len(shown)
 
-    assert caliper.run(train) == len(shown) > 20       # training ran to completion
+    assert caliper.run(train) == len(shown) > 20       # training went on after the close
     assert w.closed and caliper._native_core() is None
     assert shown[0] is True and shown[-1] is False     # views stopped after the close
