@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -2648,6 +2649,329 @@ TEST_CASE("net/hub: full occlusion follows the selected producer's capability") 
     REQUIRE(world.until([&] { return reader->control_replies(24).size() == 1; }));
     CHECK(reader->control_replies(24)[0]->status == CALIPER_NET_STATUS_OK);
     CHECK(replacement->controls_in.size() == 1);
+}
+
+namespace {
+
+constexpr char kPairedView[] = "eval.own1.stroke";
+const wire::Identity kPairedProducer{"paired-eval", "fake_train.py", 1, 1};
+
+std::vector<std::string> paired_caps() {
+    auto caps = kProducer31;
+    caps.push_back(CALIPER_NET_CAP_INTERPRETATION);
+    caps.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+    return caps;
+}
+
+void connect_paired_producer(World& world, HubRunner& hub, Peer& peer) {
+    REQUIRE(peer.connect(hub.url()));
+    world.add(&peer);
+    REQUIRE(world.until([&] { return peer.open; }));
+    peer.send(wire::Hello{CALIPER_NET_ROLE_PRODUCER, paired_caps(), Json(), kPairedProducer.to_json()});
+    REQUIRE(world.until([&] { return peer.last<wire::Welcome>(); }));
+}
+
+wire::Control paired_control(uint32_t request_id) {
+    Json shape = Json::array();
+    for (int axis = 0; axis < 4; ++axis) shape.push(1);
+    Json chunks = Json::array();
+    chunks.push("AACAPw==");
+    wire::Control control;
+    control.request_id = request_id;
+    control.op = CALIPER_NET_OP_INTERPRET;
+    control.interpretation = obj({{"version", 1}, {"method", "run.eval"}, {"params", obj({
+        {"shape", shape}, {"data_b64", chunks}, {"reply", "full"}, {"key", "stroke"},
+        {"eval_id", std::string(32, 'a')},
+        {"expand", obj({{"occlude", obj({{"size", 1}, {"stride", 1}, {"fill", 0}})}})}
+    })}});
+    return control;
+}
+
+wire::ControlReply paired_reply(uint32_t request_id, const char* status = CALIPER_NET_STATUS_OK) {
+    wire::ControlReply reply;
+    reply.request_id = request_id;
+    reply.op = CALIPER_NET_OP_INTERPRET;
+    reply.status = status;
+    if (reply.status == CALIPER_NET_STATUS_OK) reply.result = obj({{"eval_id", std::string(32, 'a')}});
+    return reply;
+}
+
+Json paired_offer(const std::string& view, uint64_t id) {
+    Json entry = FakeProducer::views_json().at(0);
+    entry.set("name", view);
+    entry.set("id", id);
+    return entry;
+}
+
+uint64_t paired_offer_id(const Peer& peer) {
+    if (const auto* views = peer.views())
+        for (const auto& offer : views->list)
+            if (offer.name == kPairedView) return offer.id;
+    return 0;
+}
+
+void send_paired_snapshot(Peer& producer, const wire::Subscribe& sub, uint64_t seq) {
+    const float data[] = {1, 2};
+    wire::Snapshot snap;
+    snap.sub = sub.sub;
+    snap.view = sub.view;
+    snap.seq = seq;
+    snap.stamp_ns = mono_ns();
+    snap.kind = CALIPER_NET_KIND_HEATMAP;
+    snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {1, 2}, data, sizeof(data));
+    producer.send(snap);
+}
+
+}  // namespace
+
+TEST_CASE("net/hub: paired terminal replies follow the exact offer under backpressure") {
+    bool replaced = false;
+    SUBCASE("Current Offer") { replaced = false; }
+    SUBCASE("Superseded Offer") { replaced = true; }
+    wire::Views before;
+    before.session = kPairedProducer.id;
+    for (uint64_t id = 1; id <= 8; ++id)
+        before.views.push(paired_offer("heat-" + std::to_string(id), id));
+    wire::Views offered = before;
+    offered.views.push(paired_offer(kPairedView, 12));
+    wire::Views newer = before;
+    newer.views.push(paired_offer(kPairedView, 13));
+    Bytes bytes;
+    REQUIRE(wire::encode(offered, &bytes));
+
+    // Each VIEWS fits alone. Two lists together exceed the socket queue.
+    // Pause the hub before writing the burst to keep all its input ready for one poll.
+    std::atomic<bool> pause{false};
+    std::promise<void> paused, resume;
+    auto paused_event = paused.get_future();
+    auto resume_event = resume.get_future();
+    HubOptions options;
+    options.max_queued_bytes = bytes.size() + 512;
+    options.on_tick = [&] {
+        if (pause.exchange(false)) {
+            paused.set_value();
+            resume_event.wait();
+        }
+    };
+    HubRunner hub(options);
+    World world;
+    Peer source;
+    connect_paired_producer(world, hub, source);
+    auto requester = viewer(world, hub, paired_caps());
+    auto other = viewer(world, hub, paired_caps());
+    REQUIRE(world.until([&] {
+        return requester->views() && requester->views()->session && other->views() && other->views()->session;
+    }));
+    requester->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 1; }));
+    const auto upstream = source.last<wire::Control>()->request_id;
+    other->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 2; }));
+    REQUIRE(source.last<wire::Control>()->request_id != upstream);
+    source.send(paired_reply(upstream, CALIPER_NET_STATUS_QUEUED));
+    REQUIRE(world.until([&] { return requester->control_replies(31).size() == 1; }));
+    CHECK(requester->control_replies(31)[0]->status == CALIPER_NET_STATUS_QUEUED);
+    CHECK(paired_offer_id(*requester) == 0);
+    requester->inbox.clear();
+    const auto backpressure = hub.stats().backpressured;
+    {
+        struct ResumeHub {
+            std::promise<void>& event;
+            ~ResumeHub() { event.set_value(); }
+        } release{resume};
+        pause.store(true);
+        REQUIRE(world.until([&] { return paused_event.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        source.send(before);
+        source.send(offered);
+        source.send(paired_reply(upstream));
+        if (replaced) source.send(newer);
+        REQUIRE(world.until([&] { return source.queued() == 0; }));
+    }
+    REQUIRE(world.until([&] {
+        return requester->control_replies(31).size() == 1 && hub.stats().backpressured > backpressure;
+    }));
+    const auto* terminal = requester->control_replies(31)[0];
+    CHECK(terminal->status == (replaced ? CALIPER_NET_STATUS_ERROR : CALIPER_NET_STATUS_OK));
+    if (!replaced) {
+        uint64_t offer_id = 0;
+        for (const auto& item : requester->inbox) {
+            if (std::get_if<wire::ControlReply>(&item.m) == terminal) break;
+            if (const auto* views = std::get_if<wire::Views>(&item.m))
+                for (const auto& offer : views->list)
+                    if (offer.name == kPairedView) offer_id = offer.id;
+        }
+        CHECK(offer_id == 12);
+    }
+    sync(world, *other);
+    CHECK(other->control_replies(31).empty());
+    other->close();
+    REQUIRE(world.until([&] { return other->closed && hub.stats().controls_waiting == 0; }));
+    CHECK_FALSE(requester->closed);
+}
+
+TEST_CASE("net/hub: paired subscription refusal maps to its current viewer subscriptions") {
+    bool confirmed = false;
+    SUBCASE("Pending Subscription") { confirmed = false; }
+    SUBCASE("Confirmed Subscriptions") { confirmed = true; }
+    HubRunner hub;
+    World world;
+    Peer source;
+    connect_paired_producer(world, hub, source);
+    auto first = viewer(world, hub, paired_caps());
+    auto second = viewer(world, hub, paired_caps());
+    wire::Views offered;
+    offered.views.push(paired_offer(kPairedView, 12));
+    source.send(offered);
+    REQUIRE(world.until([&] { return paired_offer_id(*first) == 12 && paired_offer_id(*second) == 12; }));
+    first->subscribe(41, kPairedView, 73);
+    REQUIRE(world.until([&] { return source.count<wire::Subscribe>() == 1; }));
+    const auto opened = *source.last<wire::Subscribe>();
+    REQUIRE(opened.sub != 41);
+    REQUIRE(opened.request_id != 73);
+    wire::ViewReply ack;
+    ack.request_id = opened.request_id;
+    ack.sub = opened.sub;
+    ack.view = "eval.own1.other";
+    ack.data_view = Json::object();
+    source.send(ack);
+    ack.sub = opened.sub + 1;
+    ack.view = opened.view;
+    source.send(ack);
+    sync(world, source);
+    sync(world, *first);
+    CHECK_FALSE(first->reply(73));
+
+    if (confirmed) {
+        first->send(paired_control(31));
+        REQUIRE(world.until([&] { return source.last<wire::Control>(); }));
+        ack.sub = opened.sub;
+        source.send(ack);
+        send_paired_snapshot(source, opened, 1);
+        REQUIRE(world.until([&] { return !first->snapshots(41).empty(); }));
+        REQUIRE(first->reply(73));
+        CHECK(first->reply(73)->view == kPairedView);
+        CHECK(first->reply(73)->sub == 41);
+        CHECK(first->reply(73)->error.is_null());
+        CHECK(first->first_index(CALIPER_NET_MSG_VIEW_REPLY) < first->first_index(CALIPER_NET_MSG_SNAPSHOT));
+        source.send(paired_reply(source.last<wire::Control>()->request_id));
+        REQUIRE(world.until([&] { return first->control_replies(31).size() == 1; }));
+        CHECK(first->control_replies(31)[0]->status == CALIPER_NET_STATUS_OK);
+        CHECK(first->first_index(CALIPER_NET_MSG_SNAPSHOT) < first->first_index(CALIPER_NET_MSG_CONTROL_REPLY));
+
+        second->subscribe(52, kPairedView, 84);
+        REQUIRE(world.until([&] { return !second->snapshots(52).empty(); }));
+        REQUIRE(second->reply(84));
+        CHECK(second->reply(84)->view == kPairedView);
+        CHECK(second->reply(84)->sub == 52);
+        CHECK(second->first_index(CALIPER_NET_MSG_VIEW_REPLY) < second->first_index(CALIPER_NET_MSG_SNAPSHOT));
+        CHECK(source.count<wire::Subscribe>() == 1);
+    }
+
+    wire::Error refusal;
+    refusal.code = CALIPER_NET_ERR_INTERNAL;
+    refusal.message = "evaluation delivery failed";
+    refusal.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+    refusal.sub = opened.sub;
+    refusal.view = "eval.own1.other";
+    source.send(refusal);
+    sync(world, source);
+    sync(world, *first);
+    CHECK(first->count<wire::Error>() == 0);
+    if (!confirmed) CHECK_FALSE(first->reply(73));
+
+    refusal.view = kPairedView;
+    source.send(refusal);
+    if (confirmed) {
+        REQUIRE(world.until([&] { return first->last<wire::Error>() && second->last<wire::Error>(); }));
+        for (auto [peer, sub] : {std::pair<Peer*, uint32_t>{first.get(), 41}, {second.get(), 52}}) {
+            const auto& error = *peer->last<wire::Error>();
+            CHECK(error.in_reply_to == CALIPER_NET_MSG_SNAPSHOT);
+            CHECK(error.sub == sub);
+            CHECK(error.view == kPairedView);
+            CHECK_FALSE(error.request_id);
+            CHECK(error.code == refusal.code);
+        }
+    } else {
+        REQUIRE(world.until([&] { return first->reply(73); }));
+        CHECK(first->reply(73)->sub == 41);
+        CHECK(first->reply(73)->view == kPairedView);
+        CHECK_FALSE(first->reply(73)->error.is_null());
+        CHECK(first->count<wire::Error>() == 0);
+        CHECK(second->count<wire::Error>() == 0);
+    }
+
+    first->subscribe(42, kPairedView, 74);
+    REQUIRE(world.until([&] { return source.count<wire::Subscribe>() == 2; }));
+    const auto fresh = *source.last<wire::Subscribe>();
+    CHECK(fresh.sub != opened.sub);
+    source.send(refusal);
+    send_paired_snapshot(source, opened, 2);
+    ack.request_id = fresh.request_id;
+    ack.sub = fresh.sub;
+    source.send(ack);
+    send_paired_snapshot(source, fresh, 3);
+    REQUIRE(world.until([&] { return first->reply(74) && !first->snapshots(42).empty(); }));
+    CHECK(first->reply(74)->error.is_null());
+    CHECK(first->snapshots(42).size() == 1);
+    CHECK(first->snapshots(42)[0]->seq == 3);
+    CHECK(first->count<wire::Error>() == (confirmed ? 1 : 0));
+}
+
+TEST_CASE("net/hub: paired delivery ends across a producer generation change") {
+    bool disconnect = false;
+    SUBCASE("Disconnect Before Resumption") { disconnect = true; }
+    SUBCASE("Live Replacement") { disconnect = false; }
+    HubRunner hub;
+    World world;
+    Peer source, replacement;
+    connect_paired_producer(world, hub, source);
+    auto reader = viewer(world, hub, paired_caps());
+    REQUIRE(world.until([&] { return reader->views() && reader->views()->session; }));
+    reader->send(paired_control(30));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 1; }));
+    source.send(paired_reply(source.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(30).size() == 1; }));
+    CHECK(reader->control_replies(30)[0]->status == CALIPER_NET_STATUS_ERROR);
+
+    reader->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 2; }));
+    wire::Views offered;
+    offered.views.push(paired_offer("heat", 1));
+    offered.views.push(paired_offer(kPairedView, 12));
+    source.send(offered);
+    source.send(paired_reply(source.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(31).size() == 1; }));
+    REQUIRE(reader->control_replies(31)[0]->status == CALIPER_NET_STATUS_OK);
+    REQUIRE(paired_offer_id(*reader) == 12);
+
+    reader->send(paired_control(32));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 3; }));
+    if (disconnect) {
+        source.close();
+        REQUIRE(world.until([&] { return source.closed; }));
+    }
+    connect_paired_producer(world, hub, replacement);
+    REQUIRE(world.until([&] { return paired_offer_id(*reader) == 0 && reader->control_replies(32).size() == 1; }));
+    CHECK(reader->control_replies(32)[0]->status == CALIPER_NET_STATUS_ERROR);
+    REQUIRE(reader->views()->session == kPairedProducer.id);
+    REQUIRE(reader->views()->list.size() == 1);
+    CHECK(reader->views()->list[0].name == "heat");
+    replacement.send(offered);
+    REQUIRE(world.until([&] { return paired_offer_id(*reader) == 12; }));
+    reader->send(paired_control(33));
+    REQUIRE(world.until([&] { return replacement.count<wire::Control>() == 1; }));
+    replacement.send(paired_reply(replacement.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(33).size() == 1; }));
+    CHECK(reader->control_replies(33)[0]->status == CALIPER_NET_STATUS_OK);
+
+    reader->send(paired_control(34));
+    REQUIRE(world.until([&] { return replacement.count<wire::Control>() == 2; }));
+    reader->attach("");
+    REQUIRE(world.until([&] { return reader->views() && !reader->views()->session; }));
+    replacement.send(paired_reply(replacement.last<wire::Control>()->request_id));
+    sync(world, replacement);
+    sync(world, *reader);
+    CHECK(reader->control_replies(34).empty());
 }
 
 TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008") {
