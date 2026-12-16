@@ -429,7 +429,7 @@ def steps(r):
 
     c.until("the confusion matrix highlights the baseline digit",
             lambda: matrix_shows("pick-before", baseline_digit) is not None, program="confusion_view")
-    before = matrix_grid(c.images["pick-before"])
+    baseline_matrix = matrix_grid(c.images["pick-before"])
     picked_resp = r.call("selection_set", {"panel": "digits", "program": "digit_bars", "item": best})
     fields = picked_resp["fields"]
     ev = c.event("the pick event", {"kind": "pick", "program": "digit_bars"})
@@ -446,7 +446,8 @@ def steps(r):
 
     def matrix_changed():
         after = matrix_shows("pick-after", best)
-        return after is not None and after.shape == before.shape and gp.changed_pixels(before, after) >= 1000
+        return (after is not None and after.shape == baseline_matrix.shape
+                and gp.changed_pixels(baseline_matrix, after) >= 1000)
 
     c.until("the confusion matrix follows the pick", matrix_changed, program="confusion_view")
     r.result["pick"] = {"item": best, "digit": best, "accuracy": round(cur_accs[best], 4)}

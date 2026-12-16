@@ -22,7 +22,7 @@ documentation through pymdownx.snippets.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
 import struct
@@ -338,6 +338,27 @@ def stamp_robust_draws(draws: torch.Tensor, step: int) -> torch.Tensor:
     return torch.cat((draws, steps), dim=1)
 
 
+def _move_model_to_cuda(model: Net, device: torch.device) -> None:
+    """Move the model into the producer's CUDA pool if available."""
+    from caliper import _programs
+
+    try:
+        producer = _programs._producer_module()
+    except _programs._Refused as exc:
+        if exc.error["code"] != _programs.PROGRAM_UNAVAILABLE:
+            raise
+        producer = None
+
+    with ExitStack() as stack:
+        if hasattr(producer, "_CudaPool"):
+            try:
+                stack.enter_context(_programs._cuda_pool(device))
+            except producer.ProducerError as exc:
+                if _programs._refusal(exc).error["code"] != _programs.PROGRAM_UNAVAILABLE:
+                    raise
+        model.to(device)
+
+
 def _cuda_probe_copies(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor] | None:
     """Give the desktop programs persistent, importable storage for their inputs."""
     from caliper import _programs
@@ -610,10 +631,20 @@ def main(argv: list[str] | None = None) -> int:
     from caliper._publish import _publish_many, _remove_versions
 
     # --8<-- [start:setup]
-    model = Net().to(device)
+    model = Net()
+    managed = _managed.current()
+    # The runner uses mode none, and the demo uses mode app. Both train on this
+    # thread, which owns the CUDA storage that the app's programs import.
+    managed_cuda = (
+        sys.platform == "linux" and device.type == "cuda"
+        and args.mode in ("none", "app") and managed is not None
+    )
+    if managed_cuda:
+        _move_model_to_cuda(model, device)
+    else:
+        model.to(device)
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
-    managed = _managed.current()
     if managed is not None:
         managed.restore_checkpoint(caliper, model, optimizer)
 
@@ -637,9 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     startup_versions = {}
     previous_server = caliper._server
     try:
-        # The model runner starts a managed run in the default mode none, and the demo uses the mode app. Both
-        # modes train on this thread, which owns the CUDA storage that the app's programs import.
-        if sys.platform == "linux" and device.type == "cuda" and args.mode in ("none", "app") and managed is not None:
+        if managed_cuda:
             # The offered Class Separation logits keep their initial values until the first subscriber.
             probe_buffers = _cuda_probe_copies(publications)
         _publish_many(probe_buffers if probe_buffers is not None else publications, versions=startup_versions)
