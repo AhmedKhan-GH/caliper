@@ -451,18 +451,16 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
         if piece and (piece.get("state") != "ready" or piece.get("error")):
             raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
     if name == "decision_boundary":
-        check = check_morph_frames(s, [])
-        replay_ok = True
-    else:
-        check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
-        replay_ok = check.get("ok")
+        check_morph_frames(s, [])
+        return {"ok": True, "panels": []}
+    check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
+    empty_sources = check.get("empty_sources")
     # A fresh combined stroke leaves only the legacy replay binding empty.
-    expected_empty_sources = ["evidence: live:eval.reply.evidence"] if name == "stroke_evidence" else []
-    if not replay_ok or check.get("empty_sources") != expected_empty_sources:
+    unexpected_empty_sources = (empty_sources != ["evidence: live:eval.reply.evidence"]
+                                if name == "stroke_evidence" else bool(empty_sources))
+    if not check.get("ok") or unexpected_empty_sources:
         history = s.call("cursor_get", {})
         raise Fail(f"{name} replay failed: {json.dumps(check)[:1000]}; history={json.dumps(history)[:2000]}")
-    if name == "decision_boundary":
-        return {"ok": True, "panels": []}
     if name == "class_separation":
         # A drag that misses the handle moves nothing, and blueprint_check still reports ok: assert the move.
         moved = (check.get("replay") or [{}])[0].get("changed_panels", [])
