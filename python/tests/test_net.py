@@ -1204,6 +1204,8 @@ def test_viewer_resets_in_the_middle_of_a_frame(server):
         show()
         time.sleep(0.01)
     _raw_send(s, w.encode(w.Subscribe(1, "big", 1, 240.0, {"budget": {"max_extent": 2048}})))
+    # The server can send VIEW_REPLY before the ring adds the subscription.
+    assert _wait_for(lambda: bool(server.ring.snapshot_subscriptions(["big"])))
     got = 0
     while got < 6 << 20:                    # into the middle of a 16 MB snapshot frame
         show()
