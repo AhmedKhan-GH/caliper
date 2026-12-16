@@ -324,9 +324,10 @@ class App:
                     line = line.rstrip("\n")
                     with self.changed:
                         self.lines.append(line)
-                        if line.startswith(("[ui] stopped", "[api] not started:", "[live] attach failed:",
-                                            "[live] session ended:", "[live] detached:", "[embed] live: view '",
-                                            "[embed] live: scene '")):
+                        if self.refusal is None and line.startswith((
+                            "[ui] stopped", "[api] not started:", "[live] attach failed:", "[live] session ended:",
+                            "[live] detached:", "[embed] live: view '", "[embed] live: scene '",
+                        )):
                             self.refusal = line
                         self.changed.notify_all()
         finally:
