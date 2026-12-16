@@ -333,7 +333,8 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
     Proc app;
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--workspace", t.str("ws")},
                       app_env(env, t,
-                              "page landing;key f4;wait 10;shot " + list_shot + ";key enter;page live;wait 40;shot " +
+                              "page landing;key f4;item session:attach present;shot " + list_shot +
+                                  ";key enter;page live;item page:detach present;shot " +
                                   live_shot + ";quit",
                               shots)));
     if (!has_metal(app)) {
@@ -360,7 +361,7 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
 }
 
 TEST_CASE("app live: the stream stays attached across Home and the blueprint page until Detach, and a blueprint over live "
-          "sources keeps its data after Home and back") {
+          "sources keeps its data after Home and back (F5 opens Live Page)") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("home");
@@ -516,8 +517,9 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     const std::string link = start_producer(first, env);
     const std::string ended_shot = shot_name(env, "home-ended");
     const std::string script = "page live;click page:home;page landing;wait-file " + t.str("second-ready") +
-                               ";key f4;item session:attach present;key enter;page live;click page:home;page landing;touch " +
-                               t.str("home") + ";wait-file " + t.str("ended") + ";wait 20;shot " + ended_shot +
+                               ";click button:attach-session;item session:attach present;key enter;page live;"
+                               "click page:home;page landing;touch " +
+                               t.str("home") + ";wait-file " + t.str("ended") + ";shot " + ended_shot +
                                ";touch " + t.str("shot");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -537,7 +539,7 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     REQUIRE(token.size() >= 22);
     REQUIRE(app_says(app, "[live] attached: attention_train.py (pid " + std::to_string(first.pid) + ")"));
 
-    // A second stream, listed by its stream file: Enter on it in F4 detaches
+    // A second stream, listed by its stream file: Enter on it in Sessions detaches
     // the first and attaches the second.
     Proc second;
     start_producer(second, env, t.str("data"));
@@ -586,7 +588,7 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     Proc producer;
     const std::string link = start_producer(producer, env);
     const std::string script = "page live;click page:home;page landing;wait-file " + t.str("r0") +
-                               ";key f4;wait 10;key enter;wait 30;touch " + t.str("r1");
+                               ";key f4;item session:attach present;key enter;touch " + t.str("r1");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -692,7 +694,7 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
         "page live;drop " + t.str("runs_a.csv") + ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
         "shot " + drop_shot + ";touch " + t.str("first") + ";click page:home;page landing;key f5;page live;drop " +
         t.str("runs_b.csv") + ";page blueprint;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
-        t.str("saved") + ";click page:home;page landing;key f5;page live;drop " + t.str("runs_c.csv") +
+        t.str("saved") + ";click page:home;page landing;click command:live;page live;drop " + t.str("runs_c.csv") +
         ";page blueprint;pane source table:runs_c;touch " + t.str("third");
     Proc app;
     REQUIRE(app.start(env.exe,

@@ -224,6 +224,7 @@ Button tooltips show available shortcuts. The command bar searches the projects 
 | `↑` / `↓` | Move the selection in the list of the section that shows. |
 | `Esc` | Clear the filter or cancel the active popup. |
 | `Enter` | Open the selected project or demo, or launch the selected instrument. A double-click does the same. |
+
 On Windows and Linux, use `Ctrl` in place of `⌘`.
 
 On macOS, the File menu has **Open Project** (F2) and **Attach Session** (F4). The View menu has **Live Page** (F5).

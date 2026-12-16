@@ -16,19 +16,28 @@ def app_env(root, steps):
 
 
 def run(app, root, steps, *args):
-    result = subprocess.run([app, "--hidden", *args], env=app_env(root, steps), cwd=root, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    with subprocess.Popen(
+        [app, "--hidden", *args], env=app_env(root, steps), cwd=root, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    ) as child:
+        log = []
+        for line in child.stdout:
+            log.append(line)
+            if line.startswith("[ui] stopped:"):
+                child.terminate()
+        status = child.wait()
+    output = "".join(log)
     if (
-        result.returncode != 0
+        status != 0
         and (
-            "the Vulkan renderer could not start" in result.stdout
-            or "the Metal renderer could not start" in result.stdout
+            "the Vulkan renderer could not start" in output
+            or "the Metal renderer could not start" in output
         )
         and os.environ.get("CALIPER_REQUIRE_GPU") != "1"
     ):
         print("caliper_no_builder_project: run skipped: no GPU")
         sys.exit(0)
-    assert result.returncode == 0 and "[ui] done" in result.stdout, result.stdout
+    assert status == 0 and "[ui] done" in output, output
 
 
 def locked_recent(app_path, retry):
@@ -41,7 +50,7 @@ def locked_recent(app_path, retry):
         chosen = root / "chosen"
         marker = root / "frame"
         released = root / "released"
-        steps = f"page landing; click button:open-project; landing choose {chosen}; touch {marker}; "
+        steps = f"page landing; click empty:open-project; landing choose {chosen}; touch {marker}; "
         if retry:
             steps += f"wait-file {released}; landing recent chosen:OPEN,initial; "
         steps += "quit"
@@ -58,14 +67,14 @@ def locked_recent(app_path, retry):
                     log = []
                     for line in app.stdout:
                         log.append(line)
+                        assert not line.startswith("[ui] stopped:"), "".join(log)
                         if line.rstrip() == "[ui] touch frame":
-                            break
+                            assert marker.exists(), "".join(log)
+                            assert not recent.exists()
+                            if retry:
+                                fcntl.flock(fd, fcntl.LOCK_UN)
+                                released.touch()
                     assert marker.exists(), "".join(log)
-                    assert not recent.exists()
-                    if retry:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                        released.touch()
-                    log.extend(app.stdout)
                     assert app.wait() == 0, "".join(log)
                     assert any(line.rstrip() == "[ui] done" for line in log), "".join(log)
                     if retry:
