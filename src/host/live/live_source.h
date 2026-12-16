@@ -136,6 +136,14 @@ inline constexpr std::size_t kMaxInterpretations = 64;
 
 // The receiver needs no builder, VM or renderer on its thread. The active
 // registration stays with the exact command through deferred dispatch.
+inline bool full_occlusion(const caliper_net::Json& params) {
+    const auto* reply = params.find("reply");
+    return reply && reply->as_string() == "full" && params.has("expand");
+}
+
+inline constexpr const char* kUnsupportedOcclusion =
+    "This model cannot show live stroke evidence. Your drawing is still here.";
+
 struct EvaluationControl {
     virtual ~EvaluationControl() = default;
     virtual bool active() const = 0;
@@ -165,6 +173,9 @@ struct ControlReply {
     std::string message;                      // run with ok: the action's result text
     std::string error_code, error_message;    // status error
     uint64_t controls_version = 0;            // Controls::version when it arrived
+    uint64_t connection = 0;
+    bool reserved = false;                  // first terminal of a watched command
+    std::weak_ptr<EvaluationControl> watch{}; // protects the command result until poll or retirement
 };
 // The current selection of one item space (SELECTION), with its details.
 struct LinkedSelection {
@@ -319,6 +330,11 @@ public:
     virtual bool controls(Controls* out) { (void)out; return false; }
     virtual ControlAccess control_access() { return {false, "this stream takes no controls"}; }
     virtual bool supports_interpretation() { return false; }
+    virtual uint64_t control_connection() const { return 0; }
+    virtual bool supports_full_occlusion() { return false; }
+    virtual std::shared_ptr<EvaluationControl> evaluation_control(const std::string&, const std::string&) {
+        return {};
+    }
     // Sends CONTROL `op` (pause, resume, step, set, run) for parameter or action
     // `name` with `value` (set) or `count` (step). Returns the request id its
     // CONTROL_REPLY will carry, 0 with *err when it was not sent.

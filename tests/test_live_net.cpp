@@ -3470,6 +3470,19 @@ namespace {
 // A Source whose 3.1 side the test scripts: what it allows, its CONTROLS, the
 // replies it hands over, and every CONTROL it was asked to send (with the
 // test's clock at the time).
+struct EvaluationProbe final : caliper_live::EvaluationControl {
+    std::atomic<bool> live{true};
+    std::atomic<uint32_t> request{0};
+    std::atomic<int> terminal{0};
+    bool active() const override { return live; }
+    bool can_issue(uint64_t) const override { return live && terminal == 0; }
+    void reserve(uint32_t id) override { request = id; }
+    void finish(bool success, const std::string&) override {
+        int waiting = 0;
+        terminal.compare_exchange_strong(waiting, success ? 1 : -1);
+    }
+};
+
 class ScriptedSource : public caliper_live::Source {
 public:
     caliper_live::ControlAccess access{true, ""};
@@ -3512,6 +3525,14 @@ public:
     }
     caliper_live::ControlAccess control_access() override { return access; }
     bool supports_interpretation() override { return interpretation; }
+    bool occlusion = false;
+    uint64_t connection = 0;
+    std::shared_ptr<EvaluationProbe> evaluation = std::make_shared<EvaluationProbe>();
+    uint64_t control_connection() const override { return connection; }
+    bool supports_full_occlusion() override { return occlusion; }
+    std::shared_ptr<caliper_live::EvaluationControl> evaluation_control(const std::string&, const std::string&) override {
+        return evaluation;
+    }
     uint32_t send_control(const std::string& op, const std::string& name, const Json& value, uint32_t,
                           std::string* error) override {
         if (!send_failure.empty()) {
@@ -5042,6 +5063,24 @@ Json eval_of(float value, const char* reply = nullptr, const char* key = "") {
     return params;
 }
 
+Json full_request() {
+    auto params = eval_of(0, "full", "stroke");
+    Json shape = Json::array();
+    for (int n : {1, 1, 2, 2}) shape.push(n);
+    Json chunks = Json::array();
+    chunks.push("AAAAAAAAAAAAAAAAAAAAAA==");
+    Json expand = Json::object(), occlude = Json::object();
+    occlude.set("size", 1);
+    occlude.set("stride", 1);
+    occlude.set("fill", -0.25);
+    expand.set("occlude", occlude);
+    params.set("shape", shape);
+    params.set("data_b64", chunks);
+    params.set("eval_id", "0123456789abcdef0123456789abcdef");
+    params.set("expand", expand);
+    return params;
+}
+
 uint32_t request_of(const Json& out) {
     REQUIRE_MESSAGE(!out.find("error"), out.dump());
     return static_cast<uint32_t>(out.find("request_id")->as_double());
@@ -5102,6 +5141,85 @@ TEST_CASE("live/controls: run.eval keeps one request in flight and one waiting f
     // Each key is free again: its next request goes on the wire at once.
     request_of(controls.interpret("run.eval", eval_of(6, "scores", "b"), 0));
     CHECK(source.sent.size() == 5);
+}
+
+TEST_CASE("live/controls: full occlusion checks support and the deferred watch at dispatch") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    source.connection = 7;
+    controls.update(&source, 0);
+    const auto unsupported = controls.interpret("run.eval", full_request(), 0);
+    REQUIRE(unsupported.find("error"));
+    CHECK(unsupported.find("error")->find("code")->as_string() == "program.resources_unavailable");
+    CHECK(unsupported.find("error")->find("message")->as_string() ==
+          "This model cannot show live stroke evidence. Your drawing is still here.");
+    REQUIRE(source.sent.empty());
+    source.occlusion = true;
+    auto previous = eval_of(1, "full", "stroke");
+    previous.set("eval_id", std::string(32, 'b'));
+    const auto first = request_of(controls.interpret("run.eval", previous, 0));
+    const auto alias = request_of(controls.interpret("run.eval", full_request(), 0));
+    REQUIRE(source.sent.size() == 1);
+    SUBCASE("revoked worker") { source.evaluation->live = false; }
+    SUBCASE("withdrawn capability") { source.occlusion = false; }
+    SUBCASE("reconnected session with unchanged metadata") { ++source.connection; }
+    SUBCASE("dispatch uses the actual control ID and retains the reply until poll") {
+        finish(source, first, 1);
+        controls.update(&source, 1);
+        REQUIRE(source.sent.size() == 2);
+        const auto id = source.sent.back().id;
+        CHECK(id != alias);
+        CHECK(request_of(controls.interpret("run.eval", Json::object(), alias)) == id);
+        source.reply(id, CALIPER_NET_STATUS_QUEUED);
+        controls.update(&source, 2);
+        CHECK(source.evaluation->terminal.load() == 0);
+        source.reply(id, CALIPER_NET_STATUS_ERROR, {}, CALIPER_NET_ERR_BAD_REQUEST);
+        source.replies.back().op.clear();
+        controls.update(&source, 3);
+        CHECK(source.evaluation->terminal.load() == -1);
+        for (std::size_t i = 0; i < caliper_live::kMaxInterpretations; ++i) {
+            const auto other = request_of(controls.interpret("trace.status", Json::object(), 0));
+            finish(source, other, 2);
+            controls.update(&source, 4 + i);
+        }
+        const auto result = controls.interpret("run.eval", Json::object(), alias);
+        REQUIRE(result.find("error"));
+        CHECK(result.find("error")->find("code")->as_string() == CALIPER_NET_ERR_BAD_REQUEST);
+        return;
+    }
+    finish(source, first, 1);
+    source.replies.back().connection = 7;
+    controls.update(&source, 1);
+    CHECK(source.sent.size() == 1);
+    CHECK(controls.interpret("run.eval", Json::object(), alias).find("error"));
+    CHECK(source.evaluation->terminal.load() == -1);
+}
+
+TEST_CASE("live/controls: a retired display still drains its wire request before the next issue") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    source.occlusion = true;
+    source.connection = 4;
+    controls.update(&source, 0);
+    const auto first = request_of(controls.interpret("run.eval", full_request(), 0));
+    source.evaluation->live = false;
+    auto next = full_request();
+    next.set("eval_id", std::string(32, 'b'));
+    source.evaluation = std::make_shared<EvaluationProbe>();
+    const auto alias = request_of(controls.interpret("run.eval", next, 0));
+    caliper_live::ControlReply stale;
+    stale.connection = 3;
+    stale.status = CALIPER_NET_STATUS_ERROR;
+    stale.op = CALIPER_NET_OP_INTERPRET;
+    source.replies.push_back(stale);
+    source.reply(first, CALIPER_NET_STATUS_QUEUED);
+    controls.update(&source, 1);
+    CHECK(source.sent.size() == 1);
+    finish(source, first, 1);
+    controls.update(&source, 2);
+    REQUIRE(source.sent.size() == 2);
+    CHECK(*source.sent.back().value.find("params") == next);
+    CHECK(request_of(controls.interpret("run.eval", Json::object(), alias)) == source.sent.back().id);
 }
 
 TEST_CASE("live/controls: an owned evaluation poll reports a refusal after acknowledgment") {
