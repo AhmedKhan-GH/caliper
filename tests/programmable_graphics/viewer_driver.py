@@ -121,21 +121,8 @@ def check_not_open(got):
 
 
 class ViewerCheck(gp.Check):
-    def until(self, what, pred, limit=None):
-        # An empty long poll does not decide success or failure.
-        while True:
-            value = pred()
-            if value:
-                return value
-            if self.process.poll() is not None:
-                raise Fail(f"The app exited before {what}")
-            if self.run:
-                run = self.runs().get(self.run)
-                if run and run["state"] in {"failed", "stopped", "exited"}:
-                    raise Fail(f"The run {run['state']} before {what}")
-            batch = self.mcp.body("events_wait", {"cursor": self.cursor})
-            self.cursor = batch.get("cursor", self.cursor)
-            self.events.extend(batch.get("events", []))
+    def until(self, what, pred, *, program=None, wait=True):
+        return super().until(what, pred, program=program, wait=wait)
 
     def compiled(self, program, half):
         """The compiled event of one half of a program. Its refused or stopped event ends the wait as a failure."""
@@ -235,19 +222,7 @@ for name in sys.argv[1:]:
         raise Skip(detail)
     if pre.returncode != 0:
         raise Fail(f"Python dependency check failed (exit {pre.returncode}): {detail}")
-    if sys.platform == "linux":
-        device = "cuda"
-        available = "torch.cuda.is_available()"
-    else:
-        device = "mps"
-        available = "torch.backends.mps.is_available()"
-    gpu = subprocess.run([a.python, "-c", f"import torch; raise SystemExit(0 if {available} else 3)"],
-                         env=env, capture_output=True, text=True)
-    if gpu.returncode == 3:
-        raise Skip(f"PyTorch {device.upper()} is unavailable on this machine")
-    if gpu.returncode != 0:
-        detail = gpu.stderr.strip() or gpu.stdout.strip()
-        raise Fail(f"PyTorch {device.upper()} probe failed (exit {gpu.returncode}): {detail}")
+    gp.check_gpu(a.python, env, Skip, Fail)
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     work.mkdir(parents=True, mode=0o700)
@@ -314,7 +289,7 @@ for name in sys.argv[1:]:
         c = ViewerCheck(mcp, ws, work, work / "captures", HERE)
         c.process = app
         r = d.Run(c, approvals, transcript)
-        saved_id = build(r, c, device)
+        saved_id = build(r, c, gp.GPU)
         if not a.session:
             url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for i, project in enumerate(projects):

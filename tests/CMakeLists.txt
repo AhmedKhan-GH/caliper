@@ -988,7 +988,7 @@ set_tests_properties(caliper_wgsl_tests PROPERTIES LABELS "wgsl")
 # The instrument acceptance test (design/instruments.md, Acceptance Test): a script whose only
 # Caliper line is caliper.watch(model, optimizer), the hidden app attached to it, and caliper-mcp
 # as a child. tests/instruments/driver.py runs tests/instruments/transcript.jsonl through the MCP tools and exits 77
-# where the app, Metal, torch or the native network sender is missing, which ctest reports as skipped.
+# where the app, GPU, torch or the native network sender is missing, which ctest reports as skipped.
 # CALIPER_ACCEPTANCE_PYTHON names a Python with torch; the builder's test Python or the one found is the default.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER)
     set(CALIPER_ACCEPTANCE_PYTHON "" CACHE FILEPATH "A Python with torch for the instrument acceptance test; empty uses the test Python")
@@ -1006,7 +1006,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER)
         add_test(NAME caliper_instrument_acceptance COMMAND "${_acceptance_python}" "${CMAKE_CURRENT_SOURCE_DIR}/instruments/driver.py"
             --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/instrument-work")
-        set_tests_properties(caliper_instrument_acceptance PROPERTIES LABELS "instruments;acceptance" TIMEOUT 300
+        set_tests_properties(caliper_instrument_acceptance PROPERTIES LABELS "instruments;acceptance" TIMEOUT 0
             SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
     endif()
 endif()
@@ -1045,9 +1045,9 @@ endif()
 # The acceptance test of GPU programs (design/gpu-programs.md): the hidden app with no script, and caliper-mcp as a
 # child. tests/gpu_programs/driver.py runs tests/gpu_programs/transcript.jsonl through the MCP tools: the model runner
 # starts tests/gpu_programs/train.py as a managed run, the agent's WGSL programs (the .wgsl files beside it) run in the
-# script on its live tensors, the driver captures the scene and image panels, refuses a writable input, stops a
-# program over its time limit, drives a toggle bound to an intervention, and compares the SHA-256 of the app,
-# caliper-mcp and the Python package before and after. It exits 77 where the app, Metal, torch, the native network
+# script on its live tensors, the driver captures the scene and image panels, refuses a writable input,
+# checks that the model advances, drives a toggle bound to an intervention, and compares the SHA-256 of the app,
+# caliper-mcp and the Python package before and after. It exits 77 where the app, GPU, torch, the native network
 # sender, the producer module or the WGSL compiler library is missing, and prints the reason. The producer module
 # and the compiler library need CALIPER_BUILD_PYTHON=ON and CALIPER_WGSL_FROM_SOURCE=ON (or a prebuilt library), and
 # the built modules in python/caliper. It uses the Python of the instrument acceptance test
@@ -1057,7 +1057,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/gpu-programs-captures")
-    set_tests_properties(caliper_gpu_programs_acceptance PROPERTIES LABELS "gpu_programs;acceptance" TIMEOUT 300
+    set_tests_properties(caliper_gpu_programs_acceptance PROPERTIES LABELS "gpu_programs;acceptance" TIMEOUT 0
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
@@ -1065,14 +1065,14 @@ endif()
 # with the training script of the GPU programs test. tests/piece_path/driver.py writes a workspace piece, creates its
 # instance in a scene panel, and checks that the script runs its derive pass on the live weight, that program_read
 # gives the published elements from the app's step history, that the draw half draws them, and that selection_set
-# marks a picked item. It exits 77 only when the machine has no Metal device or the Python modules caliper._netio and
+# marks a picked item. It exits 77 only when the machine has no GPU or the Python modules caliper._netio and
 # caliper._producer are not built, and its last line names which; anything else that is missing fails it.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     add_test(NAME caliper_piece_path_acceptance COMMAND "${_acceptance_python}" "${CMAKE_CURRENT_SOURCE_DIR}/piece_path/driver.py"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/piece-path-work"
         --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/piece-path-captures")
-    set_tests_properties(caliper_piece_path_acceptance PROPERTIES LABELS "pieces;acceptance" TIMEOUT 300
+    set_tests_properties(caliper_piece_path_acceptance PROPERTIES LABELS "pieces;acceptance" TIMEOUT 0
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 

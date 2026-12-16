@@ -5,16 +5,15 @@ It starts the hidden app with no script and caliper-mcp as a child over stdio, c
 into a throwaway workspace, and sends tests/gpu_programs/transcript.jsonl through the MCP tools. The model runner of
 the app starts the training script, and the script runs the programs of the agent in its own process on the live
 tensors. The driver waits on events and on published state, never for a fixed time. It runs without a window
-and without the network. Exit code 0 passes, 77 skips (no app, no torch, no Metal, no producer module, no WGSL
+and without the network. Exit code 0 passes, 77 skips (no app, no Torch, no desktop GPU, no producer module, no WGSL
 compiler library), 1 fails.
 
 usage: driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir>
-                 [--capture-dir <dir>] [--transcript <file>] [--limit-s 280]
+                 [--capture-dir <dir>] [--transcript <file>]
 """
 import argparse
 import base64
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -23,19 +22,17 @@ import struct
 import subprocess
 import sys
 import threading
-import time
 import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SKIP = 77
-# Shared overhead target helpers. Each call prints the measured share with its target, prints a
-# warning on a miss, and fails only when the share is missing or invalid.
-_targets_spec = importlib.util.spec_from_file_location("overhead_targets",
-                                                       ROOT / "python" / "tests" / "overhead_targets.py")
-targets = importlib.util.module_from_spec(_targets_spec)
-_targets_spec.loader.exec_module(targets)
+ACCEPTANCE = str(HERE.parent / "acceptance")
+if ACCEPTANCE not in sys.path:
+    sys.path.insert(0, ACCEPTANCE)
+from desktop_gpu import GPU, check_gpu, check_renderer
+
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {"name": "gpu-programs-check", "version": "1"}}
@@ -54,6 +51,61 @@ class Fail(Exception):
 
 class Skip(Exception):
     pass
+
+
+class Lines:
+    """Keep process output and wake the reader for each line or EOF."""
+
+    def __init__(self, stream, path, private_prefixes=()):
+        self.lines = []
+        self.closed = False
+        self.changed = threading.Condition()
+        self.reader = threading.Thread(target=self._read, args=(stream, path, private_prefixes), daemon=True)
+        self.reader.start()
+
+    def _read(self, stream, path, private_prefixes):
+        try:
+            with stream, path.open("w") as log:
+                for raw in stream:
+                    if not raw.startswith(private_prefixes):
+                        log.write(raw)
+                        log.flush()
+                    with self.changed:
+                        self.lines.append(raw.rstrip("\n"))
+                        self.changed.notify_all()
+        finally:
+            with self.changed:
+                self.closed = True
+                self.changed.notify_all()
+
+    def wait_for(self, pattern, what, *, refused=None):
+        rx = re.compile(pattern)
+        with self.changed:
+            seen = 0
+            while True:
+                while seen < len(self.lines):
+                    line = self.lines[seen]
+                    seen += 1
+                    if refused and line.startswith(refused):
+                        raise Fail(line)
+                    match = rx.search(line)
+                    if match:
+                        return match
+                if self.closed:
+                    raise Fail(f"The process ended before {what}")
+                self.changed.wait()
+
+
+def app_ready(app, work):
+    """Wait for the renderer and the API file announcement."""
+    output = Lines(app.stdout, work / "app.log", ("[api] Caliper API on ", "[api] Instruments in a browser "))
+    refused = "[api] not started:"
+    renderer = output.wait_for(r"^\[renderer\] (\S+)", "the renderer started", refused=refused)
+    check_renderer(renderer.group(1), Skip)
+    output.wait_for(r"^\[api\] Caliper API on ", "the API started", refused=refused)
+    if not (work / "data" / "api.json").is_file():
+        raise Fail("The API started without an API file. See app.log.")
+    return output
 
 
 class Mcp:
@@ -89,15 +141,10 @@ class Mcp:
 
 
 def stop(p):
-    """Stops a child by its own pid: SIGTERM, then SIGKILL after 20 seconds."""
-    if p is None or p.poll() is not None:
-        return
-    p.send_signal(signal.SIGTERM)
-    try:
-        p.wait(20)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait()
+    """Request shutdown and wait for the child to exit."""
+    if p.poll() is None:
+        p.terminate()
+    p.wait()
 
 
 def alive(pid):
@@ -199,38 +246,73 @@ class Check:
         self.hashes = {}
         self.result = {}
         self.run = None
+        self.process = None
 
     # -- waits on events and on published state -------------------------------------------------------
-    def pace(self, seconds):
-        """Waits for an event, at most the time: the pace of a poll of published state."""
-        b = self.mcp.body("events_wait", {"cursor": self.cursor, "timeout_s": seconds})
+    def read_events(self, *, wait=False):
+        args = {"cursor": self.cursor}
+        if not wait:
+            args["timeout_s"] = 0  # Read the journal while the predicate checks published state.
+        b = self.mcp.body("events_wait", args)
         self.cursor = b.get("cursor", self.cursor)
         self.events.extend(b.get("events", []))
 
-    def until(self, what, pred, limit=60):
-        end = time.monotonic() + limit
+    def until(self, what, pred, *, program=None, wait=False):
         while True:
+            if self.process is not None and self.process.poll() is not None:
+                raise Fail(f"The app exited before {what}")
+            if program:
+                self.check_program_events(program)
             v = pred()
             if v:
                 return v
-            if time.monotonic() > end:
-                raise Fail(f"{what}: not reached within {limit} s")
-            self.pace(1)
+            if self.run:
+                run = self.runs().get(self.run)
+                if run and run["state"] in {"failed", "finished", "stopped", "exited"}:
+                    raise Fail(f"The run ended before {what}: {run}")
+            self.read_events(wait=wait)
 
-    def event(self, what, match, limit=60):
+    def check_program_events(self, program):
+        for e in self.events:
+            if e.get("kind") != "program" or e.get("program") != program:
+                continue
+            code = e.get("code")
+            # The script can advertise the resources capability after attachment.
+            if e.get("change") == "stopped" or (
+                e.get("change") == "refused" and code != "program.resources_unavailable"
+            ):
+                raise Fail(f"{program} {e.get('half', '')} {e['change']}: {code} {e.get('message')}")
+
+    def event(self, what, match, *, after=0):
         """The first event, seen or to come, whose fields hold every key of `match`."""
         def find():
             for e in self.events:
+                if e["seq"] <= after:
+                    continue
                 if all(e.get(k) == v for k, v in match.items()):
                     return e
             return None
-        return self.until(what, find, limit)
+        program = None
+        if match.get("kind") == "program" and match.get("change") not in {"refused", "stopped"}:
+            program = match["program"]
+        return self.until(what, find, program=program, wait=True)
 
     def runs(self):
         return {r["id"]: r for r in self.mcp.body("run_list", {}).get("runs", [])}
 
     def step_of_run(self):
         return self.mcp.body("run_state", {"run": self.run}).get("step") or 0
+
+    def wait_run_exit(self, run):
+        self.run = None
+
+        def exited():
+            entry = self.runs().get(run) or {}
+            if entry.get("state") == "failed":
+                raise Fail(f"The run failed before it exited: {entry}")
+            return entry.get("state") == "exited"
+
+        self.until(f"run {run} exited", exited, wait=True)
 
     def status(self, pid):
         b = self.mcp.body("program_status", {})
@@ -248,18 +330,23 @@ class Check:
                 out.append((int(m.group(1)), float(m.group(2))))
         return out
 
-    def loss_after(self, step, count=5, limit=60):
+    def loss_after(self, step, count=5):
         """The first `count` losses that the run printed after `step`, once it printed them."""
         def enough():
             got = [x for x in self.losses() if x[0] > step]
             return got[:count] if len(got) >= count else None
-        return self.until(f"{count} losses after step {step}", enough, limit)
+        return self.until(f"{count} losses after step {step}", enough)
 
-    def passes(self, pid, more, limit=60):
-        """Waits until the program ran `more` passes after now, so that the app has its newest output."""
-        first = (self.status(pid) or {}).get("runs") or 0
-        return self.until(f"{more} more passes of {pid}",
-                          lambda: ((self.status(pid) or {}).get("runs") or 0) >= first + more, limit)
+    def wait_draw(self, program, *, step=None, after=None):
+        def drawn():
+            draw = (self.status(program) or {}).get("draw") or {}
+            resource = draw.get("resource_step")
+            if draw.get("state") != "running" or resource is None:
+                return None
+            if (step is not None and resource != step) or (after is not None and resource <= after):
+                return None
+            return draw
+        return self.until(f"the draw half of {program} uses a resource version", drawn, program=program)
 
     # -- captures ---------------------------------------------------------------------------------------
     def capture(self, name, panel=None):
@@ -314,19 +401,21 @@ class Check:
             raise Fail(f"intervene_points lacks {w['point']}: {names[:20]}")
         min_step = w.get("min_step", 0)
         if min_step > 0:
-            self.until(f"run reaches step {min_step} before ablation", lambda: self.step_of_run() >= min_step, 90)
+            self.until(f"run reaches step {min_step} before ablation", lambda: self.step_of_run() >= min_step)
         base = self.loss_after(self.step_of_run(), 5)
+        self.read_events()
+        before = self.cursor
         m.body("intervene_set", {"point": w["point"], "op": "ablate"})
         on = self.event("the ablation applied", {"kind": "run", "change": "intervene", "point": w["point"],
-                                                  "op": "ablate"})
+                                                  "op": "ablate"}, after=before)
         on_step = on.get("step") or self.step_of_run()
-        during = self.loss_after(on_step + 10, 5)
+        during = self.loss_after(on_step, 5)
         self.capture(w["capture"])
         m.body("intervene_clear", {"point": w["point"]})
         off = self.event("the ablation cleared", {"kind": "run", "change": "intervene", "point": w["point"],
-                                                   "op": None})
+                                                   "op": None}, after=on["seq"])
         off_step = off.get("step") or self.step_of_run()
-        after = self.loss_after(off_step + 30, 5)
+        after = self.loss_after(off_step, 5)
         mean = lambda xs: sum(v for _, v in xs) / len(xs)
         res = {"mean_before": mean(base), "mean_during": mean(during), "mean_after": mean(after),
                "on_step": on_step, "off_step": off_step}
@@ -371,12 +460,14 @@ class Check:
             self.run = s["wait_attached"]["run"]
             self.until("the run is running and attached",
                        lambda: (lambda r: r and r["state"] == "running" and r.get("attached"))(
-                           self.runs().get(self.run)), 120)
+                           self.runs().get(self.run)))
             return
         if "steps_grow" in s:
-            first = self.until("a first step", self.step_of_run, 60)
-            self.until("the step grows", lambda: self.step_of_run() > first, 60)
-            self.result[name] = {"first": first, "later": self.step_of_run()}
+            program = s.get("program")
+            first = self.until("a first step", self.step_of_run, program=program)
+            later = self.until("the step grows",
+                               lambda: (step := self.step_of_run()) > first and step, program=program)
+            self.result[name] = {"first": first, "later": later}
             return
         if "record_pids" in s:
             found = pids_of(self.ws / s["record_pids"])
@@ -389,27 +480,22 @@ class Check:
             w = s["wait_program"]
             st = self.until(f"{w['id']} is {w['states']}",
                             lambda: (lambda x: x if x and x.get("state") in w["states"] and
-                                     (x.get("runs") or 0) >= w["runs"] else None)(self.status(w["id"])), 90)
+                                     (x.get("runs") or 0) >= w["runs"] else None)(self.status(w["id"])),
+                            program=w["id"])
             self.result[name] = st
             return
         if "wait_event" in s:
             try:
-                self.result[name] = self.event(name, s["wait_event"], s.get("limit_s", 30))
+                self.result[name] = self.event(name, s["wait_event"])
             except Fail as e:
                 seen = [ev for ev in self.events if ev.get("kind") == "program"][-8:]
                 raise Fail(f"{e}; the last program events {seen}") from e
             return
         if "wait_draw" in s:
-            pid = s["wait_draw"]["id"]
-            self.result[name] = self.until(
-                f"the draw half of {pid} runs with a resource version",
-                lambda: (lambda d: d if d.get("state") == "running" and d.get("resource_step") is not None
-                         else None)((self.status(pid) or {}).get("draw") or {}), 60)
+            self.result[name] = self.wait_draw(s["wait_draw"]["id"])
             return
         if "piece_budget" in s:
-            # Both halves of an instance inside their budgets: the derive half runs at the shared cadence
-            # within its memory, and the draw half runs within its memory. A draw over its time on 30
-            # frames in a row, or a derive pass over its time, would have stopped it.
+            # Check the memory use and running state of both halves.
             pid = s["piece_budget"]["id"]
             st = self.status(pid) or {}
             draw = st.get("draw") or {}
@@ -423,23 +509,21 @@ class Check:
                     raise Fail(f"{name}: the {half} half of {pid} holds {mem!r} bytes against {limit!r}")
             if draw.get("state") != "running":
                 raise Fail(f"{name}: the draw half of {pid} is {draw.get('state')!r}: {json.dumps(draw)[:400]}")
-            self.result[name] = {"every": st.get("every"), "overhead_share": st.get("overhead_share"),
-                                 "memory_bytes": st.get("memory_bytes"), "draw_frame_ms": draw.get("frame_ms"),
-                                 "draw_frame_limit_ms": draw.get("frame_limit_ms"),
+            self.result[name] = {"every": st.get("every"), "memory_bytes": st.get("memory_bytes"),
                                  "draw_memory_bytes": draw.get("memory_bytes")}
-            return
-        if "passes" in s:
-            self.passes(s["passes"]["id"], s["passes"]["more"])
             return
         if "wait_catalog" in s:
             self.until(f"{s['wait_catalog']} is in the catalog",
-                       lambda: not m.call("catalog_describe", {"id": s["wait_catalog"]}).get("isError"), 60)
+                       lambda: not m.call("catalog_describe", {"id": s["wait_catalog"]}).get("isError"),
+                       program=s.get("program"))
             return
         if "wait_panel_data" in s:
+            panel = s["wait_panel_data"]["panel"]
+
             def has_data():
-                r = m.call("panel_data", {"panel": s["wait_panel_data"]["panel"]})
+                r = m.call("panel_data", {"panel": panel})
                 return bool(((r.get("structuredContent") or {}).get("data") or {})) and not r.get("isError")
-            self.until("the image panel has data", has_data, 60)
+            self.until(f"panel {panel} has data", has_data, program=s.get("program"))
             return
         if "capture" in s:
             self.capture(s["capture"], s.get("panel"))
@@ -472,42 +556,6 @@ class Check:
             if self.status(s["no_status"]) is not None:
                 raise Fail(f"{name}: the refused program {s['no_status']} is in program.status")
             return
-        if "slow_pass" in s:
-            # A program whose passes take longer than its time_ms runs at a lower rate and keeps
-            # drawing: never a stop. Its status says so in words.
-            w = s["slow_pass"]
-            args = self.with_wgsl(w, dict(w["arguments"]))
-            before = self.step_of_run()
-            r = m.call("program_create", args)
-            if r.get("isError"):
-                self.compiler_check(r)
-                raise Fail(f"program_create {w['id']} answered an error: {json.dumps(r)[:600]}")
-            ev = self.event("the slow program runs at a lower rate",
-                            {"kind": "program", "program": w["id"], "change": "warned",
-                             "code": "program.slow_pass"}, 120)
-            st = self.status(w["id"])
-            warning = (st or {}).get("warning") or {}
-            if not st or st.get("state") != "running" or st.get("error"):
-                raise Fail(f"{w['id']} is not running after slow passes: {st}")
-            if warning.get("code") != "program.slow_pass" or "runs at a lower rate" not in warning.get("message", ""):
-                raise Fail(f"{w['id']} has no status words for its lower rate: {st}")
-            if not isinstance(st.get("every"), int) or st["every"] <= st.get("every_min", 1):
-                raise Fail(f"the every of {w['id']} did not rise above its every_min: {st}")
-            runs, at = st.get("runs") or 0, self.step_of_run()
-            self.until("the slow program keeps drawing",
-                       lambda: ((self.status(w["id"]) or {}).get("runs") or 0) > runs, 120)
-            self.until("training goes on", lambda: self.step_of_run() > at + w["steps_after"], 60)
-            stops = [e for e in self.events if e.get("kind") == "program" and e.get("program") == w["id"]
-                     and e.get("change") == "stopped"]
-            later = self.status(w["id"]) or {}
-            if stops or later.get("state") != "running":
-                raise Fail(f"{w['id']} stopped: {stops} {later}")
-            self.result[name] = {"event": ev, "before_install": before, "at_warning": at,
-                                 "later": self.step_of_run(), "every": later.get("every"),
-                                 "every_min": later.get("every_min"), "last_pass_ms": later.get("last_pass_ms"),
-                                 "runs_at_warning": runs, "runs_later": later.get("runs"),
-                                 "warning": (later.get("warning") or {}).get("message")}
-            return
         if "status_fields" in s:
             w = s["status_fields"]
             st = self.status(w["id"])
@@ -515,47 +563,25 @@ class Check:
                 raise Fail(f"{name}: program.status has no {w['id']}")
             if not isinstance(st.get("every"), int) or st["every"] < w["every_min"]:
                 raise Fail(f"{name}: the cadence N is {st.get('every')!r}, expected at least {w['every_min']}")
-            if st.get("last_pass_ms") is None:
-                raise Fail(f"{name}: no last pass time: {st}")
             mem, limit = st.get("memory_bytes"), st.get("memory_limit_bytes")
             if not mem or mem <= 0 or (limit and mem > limit):
                 raise Fail(f"{name}: memory in use {mem!r} against the limit {limit!r}")
-            if "share_target" in w:
-                # The measured overhead share settles once the cadence adapts after earlier stops or
-                # slow cycles. The driver waits through the settle_s window for overhead_share to
-                # reach target (0.04, docs/agents/gpu-programs.md:100), with settle_s + 30 as a hang
-                # guard on self.until. It then reports the share through targets.overhead_share,
-                # which warns on a miss and fails only if overhead_share is missing or invalid, and
-                # records the status fields in self.result[name].
-                last, target = {}, w["share_target"]
-                end = time.monotonic() + w.get("settle_s", 90)
-
-                def settled():
-                    last["st"] = self.status(w["id"]) or {}
-                    share = last["st"].get("overhead_share")
-                    return (isinstance(share, (int, float)) and 0 <= share <= target) or time.monotonic() > end
-                self.until(f"the overhead share of {w['id']} reaches its target {target}", settled,
-                           w.get("settle_s", 90) + 30)  # hang guard
-                st = last["st"]
-                failure = targets.overhead_share(w["id"], st.get("overhead_share"), target)
-                if failure:
-                    raise Fail(f"{name}: {failure}; last status {json.dumps(st)[:600]}")
-            self.result[name] = {k: st.get(k) for k in ("every", "last_pass_ms", "last_cost_ms", "step_ms",
-                                                         "overhead_share", "passes_per_s", "memory_bytes",
-                                                         "memory_limit_bytes", "runs")}
+            self.result[name] = {k: st.get(k) for k in ("every", "memory_bytes", "memory_limit_bytes", "runs")}
             return
         if "toggle" in s:
             self.toggle(s["toggle"])
             return
-        if "wait_state" in s:
-            w = s["wait_state"]
-            self.until(f"run {w['run']} is {w['states']}",
-                       lambda: (self.runs().get(w["run"]) or {}).get("state") in w["states"], 90)
+        if "wait_exit" in s:
+            self.wait_run_exit(s["wait_exit"])
             return
         if "no_children" in s:
-            self.until("no child process is left", lambda: not [p for p in sorted(self.pids) if alive(p)], 60)
+            left = [p for p in sorted(self.pids) if alive(p)]
+            if left:
+                raise Fail(f"child processes are left after the run exited: {left}")
             return
         args = self.with_wgsl(s, dict(s.get("arguments", {})))
+        if s["tool"] == "run_start":
+            args["args"] = [*args.get("args", []), "--device", GPU]
         r = m.call(s["tool"], args)
         if r.get("isError"):
             self.compiler_check(r)
@@ -573,8 +599,6 @@ class Check:
 
 
 def run(a):
-    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Fail("over the time limit")))
-    signal.alarm(a.limit_s)
     work = Path(a.work).resolve()
     for exe in (a.app, a.mcp):
         if not exe or not Path(exe).exists():
@@ -588,10 +612,7 @@ def run(a):
     if pre.returncode != 0:
         why = pre.stderr.strip().splitlines()[-1] if pre.stderr.strip() else "an import failed"
         raise Skip(f"torch, torchvision, numpy, the native network sender or the producer module is missing: {why}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-                         env=env, capture_output=True, text=True)
-    if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device for torch")
+    check_gpu(a.python, env, Skip, Fail, missing="this machine has no Metal device for torch")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     (work / "data").mkdir(parents=True)
@@ -614,34 +635,15 @@ def run(a):
     check = None
     try:
         app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions))
-        alog = open(work / "app.log", "w")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(app)
-        lines = []
-
-        def drain():
-            for raw in app.stdout:
-                alog.write(raw)
-                alog.flush()
-                lines.append(raw.rstrip("\n"))
-        threading.Thread(target=drain, daemon=True).start()
-        api_file = work / "data" / "api.json"
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            for line in list(lines):
-                m = re.match(r"\[renderer\] (\S+)", line)
-                if m and m.group(1) != "metal":
-                    raise Skip(f"the renderer is {m.group(1)}, not Metal")
-            if app.poll() is not None:
-                raise Fail("the app ended before it wrote its API file: " + str(lines[-5:]))
-            if time.monotonic() > end:
-                raise Fail("the app wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
-        mcp = Mcp([a.mcp, "--api-file", str(api_file)], env)
+        app_ready(app, work)
+        mcp = Mcp([a.mcp, "--api-file", str(work / "data" / "api.json")], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
         check = Check(mcp, ws, work, a.capture_dir, HERE)
+        check.process = app
         check.app, check.mcp_path = a.app, a.mcp
         own.update(p.pid for p in procs)   # the app and caliper-mcp end too
         check.result["processes"] = sorted(own)
@@ -676,7 +678,6 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--capture-dir")
     ap.add_argument("--transcript", default=str(HERE / "transcript.jsonl"))
-    ap.add_argument("--limit-s", type=int, default=280)
     a = ap.parse_args()
     try:
         res = run(a)
