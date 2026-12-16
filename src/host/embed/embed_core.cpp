@@ -428,6 +428,7 @@ void caliper_core_frame(CaliperCore* core) {
         host_job_system().cancel_all_and_join();
         core->loader->teardown(crashed);
         core->active_instrument = -1;
+        host_job_system().resume_submissions();
         if (core->crash_fn)
             core->crash_fn(core->userdata, id.c_str(), fault.c_str());
         else
@@ -519,6 +520,7 @@ int caliper_core_load_instrument(CaliperCore* core, const char* manifest_id) {
         host_job_system().cancel_all_and_join();
         core->loader->teardown(core->active_instrument);
         core->active_instrument = -1;
+        host_job_system().resume_submissions();
     }
 
     // Build the CaliperHost prototype exactly as main.cpp::launch_instrument does;
@@ -552,6 +554,7 @@ void caliper_core_unload_instrument(CaliperCore* core) {
     host_job_system().cancel_all_and_join();
     core->loader->teardown(core->active_instrument);
     core->active_instrument = -1;
+    host_job_system().resume_submissions();
 }
 
 int caliper_core_read_pixels(CaliperCore* core, void* buf, int stride) {

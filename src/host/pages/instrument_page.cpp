@@ -202,9 +202,9 @@ void text_cut(const char* text, float max_w, ImU32 colour) {
 // first), as many as fit, then "+N more" for the rest; at the right end, how
 // many finished and "clear finished". Actions are house words, not boxes.
 // The next strip, when one is set, follows it.
-void JobsTray::draw() {
+void JobsTray::draw(bool include_next_strip) {
     draw_tray();
-    if (next_strip_) next_strip_();
+    if (include_next_strip && next_strip_) next_strip_();
 }
 
 void JobsTray::draw_tray() {
@@ -242,7 +242,7 @@ void JobsTray::draw_tray() {
             is_running ? nullptr : &failed_[failed_.size() - 1 - (size_t)(i - running.size())];
         const char* label = is_running ? v->label.c_str() : f->label.c_str();
         const float entry_w =
-            is_running ? text_w(label) + pad + kTrayBarW + pad + text_w("cancel")
+            is_running ? text_w(label) + pad + kTrayBarW + pad + text_w("Stop")
                        : text_w(label) + pad + text_w("FAILED") + pad +
                              std::min(text_w(f->reason.c_str()), kTrayReasonW);
         const float after = i + 1 < total ? gap + more_w : 0.0f;
@@ -256,7 +256,7 @@ void JobsTray::draw_tray() {
             ImGui::ProgressBar(v->progress, {kTrayBarW, 0.0f},
                                v->message.empty() ? nullptr : v->message.c_str());
             ImGui::SameLine(0.0f, pad);
-            if (sternbild::word_button("cancel")) host_job_system().request_cancel(v->id);
+            if (sternbild::word_button("Stop")) host_job_system().request_cancel(v->id);
         } else {
             // The status word in capitals, as the Instruments STATUS column
             // writes it, in parchment, the strongest ink after bronze (which
@@ -307,7 +307,7 @@ void JobsTray::draw_list() {
                            v.message.empty() ? nullptr : v.message.c_str());
         if (v.running) {
             ImGui::SameLine(0.0f, sternbild::metric::gap);
-            if (sternbild::word_button("cancel")) host_job_system().request_cancel(v.id);
+            if (sternbild::word_button("Stop")) host_job_system().request_cancel(v.id);
         }
         ImGui::PopID();
     };

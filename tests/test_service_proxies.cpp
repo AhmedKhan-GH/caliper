@@ -603,26 +603,36 @@ TEST_CASE("service proxies: the Jobs tray shows progress and cancels the instrum
     const auto id = jobs.submit(label, [](void*, const CaliperJobControl* control) {
         control->progress(control, 0.5f, "working");
         while (!control->cancelled(control))
-            std::this_thread::sleep_for(std::chrono::milliseconds(ipc::kRefreshMs));
+            std::this_thread::yield();
         control->progress(control, 0.5f, "cancelled");
     }, nullptr);
     REQUIRE(id != 0);
 
-    // Use the service deadline as a hang guard for publication of each state.
-    const auto published = [&](bool running, const char* message) -> uint64_t {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ipc::kCallTimeoutMs);
-        do {
-            for (const auto& row : jobs.views()) {
-                if (row.id != id && row.label == label && row.running == running &&
-                    row.progress == 0.5f && row.message == message && !row.failed) return row.id;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(ipc::kRefreshMs));
-        } while (std::chrono::steady_clock::now() < until);
-        return 0;
+    // Observe delivered rows. State arrival ends the wait, while assertions
+    // below check the content independently of the publication event.
+    const auto published = [&](const auto& arrived) {
+        for (;;) {
+            for (const auto& row : jobs.views())
+                if (arrived(row)) return row;
+            std::this_thread::yield();
+        }
     };
-    const auto tray_id = published(true, "working");
+    const auto running = published([&](const auto& row) {
+        return row.id != id && row.label == label && (!row.message.empty() || !row.running);
+    });
+    const auto tray_id = running.id;
     REQUIRE(tray_id != 0);
+    CHECK(running.running);
+    CHECK(running.progress == 0.5f);
+    CHECK(running.message == "working");
+    CHECK_FALSE(running.failed);
     jobs.request_cancel(tray_id);
-    CHECK(published(false, "cancelled") == tray_id);
+    const auto finished = published([&](const auto& row) {
+        return row.id == tray_id && !row.running;
+    });
+    CHECK(finished.label == label);
+    CHECK(finished.progress == 0.5f);
+    CHECK(finished.message == "Stopped.");
+    CHECK_FALSE(finished.failed);
     CHECK_FALSE(jobs.is_running(id));
 }

@@ -1,7 +1,7 @@
 #include <doctest/doctest.h>
 #include "job_system.h"
+#include "app/window_close.h"
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <future>
@@ -57,10 +57,18 @@ public:
     void await_entry() { started_.wait(); }
     void wait() const { finished_.wait(); }
 
-    void wait_if_accepted(const JobSystem& js, uint64_t id) {
+    void join(JobSystem& js) const {
+        wait();
+        // The callback and scheduler arm separate thread-exit events. Join
+        // through the scheduler before any terminal-state assertion.
+        js.cancel_all_and_join(true);
+        js.resume_submissions();
+    }
+
+    void wait_if_accepted(JobSystem& js, uint64_t id) {
         const bool submitted = accepted(js, id);
         CHECK(submitted);
-        if (submitted) wait();
+        if (submitted) join(js);
     }
 
 private:
@@ -89,24 +97,12 @@ struct ReleaseOnExit {
     }
 };
 
-using Instant = std::chrono::steady_clock::time_point;
-
 void observe_cancel(const CaliperJobControl* ctl) {
     // Shutdown exposes cancellation through the flag only.
     while (!ctl->cancelled(ctl))
         std::this_thread::yield();
 }
 
-struct HeldWorker {
-    Event release;
-    std::atomic<bool> exited{false};
-
-    static void run(void* user, const CaliperJobControl*) {
-        auto& worker = *static_cast<HeldWorker*>(user);
-        worker.release.wait();
-        worker.exited.store(true);
-    }
-};
 } // namespace
 
 TEST_CASE("jobs: runs to completion, progress reported") {
@@ -119,7 +115,7 @@ TEST_CASE("jobs: runs to completion, progress reported") {
     JobSystem js;
     const uint64_t id = job.submit(js, "t");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(ran.load());
     CHECK(js.progress_of(id) == doctest::Approx(1.0f));
@@ -147,7 +143,7 @@ TEST_CASE("jobs: worker observes cancel before completion" * doctest::test_suite
     const bool was_running = js.is_running(id);
     js.request_cancel(id);
     state.release.signal();
-    job.wait();
+    job.join(js);
     CHECK_FALSE(state.cancelled_before_request);
     CHECK(was_running);
     CHECK(state.cancelled_after_request);
@@ -176,7 +172,7 @@ TEST_CASE("jobs: progress + message visible in views") {
     const auto vs = js.views();
     js.request_cancel(id);
     state.release.signal();
-    job.wait();
+    job.join(js);
     CHECK(progress == 0.5f);
     CHECK_FALSE(vs.empty());
     bool found = false;
@@ -206,8 +202,7 @@ TEST_CASE("jobs: destructor cancels and joins") {
     };
     TestJob job(fn, &exited);
     {
-        // Keep shutdown time fixed until the worker observes cancellation.
-        JobSystem js([] { return Instant{}; });
+        JobSystem js;
         const uint64_t id = job.submit(js, "forever");
         REQUIRE(job.accepted(js, id));
         job.await_entry();
@@ -217,42 +212,122 @@ TEST_CASE("jobs: destructor cancels and joins") {
     CHECK(exited_at_shutdown);
 }
 
-TEST_CASE("jobs: cancel_all_and_join waits for a worker still touching state") {
+TEST_CASE("jobs: a close callback waits for shutdown before the save decision") {
     struct State {
-        Event release;
-        std::atomic<bool> writing{false}, done{false};
+        Event stopping, release;
+    } state;
+    TestJob job([](void* user, const CaliperJobControl* ctl) {
+        auto& state = *static_cast<State*>(user);
+        observe_cancel(ctl);
+        state.stopping.signal();
+        state.release.wait();
+    }, &state);
+    JobSystem js;
+    const uint64_t id = job.submit(js, "held cleanup");
+    REQUIRE(job.accepted(js, id));
+    job.await_entry();
+    std::thread shutdown([&] { js.cancel_all_and_join(true); });
+    state.stopping.wait();
+    WindowCloseRequest close;
+    bool transition = true, close_flag = true, unsaved = true;
+    int save_decisions = 0;
+    const auto callback = [&] {
+        close.request(transition, [&](bool value) { close_flag = value; }, [&] {
+            ++save_decisions;
+            return unsaved;
+        });
+    };
+    // This is the GLFW callback contract: the close flag is already set.
+    callback();
+    CHECK_FALSE(close_flag);
+    CHECK(save_decisions == 0);
+    state.release.signal();
+    shutdown.join();
+    transition = false;
+    close.resume([&] { close_flag = true; callback(); });
+    CHECK(save_decisions == 1);
+    CHECK_FALSE(close_flag);
+    CHECK(unsaved);
+    // Cancel leaves the app open. The retained request is consumed only once.
+    close.resume([&] { close_flag = true; callback(); });
+    CHECK(save_decisions == 1);
+    CHECK_FALSE(close_flag);
+    unsaved = false;
+    close_flag = true;
+    callback();
+    CHECK(close_flag);
+    CHECK(save_decisions == 2);
+}
+
+TEST_CASE("jobs: shutdown retains state and refuses submissions until teardown ends") {
+    struct State {
+        Event cleanup, release;
+        bool done = false;
     } state;
     auto fn = [](void* user, const CaliperJobControl* ctl) {
-        auto& s = *static_cast<State*>(user);
+        auto& state = *static_cast<State*>(user);
         observe_cancel(ctl);
-        s.writing.store(true);
-        s.release.wait();
-        s.done.store(true);
-        s.writing.store(false);
+        state.cleanup.signal();
+        state.release.wait();
+        state.done = true;
     };
     TestJob job(fn, &state);
-    bool started = false, observed_writer = false;
-    JobSystem js([&] {
-        // The first clock read starts shutdown. The next reads follow a
-        // scan that found a live worker. Keep time fixed during cleanup.
-        if (started && state.writing.load()) {
-            observed_writer = true;
-            state.release.signal();
-        }
-        started = true;
-        return Instant{};
-    });
+    JobSystem js;
     const uint64_t id = job.submit(js, "late-writer");
     REQUIRE(job.accepted(js, id));
-    ReleaseOnExit cleanup{state.release, job};
     job.await_entry();
-    const bool joined = js.cancel_all_and_join();
-    const bool done = state.done.load();
-    const bool writing = state.writing.load();
-    CHECK(observed_writer);
-    CHECK(joined);
-    CHECK(done);
-    CHECK_FALSE(writing);
+    Event joined;
+    std::thread shutdown([&] {
+        js.cancel_all_and_join();
+        joined.signal();
+    });
+    state.cleanup.wait();
+    CHECK_FALSE(joined.is_set());
+    CHECK(js.is_running(id));
+    const auto views = js.views();
+    CHECK(views.size() == 1);
+    if (!views.empty()) CHECK(views.front().message == "Stop requested.");
+    std::atomic<bool> unexpected{false};
+    const auto refused = js.submit("during shutdown", [&] { unexpected.store(true); });
+    CHECK(refused.id == 0);
+    CHECK_FALSE(refused.refusal.empty());
+    js.request_cancel(id); // Available while another thread joins the worker.
+    state.release.signal();
+    shutdown.join();
+    CHECK(state.done);
+    CHECK(joined.is_set());
+    CHECK(js.views().empty());
+    CHECK(js.submit("before teardown", [] {}).id == 0);
+    js.resume_submissions();
+    const auto resumed = js.submit("after teardown", [] {});
+    CHECK(resumed.id != 0);
+    CHECK_FALSE(unexpected.load());
+}
+
+TEST_CASE("jobs: keep_finished retains final cancellation and failure views") {
+    TestJob cancelled([](void*, const CaliperJobControl* ctl) { observe_cancel(ctl); });
+    TestJob failed([](void*, const CaliperJobControl*) { throw std::runtime_error("cleanup failure"); });
+    JobSystem js;
+    const uint64_t cancelled_id = cancelled.submit(js, "cancelled");
+    const uint64_t failed_id = failed.submit(js, "failed");
+    REQUIRE(cancelled.accepted(js, cancelled_id));
+    REQUIRE(failed.accepted(js, failed_id));
+    cancelled.await_entry();
+    failed.wait();
+    CHECK(js.cancel_all_and_join(true));
+    auto view = js.next_local_view(0, 1024);
+    REQUIRE(view.has_value());
+    CHECK(view->id == cancelled_id);
+    CHECK_FALSE(view->running);
+    CHECK_FALSE(view->failed);
+    CHECK(view->message == "Stopped.");
+    view = js.next_local_view(cancelled_id, 1024);
+    REQUIRE(view.has_value());
+    CHECK(view->id == failed_id);
+    CHECK_FALSE(view->running);
+    CHECK(view->failed);
+    CHECK(view->message.find("cleanup failure") != std::string::npos);
+    CHECK(js.submit("closed", [] {}).id == 0);
 }
 
 TEST_CASE("jobs: concurrent jobs get distinct ids and all finish") {
@@ -285,7 +360,7 @@ TEST_CASE("jobs: a throwing fn fails the job, not the host") {
     JobSystem js;
     const uint64_t id = job.submit(js, "thrower");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(js.failed(id));
     CHECK(js.progress_of(id) == doctest::Approx(0.25f));   // progress kept
@@ -307,7 +382,7 @@ TEST_CASE("jobs: a throwing fn fails the job, not the host") {
     TestJob after(ok, &ran);
     const uint64_t id2 = after.submit(js, "after");
     REQUIRE(after.accepted(js, id2));
-    after.wait();
+    after.join(js);
     CHECK_FALSE(js.is_running(id2));
     CHECK(ran.load());
     CHECK_FALSE(js.failed(id2));
@@ -318,7 +393,7 @@ TEST_CASE("jobs: a non-std exception is contained with a generic message") {
     JobSystem js;
     const uint64_t id = job.submit(js, "thrower-int");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(js.failed(id));
     bool found = false;
@@ -331,76 +406,141 @@ TEST_CASE("jobs: a non-std exception is contained with a generic message") {
     CHECK(found);
 }
 
-TEST_CASE("jobs: cancel_all_and_join gives up on a worker that ignores cancel") {
-    HeldWorker worker;
-    TestJob job(&HeldWorker::run, &worker);
-    bool joined = false;
-    {
-        JobSystem js([now = Instant{}]() mutable {
-            const auto sample = now;
-            now += JobSystem::kShutdownDeadline;
-            return sample;
-        });
-        const uint64_t id = job.submit(js, "deaf");
-        REQUIRE(job.accepted(js, id));
-        job.await_entry();
-        // Use the product shutdown deadline. Release follows detachment.
-        joined = js.cancel_all_and_join();
-    }
-    const bool exited_at_shutdown = worker.exited.load();
-    worker.release.signal();
-    job.wait();
-    CHECK_FALSE(joined);
-    CHECK_FALSE(exited_at_shutdown);
-    CHECK(worker.exited.load());
+TEST_CASE("jobs: shutdown cancels every worker before it joins either worker") {
+    struct State {
+        Event cancelled, release;
+        static void run(void* user, const CaliperJobControl* ctl) {
+            auto& state = *static_cast<State*>(user);
+            observe_cancel(ctl);
+            state.cancelled.signal();
+            state.release.wait();
+        }
+    } first, second;
+    TestJob first_job(&State::run, &first), second_job(&State::run, &second);
+    JobSystem js;
+    const uint64_t a = first_job.submit(js, "first");
+    const uint64_t b = second_job.submit(js, "second");
+    REQUIRE(first_job.accepted(js, a));
+    REQUIRE(second_job.accepted(js, b));
+    std::thread shutdown([&] { js.cancel_all_and_join(); });
+    first.cancelled.wait();
+    second.cancelled.wait();
+    first.release.signal();
+    second.release.signal();
+    shutdown.join();
+    CHECK_FALSE(js.has_running_jobs());
 }
 
-TEST_CASE("jobs: cancel_all_and_join returns before a deaf worker finishes" * doctest::test_suite("nightly")) {
-    HeldWorker worker;
-    TestJob job(&HeldWorker::run, &worker);
-    bool joined = false;
-    bool exited_at_join = false;
-    {
-        JobSystem js([now = Instant{}]() mutable {
-            const auto sample = now;
-            now += JobSystem::kShutdownDeadline;
-            return sample;
-        });
-        const uint64_t id = job.submit(js, "deaf");
-        REQUIRE(job.accepted(js, id));
-        job.await_entry();
-        joined = js.cancel_all_and_join();
-        exited_at_join = worker.exited.load();
-    }
-    // The destructor also returns before the detached worker gets its release.
-    const bool exited_at_shutdown = worker.exited.load();
-    worker.release.signal();
-    job.wait();
-    CHECK_FALSE(joined);
-    CHECK_FALSE(exited_at_join);
-    CHECK_FALSE(exited_at_shutdown);
-    CHECK(worker.exited.load());
+TEST_CASE("jobs: views do not join a worker before its thread cleanup ends") {
+    struct State {
+        JobSystem* jobs = nullptr;
+        Event cleanup, release;
+        bool inspected = false;
+    } state;
+    struct AtExit {
+        State* state;
+        ~AtExit() {
+            state->cleanup.signal();
+            state->release.wait();
+            // Thread cleanup may itself use the scheduler. No scheduler lock
+            // can remain held by a join on this thread.
+            state->inspected = !state->jobs->views().empty();
+        }
+    };
+    TestJob job([](void* user, const CaliperJobControl*) {
+        thread_local AtExit cleanup{static_cast<State*>(user)};
+        (void)cleanup;
+    }, &state);
+    JobSystem js;
+    state.jobs = &js;
+    const uint64_t id = job.submit(js, "thread cleanup");
+    REQUIRE(job.accepted(js, id));
+    ReleaseOnExit release{state.release, job};
+    state.cleanup.wait();
+    CHECK(js.is_running(id));
+    CHECK(js.has_running_jobs());
+    CHECK(js.reap_finished() == 0);
+    const auto views = js.views();
+    CHECK(views.size() == 1);
+    if (!views.empty()) CHECK(views.front().running);
+    state.release.signal();
+    job.join(js);
+    CHECK(state.inspected);
+    CHECK(js.reap_finished() == 0);
 }
 
-TEST_CASE("jobs: finished workers are reaped without clear_finished") {
-    // Until now a finished thread stayed unjoined until the panel's "clear".
-    // submit()/views() now join on the host's behalf; the entry stays listed.
+TEST_CASE("jobs: a completed result wins a later cancellation request") {
+    TestJob job([](void*, const CaliperJobControl* ctl) { ctl->progress(ctl, 1.0f, "Saved."); });
+    JobSystem js;
+    const uint64_t id = job.submit(js, "save");
+    REQUIRE(job.accepted(js, id));
+    job.wait();
+    js.request_cancel(id);
+    js.cancel_all_and_join(true);
+    const auto view = js.next_local_view(0, 1024);
+    REQUIRE(view.has_value());
+    CHECK(view->message == "Saved.");
+    CHECK_FALSE(view->running);
+    CHECK_FALSE(view->failed);
+}
+
+TEST_CASE("jobs: a completed result survives an observed Stop request") {
+    TestJob job([](void*, const CaliperJobControl* ctl) {
+        observe_cancel(ctl);
+        // The operation finished as cancellation arrived. Keep its result.
+        ctl->progress(ctl, 1.0f, "Saved.");
+    });
+    JobSystem js;
+    const uint64_t id = job.submit(js, "save");
+    REQUIRE(job.accepted(js, id));
+    job.await_entry();
+    js.cancel_all_and_join(true);
+    const auto view = js.next_local_view(0, 1024);
+    REQUIRE(view.has_value());
+    CHECK(view->message == "Saved.");
+    CHECK_FALSE(view->running);
+    CHECK_FALSE(view->failed);
+}
+
+TEST_CASE("jobs: shutdown forwards cancellation to existing and newly announced remote jobs") {
+    JobSystem js;
+    JobSystem::JobView view;
+    view.label = "remote";
+    view.running = true;
+    const uint64_t existing = js.add_remote_view(view);
+    js.request_cancel_all();
+    CHECK(js.update_remote_view(existing, view));
+    const uint64_t late = js.add_remote_view(view);
+    CHECK(js.update_remote_view(late, view));
+    CHECK(js.has_running_jobs());
+    for (const auto& pending : js.views()) CHECK(pending.message == "Stop requested.");
+    view.running = false;
+    view.message = "Stopped.";
+    CHECK_FALSE(js.update_remote_view(existing, view));
+    CHECK(js.has_running_jobs());
+    CHECK_FALSE(js.update_remote_view(late, view));
+    CHECK_FALSE(js.has_running_jobs());
+    for (const auto& finished : js.views()) CHECK(finished.message == "Stopped.");
+}
+
+TEST_CASE("jobs: joined workers stay visible until clear_finished") {
+    // Retain the entries while the scheduler confirms thread exit. Clearing
+    // the panel must then remove entries without another join.
     auto fn = [](void*, const CaliperJobControl*) {};
     TestJob first(fn), second(fn);
     JobSystem js;
     const uint64_t id = first.submit(js, "quick");
     REQUIRE(first.accepted(js, id));
-    first.wait();
+    first.join(js);
     CHECK_FALSE(js.is_running(id));
-    CHECK(js.reap_finished() == 1);        // the one finished thread, joined
-    CHECK(js.reap_finished() == 0);        // and not twice
+    CHECK(js.reap_finished() == 0);        // already joined, never twice
     CHECK(js.views().size() == 1);         // still listed for the panel
 
     const uint64_t id2 = second.submit(js, "quick-2");
     REQUIRE(second.accepted(js, id2));
-    second.wait();
+    second.join(js);
     CHECK_FALSE(js.is_running(id2));
-    (void)js.views();                      // the per-frame call reaps too
+    (void)js.views();                      // the panel keeps the joined entries
     CHECK(js.reap_finished() == 0);
     js.clear_finished();                   // still drops them, nothing to join
     CHECK(js.views().empty());
@@ -438,7 +578,7 @@ TEST_CASE("jobs: an instrument job that segfaults fails the job, not the host") 
     JobSystem js;
     const uint64_t id = job.submit_guarded(js, "segv");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(js.failed(id));
     const std::string msg = message_of(js, id);
@@ -469,7 +609,7 @@ TEST_CASE("jobs: an instrument job that throws fails with the exception named") 
     JobSystem js;
     const uint64_t id = job.submit_guarded(js, "thrower");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(js.failed(id));
     CHECK(js.progress_of(id) == doctest::Approx(0.5f));
@@ -490,7 +630,7 @@ TEST_CASE("jobs: a guarded job's fault is recorded on the owner in scope at subm
     }
     CHECK(JobOwnerScope::current() == nullptr);      // scope restored
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     CHECK(owner->faulted());
     CHECK(owner->fault().find("background job \"owned\"") != std::string::npos);
@@ -514,9 +654,9 @@ TEST_CASE("jobs: a guarded job's fault is recorded on the owner in scope at subm
             parent_id = parent_job.submit_guarded(js, "parent");
         }
         REQUIRE(parent_job.accepted(js, parent_id));
-        parent_job.wait();
+        parent_job.join(js);
         REQUIRE(child.job.accepted(js, child.id));
-        child.job.wait();
+        child.job.join(js);
         CHECK(parent_owner->faulted());
         CHECK(parent_owner->fault().find("\"child\"") != std::string::npos);
     }
@@ -524,7 +664,7 @@ TEST_CASE("jobs: a guarded job's fault is recorded on the owner in scope at subm
         TestJob loose_job(&null_write);
         const uint64_t loose = loose_job.submit_guarded(js, "loose");
         REQUIRE(loose_job.accepted(js, loose));
-        loose_job.wait();
+        loose_job.join(js);
         CHECK_FALSE(js.is_running(loose));
         CHECK(js.failed(loose));
         CHECK(owner->fault().find("\"owned\"") != std::string::npos);  // first wins
@@ -543,7 +683,7 @@ TEST_CASE("jobs: a bad progress message faults outside the message lock") {
     JobSystem js;
     const uint64_t id = job.submit_guarded(js, "bad-msg");
     REQUIRE(job.accepted(js, id));
-    job.wait();
+    job.join(js);
     CHECK_FALSE(js.is_running(id));
     const std::string msg = message_of(js, id);
     CHECK(js.failed(id));

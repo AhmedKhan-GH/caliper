@@ -675,6 +675,49 @@ TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
     }
 }
 
+TEST_CASE("loader: a job wait retains instrument Stop through callback and service completion") {
+    JobSystem jobs;
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    StalledCleanup* child = nullptr;
+    loader.set_process_factory([&](InstrumentEntry&) {
+        auto process = std::make_unique<StalledCleanup>();
+        process->waiting_for_frame = true;
+        process->services_closed = false;
+        child = process.get();
+        return process;
+    });
+    const std::string id = "ai.caliperapp.test.throwing";
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    const int index = loader.find(id);
+    REQUIRE(index >= 0);
+    REQUIRE(loader.launch(index, {}));
+    CHECK(jobs.views().empty()); // The held callback has no background job.
+    REQUIRE(loader.close_processes_for_quit());
+    REQUIRE(loader.pending_processes().size() == 1);
+    CHECK(loader.pending_processes().front()->manifest.id == id);
+    CHECK(child->closing);
+    SUBCASE("the pending process stays in the current catalog") {
+        CHECK(loader.find(id) >= 0);
+    }
+    SUBCASE("the pending process moves out of the current catalog") {
+        loader.close_all();
+        loader.set_workspace("next-workspace");
+        CHECK(loader.find(id) < 0);
+    }
+    // The load view uses this ID and this existing Stop route.
+    REQUIRE(loader.pending_processes().size() == 1);
+    CHECK(loader.stop_process(loader.pending_processes().front()->manifest.id));
+    CHECK(child->stopped);
+    CHECK(loader.close_processes_for_quit());
+    child->exited = true;
+    CHECK(loader.close_processes_for_quit());
+    REQUIRE(loader.pending_processes().size() == 1);
+    CHECK_FALSE(loader.stop_process(id)); // Completion won a later Stop.
+    child->services_closed = true;
+    CHECK_FALSE(loader.close_processes_for_quit());
+    CHECK(loader.pending_processes().empty());
+}
+
 TEST_CASE("loader: launch refuses a faulted host until child reap and service completion") {
     int hosts_started = 0;
     InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);

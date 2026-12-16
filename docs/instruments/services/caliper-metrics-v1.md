@@ -18,7 +18,7 @@ Use a global batch index as the step for per-batch loss. Use the same global ste
 
 ### Thread Callability
 
-Every entry point is callable from an instrument job thread, which is where training runs. Do not call it from the frame thread. Caliper App serializes writes, so concurrent jobs are safe. The app destroys the metrics store after it joins job threads. Thus a scalar logged just before a cancel lands cannot fault, if the job honors cancel. The join gives up after 5 s (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
+Every entry point is callable from an instrument job thread, which is where training runs. Do not call it from the frame thread. Caliper App serializes writes, so concurrent jobs are safe. The app destroys the metrics store after it joins job threads. Thus a scalar logged just before cancellation keeps access to the store until the worker exits. The join has no elapsed limit (see [`caliper.jobs.v1`](caliper-jobs-v1.md)).
 
 ### Resource Limits
 

@@ -411,6 +411,7 @@ void services_init() {
     // the T1 default).
     feed_provider_start(g_feed);
 #endif
+    g_jobs.resume_submissions();
 }
 
 void services_shutdown() {

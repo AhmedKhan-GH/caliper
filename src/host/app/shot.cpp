@@ -288,6 +288,7 @@ int run_shot(const CommandLine& cl) {
                     caliper_codes::kAppLaunchRefused};
         host_job_system().cancel_all_and_join();
         if (current >= 0) loader.teardown(current);
+        host_job_system().resume_submissions();
         {
             const UiCheckpoint ui_checkpoint = UiCheckpoint::store();
             if (loader.launch(want, instrument_host_proto())) {
@@ -438,6 +439,7 @@ int run_shot(const CommandLine& cl) {
                 host_job_system().cancel_all_and_join();
                 loader.teardown(current);
                 current = -1;
+                host_job_system().resume_submissions();
             }
             blueprint_page.enter(*s.session);
             on_blueprint = true;

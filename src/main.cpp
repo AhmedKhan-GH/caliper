@@ -30,6 +30,7 @@
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/desktop_settings.h"
+#include "host/app/window_close.h"
 #include "host/app/shot.h"
 #include "host/app/stream_attach.h"
 #include "host/host_services.h"
@@ -711,7 +712,11 @@ public:
             exit_after = std::atof(ea);
         const double t0 = glfwGetTime();
 
-        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit() || recent_updates_pending()) {
+        while (!glfwWindowShouldClose(window_) || recent_updates_pending()) {
+            window_close_.resume([this] {
+                glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                on_close_request();
+            });
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -1850,7 +1855,110 @@ public:
         std::cerr << "[browser] the browser session ended: the page came back to the app" << std::endl;
     }
 
+    // This wait owns the transition. Keep stores, instruments, the renderer
+    // and service replies alive, and accept no other app action until it ends.
+    void wait_for_background_jobs() {
+        auto& jobs = caliper_host::host_job_system();
+        std::set<uint64_t> pending;
+        for (const auto& view : jobs.views())
+            if (view.running) pending.insert(view.id);
+        jobs.request_cancel_all();
+        waiting_for_jobs_ = true;
+        bool stop_requested = false;
+        std::set<uint64_t> reported;
+        std::map<std::string, std::string> process_stops;
+        auto observe = [&](const std::vector<caliper_host::JobSystem::JobView>& views) {
+            note_failed_jobs(views);
+            for (const auto& view : views) {
+                if (view.running) pending.insert(view.id);
+                else if (!view.failed && pending.count(view.id) && reported.insert(view.id).second)
+                    landing_.log("job finished", view.label, view.message.empty() ? "Finished." : view.message);
+            }
+        };
+        for (;;) {
+            const bool closing = loader_->close_processes_for_quit();
+            const bool jobs_running = jobs.has_running_jobs();
+            const auto processes = loader_->pending_processes();
+            for (auto stopped = process_stops.begin(); stopped != process_stops.end();) {
+                const bool pending = std::any_of(processes.begin(), processes.end(), [&](const auto* entry) {
+                    return entry->manifest.id == stopped->first;
+                });
+                if (pending) ++stopped;
+                else {
+                    landing_.log("instrument stopped", stopped->second, "Stopped.");
+                    stopped = process_stops.erase(stopped);
+                }
+            }
+            if (!jobs_running && !closing) break;
+            const char* notice = jobs_running ? "Waiting for background jobs to finish." : "Waiting for instrument cleanup.";
+            auto views = jobs.views();
+            observe(views);
+            jobs_tray_.begin_frame(std::move(views), glfwGetTime());
+            captures_.before_frame(*renderer_, [this](uint64_t ticket, int status, const std::string& why) {
+                capture_error(ticket, status, why);
+            });
+            renderer_->new_frame_with_input([this] {
+                if (!hidden_) pointer_.before_poll(ImGui::GetIO());
+                glfwPollEvents();
+            });
+            if (caliper_host::begin_page_bar()) {
+                ImGui::TextUnformatted("Background Jobs");
+                ImGui::EndMainMenuBar();
+            }
+            sternbild::status_bar_begin();
+            draw_host_status_items(renderer_->name());
+            sternbild::status_item(notice);
+            if (jobs_running) {
+                ImGui::SameLine();
+                if (ImGui::Button("Stop")) {
+                    jobs.request_cancel_all();
+                    stop_requested = true;
+                }
+            }
+            if (stop_requested) sternbild::status_item("Stop requested.");
+            sternbild::status_bar_end();
+            jobs_tray_.draw(false);
+            const ImRect area = caliper_host::work_area();
+            ImGui::SetNextWindowPos(area.Min);
+            ImGui::SetNextWindowSize(area.GetSize());
+            ImGui::Begin("##background-jobs-loading", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing);
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, notice);
+            // A held initialize, frame or cleanup callback has no local job
+            // control. Keep its existing instrument Stop available until reap.
+            for (const auto* entry : processes) {
+                ImGui::PushID(entry);
+                ImGui::TextUnformatted(entry->manifest.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextUnformatted(process_stops.count(entry->manifest.id) ? "Stop requested." :
+                                       "Waiting for instrument cleanup.");
+                ImGui::SameLine();
+                if (ImGui::Button("Stop") && loader_->stop_process(entry->manifest.id))
+                    process_stops.emplace(entry->manifest.id, entry->manifest.name);
+                ImGui::PopID();
+            }
+            ImGui::End();
+            int width, height;
+            glfwGetFramebufferSize(window_, &width, &height);
+            renderer_->render(width, height);
+            if (!hidden_) pointer_.after_frame(*ImGui::GetCurrentContext());
+            captures_.after_frame(*renderer_,
+                [this](uint64_t ticket, uint32_t width, uint32_t height, std::vector<uint8_t> rgba) {
+                    if (ticket == caliper_host::AppSession::kCaptureTicket) session_->capture_ready(width, height, std::move(rgba));
+                    else if (ticket == caliper_host::BlueprintUiDriver::kShotTicket) {
+                        if (blueprint_ui_) blueprint_ui_->write_shot(width, height, rgba);
+                    } else api_.reply_capture(ticket, width, height, std::move(rgba));
+                },
+                [this](uint64_t ticket, int status, const std::string& why) { capture_error(ticket, status, why); });
+        }
+        observe(jobs.views());
+        jobs.cancel_all_and_join();
+        waiting_for_jobs_ = false;
+    }
+
     void cleanup() {
+        wait_for_background_jobs();
         // The side chat's agent first, while the API it calls still answers.
         // Then the API: calls still waiting for a frame get 503. Then the
         // builder session: its worker, its journal and its database close
@@ -1875,12 +1983,8 @@ public:
         session_->set_draw_host(nullptr);
 #endif
         session_->close();
-        // Workers FIRST: a job may hold a pointer into instrument state, so
-        // every worker must be joined before close_all() destroys that state
-        // (the 139-at-exit was a worker touching a freed instrument
-        // mid-teardown). Stores are still open here, so a finishing worker's
-        // last metrics writes land safely.
-        caliper_host::host_job_system().cancel_all_and_join();
+        // The job wait finished before any dependency closed. Submissions
+        // stay closed through instrument cleanup and store destruction.
         loader_->close_all();
         caliper_host::set_dock_hint_sink(nullptr, nullptr);
         // An attached session's views go while the bridge still has the
@@ -1910,7 +2014,7 @@ private:
 #ifdef __APPLE__
     bool desktop_menu_enabled(caliper_host::DesktopMenu::Action action) {
         using Action = caliper_host::DesktopMenu::Action;
-        if (glfwWindowShouldClose(window_) || save_prompt_.waiting()) return false;
+        if (waiting_for_jobs_ || glfwWindowShouldClose(window_) || save_prompt_.waiting()) return false;
 
         const bool home = page_ == AppPage::Landing;
         const auto* text = ImGui::GetInputTextState(ImGui::GetActiveID());
@@ -2193,6 +2297,7 @@ private:
     // session, runner, providers, and blueprint page in cleanup() order,
     // rescans instruments for the new workspace, and opens the new session.
     void switch_workspace(const std::string& new_workspace, const std::string& from) {
+        wait_for_background_jobs();
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
@@ -2204,7 +2309,7 @@ private:
             program_host_.set_capture_blueprint({});
         }
 #endif
-        if (page_ == AppPage::Instrument && active_instrument_ >= 0) leave_instrument_page(active_instrument_);
+        if (page_ == AppPage::Instrument && active_instrument_ >= 0) leave_instrument_page(active_instrument_, false);
         if (page_ == AppPage::Blueprint) leave_blueprint_page();
 #if CALIPER_WITH_BUILDER
         home_instrument_title_.clear();
@@ -2246,13 +2351,10 @@ private:
 #endif
         session_ = std::make_unique<caliper_host::AppSession>(std::move(session_));
 
-        // Join all host jobs before closing instruments so no worker thread can
-        // touch freed instrument state (matching cleanup()).
-        note_failed_jobs(caliper_host::host_job_system().views());
-        caliper_host::host_job_system().cancel_all_and_join();
-
+        // The job wait finished before the previous session closed.
         workspace_dir_ = new_workspace;
         loader_->close_all();
+        caliper_host::host_job_system().resume_submissions();
         scan_instruments();
 
         blueprint_page_ = std::make_unique<caliper_host::BlueprintPage>();
@@ -2533,16 +2635,16 @@ private:
 
     // The instrument page's teardown, run only after the frame that drew the
     // instrument has been rendered. Order: hard-join workers (they reference
-    // instrument state and the instrument's own cleanup wait is a timeout,
-    // not a join), tear the instrument down, then return to the landing page
+    // instrument state), tear the instrument down, then return to the landing page
     // (it reads statuses live, so nothing to refresh).
-    void leave_instrument_page(int idx) {
+    void leave_instrument_page(int idx, bool resume_jobs = true) {
         const std::string left = loader_->at(idx).manifest.name;
         // Joining drops every job entry, failed ones included, so a
         // failure since the tray last looked is recorded first.
         note_failed_jobs(caliper_host::host_job_system().views());
-        caliper_host::host_job_system().cancel_all_and_join();
+        wait_for_background_jobs();
         loader_->teardown(idx);
+        if (resume_jobs) caliper_host::host_job_system().resume_submissions();
         active_instrument_ = -1;
         agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
@@ -2680,11 +2782,14 @@ private:
     // driver's `quit` set the flag without a request and never ask.
     void on_close_request() {
         if (quit_confirmed_) return;
-        if (save_prompt_.hold_close(*session_, [this] {
-                quit_confirmed_ = true;
-                glfwSetWindowShouldClose(window_, GLFW_TRUE);
-            }))
-            glfwSetWindowShouldClose(window_, GLFW_FALSE);
+        window_close_.request(waiting_for_jobs_,
+            [this](bool close) { glfwSetWindowShouldClose(window_, close ? GLFW_TRUE : GLFW_FALSE); },
+            [this] {
+                return save_prompt_.hold_close(*session_, [this] {
+                    quit_confirmed_ = true;
+                    glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                });
+            });
     }
 
     // The workspace id of a blueprint-based instrument found in the workspace's
@@ -3862,6 +3967,8 @@ private:
         std::make_unique<caliper_host::InstrumentLoader>(caliper_host::host_caps(),
                                                          caliper::app_data_path("data"));
     int active_instrument_ = -1;
+    bool waiting_for_jobs_ = false;
+    caliper_host::WindowCloseRequest window_close_;
     int pending_home_ = -1;   // instrument idx awaiting post-render teardown (Home)
     double last_frame_time_ = 0.0;
     caliper_host::JobsTray jobs_tray_;      // every page; failures kept until cleared

@@ -2,7 +2,7 @@
 #include "memory_pressure.h"
 #include <caliper/services/jobs_v1.h>
 #include <atomic>
-#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -67,14 +67,8 @@ private:
 //                     JobOwner (if one was in scope) is told.
 class JobSystem {
 public:
-    // Ctor + dtor are out-of-line: member jobs_ holds unique_ptr<Job> and Job
-    // is only forward-declared here, so any inline special member that could
-    // destroy jobs_ (ctor rollback, dtor) needs Job complete — which it is at
-    // the .cpp definition point. ~JobSystem cancels + joins all threads
-    // (bounded by kShutdownDeadline, see cancel_all_and_join).
-    using ShutdownClock = std::function<std::chrono::steady_clock::time_point()>;
+    // Destruction cancels and joins every local worker before state is released.
     JobSystem();
-    explicit JobSystem(ShutdownClock now);
     ~JobSystem();
 
     // A nonzero ID can also name an entry that failed before its function ran.
@@ -117,22 +111,22 @@ public:
     // are untouched.
     void clear_finished();
 
-    // Join the threads of jobs whose fn has returned, keeping their entries
-    // (so the panel still shows them). submit() and views() do this on the
-    // host's behalf every call, so a finished worker never lingers unjoined
-    // until someone presses "clear". Returns how many were joined.
+    // Join workers after thread exit, keeping their entries for the panel.
+    // submit() and views() reap on the host's behalf. Thread cleanup must
+    // finish before a worker can be reaped. Returns how many were joined.
     int reap_finished();
 
-    // Cancel every job and wait for the workers to exit — but not forever: a
-    // fn that ignores ctl->cancelled must not hang shutdown. Workers still
-    // running at the deadline are reported on stderr and detached (their Job
-    // is leaked on purpose; see the .cpp). Workers that do honor cancel are
-    // joined for real, however long their cleanup takes within the deadline.
-    static constexpr std::chrono::milliseconds kShutdownDeadline{5000};
-    // The child can retain the completed local views for its final publish.
-    // This mode also stops new local submissions for the rest of its lifetime.
-    bool cancel_all_and_join(std::chrono::milliseconds deadline = kShutdownDeadline,
-                             bool keep_finished = false);
+    // Close submissions and request cancellation without waiting. The desktop
+    // keeps its event and service pumps active until local and remote jobs finish.
+    void request_cancel_all();
+    bool has_running_jobs() const;
+
+    // Join every local worker, including its thread-local cleanup. Never detach.
+    // Keep submissions closed through the caller's instrument teardown. With
+    // keep_finished, retain final local views for the child's final publication.
+    bool cancel_all_and_join(bool keep_finished = false);
+    // Call only after the old instrument and its state are gone.
+    void resume_submissions();
 
     // Reacts to an OS memory-pressure level transition:
     //   - kCritical: cancels every running job, marks it failed with
@@ -152,10 +146,10 @@ private:
     Submission start(std::string label, std::function<void(const CaliperJobControl*)> fn,
                      bool guarded, std::shared_ptr<JobOwner> owner);
     Job* find(uint64_t id) const;         // caller holds mutex_
-    int  reap_finished_locked();          // caller holds mutex_
     mutable std::mutex mutex_;
-    ShutdownClock shutdown_now_;
-    std::vector<std::unique_ptr<Job>> jobs_;
+    std::condition_variable joined_;
+    std::size_t joins_in_progress_ = 0;
+    std::vector<std::shared_ptr<Job>> jobs_;
     std::map<uint64_t, RemoteJob> remote_jobs_;
     bool stopped_ = false;
     uint64_t next_id_ = 1;

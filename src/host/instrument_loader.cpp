@@ -1221,6 +1221,15 @@ void InstrumentLoader::poll_processes() {
     if (released) resolve_duplicates();
 }
 
+std::vector<const InstrumentEntry*> InstrumentLoader::pending_processes() const {
+    std::vector<const InstrumentEntry*> pending;
+    for (const auto& entry : closing_catalog_entries_)
+        if (entry->process) pending.push_back(entry.get());
+    for (const auto& entry : entries_)
+        if (entry->process) pending.push_back(entry.get());
+    return pending;
+}
+
 bool InstrumentLoader::close_processes_for_quit() {
     poll_processes();
     bool closing = !closing_catalog_entries_.empty();

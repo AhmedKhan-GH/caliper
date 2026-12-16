@@ -184,10 +184,8 @@ int serve(char** argv) {
             ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
         if (!reply(ready)) break;
     }
-    // An active store call may still need its reply before the job can observe cancellation.
-    const auto cleanup = std::chrono::milliseconds(service::kCallTimeoutMs) + JobSystem::kShutdownDeadline;
-    if (!host_job_system().cancel_all_and_join(cleanup, true))
-        fault("An instrument worker did not stop during cleanup.");
+    // Keep the service channel and renderer alive through worker cleanup.
+    host_job_system().cancel_all_and_join(true);
     loader.teardown(index);
     const bool cleaned = loader.at(index).status == InstrumentStatus::Ready;
     loader.close_all();

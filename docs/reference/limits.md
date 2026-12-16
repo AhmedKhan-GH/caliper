@@ -87,7 +87,6 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `ws_connect_timeout_ms` | `5000` | None | Default TCP connect timeout in milliseconds for the C++ WebSocket client. | Bounded client connection timeout in caliper_net::Client::connect. |
 | `hub_shutdown_timeout_ms` | `2000` | None | Maximum wait in milliseconds for peers to answer close frames during hub shutdown. | Bounded teardown wait in HubOptions. |
 | `hub_ended_session_ttl_ms` | `86400000` | None | Retention period in milliseconds for an ended session inside the hub. | 24-hour ended-session TTL documented in docs/python/stream-links.md. |
-| `job_shutdown_deadline_ms` | `5000` | None | Maximum wait in milliseconds for background jobs to stop before JobSystem detaches workers. | Trust-model 5 s shutdown rule documented in docs/instruments/trust-model.md. |
 | `frame_watchdog_budget_ms` | `250` | None | Frame time threshold in milliseconds above which FrameWatchdog counts a slow instrument frame. | Trust-model 250 ms budget (15 times a 16.7 ms frame) documented in docs/instruments/trust-model.md. |
 | `frame_watchdog_threshold_frames` | `3` | None | Consecutive slow frames required before FrameWatchdog flags an instrument. | Three-frame threshold documented in docs/instruments/trust-model.md. |
 | `program_draw_timeout_ms` | `30000` | None | Wall-clock hang guard in milliseconds before a pending workspace or inline draw pass stops. | Matches Chromium GPU watchdog maximum base timeout of 30 s on Windows. |
@@ -720,6 +719,7 @@ Retired limits record former fixed caps and name the active rule that replaces e
 
 | Limit | Class | Replacement | Summary | Source |
 |---|---|---|---|---|
+| `job_shutdown_deadline_ms` | `wait` | `ordered_job_shutdown` | Former 5 s limit that detached background workers during shutdown. | Replaced by ordered cancellation and thread joins. The desktop status and Stop follow the Jupyter busy and Interrupt pattern. |
 | `retired_query_max_rows` | `result_cap` | `workspace_query_paging` | Former fixed 100,000-row ceiling on workspace SQL queries. | Replaced by zero-based cursor paging and total_rows in Db::query and data.query. |
 | `retired_interp_fixed_40gb_cap` | `memory_budget` | `py_interp_memory_budget` | Former fixed 40 GB ceiling, 8 GB reserve, and 20 percent free stop in MemoryGuard. | Replaced by GPU working-set queries, physical RAM share, and the OS memory-pressure monitor. |
 | `retired_program_tensor_shape_cap` | `memory_budget` | `py_program_input_device_bound` | Former 4-axis and 1,000,000-element cap on GPU program tensor outputs in Caliper Py. | Replaced by positive integer shapes bounded by GPU adapter storage limits and declared memory. |
