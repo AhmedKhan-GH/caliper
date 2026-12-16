@@ -81,6 +81,8 @@ class WorkspacePieces;
 
 namespace caliper_host {
 
+namespace stroke { class Controller; }
+
 class BlueprintScene;   // blueprint_entities.h
 
 struct BlueprintLiveHost;   // blueprint_live_host.h
@@ -534,6 +536,8 @@ public:
         std::string panel_id;
         std::string program_id;
         caliper_ui::UiCommandCall command;
+        // A linked evaluation observes the terminal result of this command only.
+        std::shared_ptr<std::optional<bool>> receipt{};
     };
     struct ForeignPieceApproval {
         std::string target;   // "program:<id>"
@@ -547,8 +551,7 @@ public:
     std::vector<UiPanelPickWrite> take_ui_pick_writes();
     // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
     std::vector<UiPanelCommand> take_ui_commands();
-    // The generation of the open blueprint, which grows when it closes; a command result of an
-    // earlier generation is ignored.
+    // A new generation invalidates old panel notices. A catalog refresh can keep live evaluations.
     std::uint64_t blueprint_generation() const;
     // The result of a command that a piece of `panel_id` sent, on the frame thread: a refusal shows
     // as the panel's notice until a later command of that panel succeeds, the blueprint closes or
@@ -572,6 +575,9 @@ public:
     double audio_position() const;
 
 private:
+    friend class stroke::Controller;
+    const stroke::Controller* stroke_owner(const caliper_builder::CommandInvocation& poll) const;
+
     struct Entry {
         caliper_builder::blueprint::Panel panel;   // the fragment the data was resolved for
         BlueprintPanelView view;

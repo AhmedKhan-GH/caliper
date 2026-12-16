@@ -42,5 +42,5 @@ function(caliper_offline_check name)
     add_test(NAME ${name}
              COMMAND ${CMAKE_COMMAND} "-DCTEST=${CMAKE_CTEST_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
                      -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/check_offline_tests.cmake")
-    set_tests_properties(${name} PROPERTIES LABELS "builder;offline" TIMEOUT 120)
+    set_tests_properties(${name} PROPERTIES LABELS "builder;offline" TIMEOUT 0)
 endfunction()

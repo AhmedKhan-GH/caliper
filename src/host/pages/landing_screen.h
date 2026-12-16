@@ -7,20 +7,16 @@
 // Layout:
 //   command bar   the command line (searches the projects, filters the demos
 //                 and the instruments, Enter opens), the live-run area (the
-//                 attached live session with F5 Live page; jobs), and the
+//                 attached live session with Live Page (F5); jobs), and the
 //                 line's actions as key buttons: ⌘K Command, ↑ ↓, esc Clear,
 //                 ⌘, Agent. No instrument is current here, so no instrument
 //                 shows in the bars
 //   rail          the Caliper icon in full colour, CALIPER and the version, and
 //                 the four sections, ⌘1–⌘4 (JetBrains Welcome screen):
 //                   Projects     the recent projects (recent_projects.h), newest
-//                                first, with New Project, F2 Open Project and
-//                                F4 Attach Session; with none, one sentence
-//                                and New Project. Projects only: a project's
-//                                instruments are in its workspace, which
-//                                opening the project shows (JetBrains Welcome
-//                                screen, VS Code Welcome page, Xcode's welcome
-//                                window)
+//                                first, with New Project, Open Project and
+//                                Attach Session. Home also offers the shipped
+//                                MNIST demo and the current or latest run.
 //                   Demos        the built-in demos and the demo inspector
 //                   Instruments  the installed instruments and the Inspector
 //                   Sessions     the live sessions of training scripts and the
@@ -32,10 +28,8 @@
 //                 Object, Detail; JetBrains status bar and Event Log), then
 //                 backend · GPU · memory · instrument count at the bar's right
 //
-// Teal (col::caliper_teal*) marks structure, state, selection and focus on
-// this screen: the selection bars and the selected row's ground, headings,
-// OPEN, progress, key hints and focus rings (sternbild::kCaliperAccent).
-// Bronze marks only New Project, the screen's one primary action.
+// Shared teal roles mark selection, focus and active states.
+// Gold marks the primary action and run figures.
 // ============================================================================
 
 #include "demo_workspace.h"
@@ -44,9 +38,11 @@
 #include "../../caliper_versions.gen.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -76,6 +72,22 @@ public:
         std::string session;   // its session id, as the session list names its row
         std::string script;
         bool ended = false;    // the script has exited; its last frames stay
+    };
+
+    struct RunPreview {
+        struct Sample {
+            double value = 0.0;
+            std::optional<std::uint64_t> step;
+        };
+        std::string id;
+        bool detached = false;
+        std::string script;
+        std::string state;
+        std::string workspace;
+        std::string instrument;
+        std::optional<std::uint64_t> step;   // latest checkpoint, not the instrument cursor
+        std::optional<Sample> accuracy;     // fraction from the same run
+        std::optional<Sample> loss;
     };
 
     // A built-in demo shown in Demos, with its non-blocking Python feature
@@ -118,7 +130,7 @@ public:
         // only when InstrumentLoader::restartable says so.
         std::function<void(int)> restart;
         std::function<void(const std::string&)> stop_instrument;
-        // Sessions (F4 Attach Session): the live sessions (relisted once a
+        // Sessions (Attach Session or F4): the live sessions (relisted once a
         // second while the section shows) and attach-by-token. Null when the
         // build has no live sessions; Attach Session then says why.
         caliper_live::SessionList* sessions = nullptr;
@@ -133,11 +145,14 @@ public:
         // its stream file attaches through it too, with the file's link.
         std::function<void(const std::string&)> attach_url;
         // The attached live session, or null. With it the command bar shows
-        // the live diamond, its script and F5 Live page, which calls
+        // the live diamond, its script and Live Page, which calls
         // show_live, as F5 does; its row of the session list reads
         // "attached", and Enter on it calls show_live too.
         const LiveSession* live = nullptr;
         std::function<void()> show_live;
+        const RunPreview* run_preview = nullptr;
+        std::function<void()> reopen_run_workspace;
+        std::function<void()> connect_run;
         // A blueprint-based instrument's facts for the Inspector, from its blueprint
         // file. Null, or false, leaves the rows that need them out.
         std::function<bool(const caliper_host::InstrumentEntry&, BlueprintInstrumentFacts*)> blueprint_facts;
@@ -286,8 +301,10 @@ private:
     void draw_body(const Context& ctx);
     void draw_rail(const Context& ctx, float x0, float y0, float x1, float y1);
     void draw_projects(const Context& ctx, float x0, float y0, float x1, float y1);
-    void draw_recent(const Context& ctx);
+    void draw_recent(const Context& ctx, bool overview = false);
     void draw_no_projects(const Context& ctx);
+    void draw_featured_demo(const DemoEntry& entry, const Context& ctx);
+    void draw_run_preview(const Context& ctx);
     void draw_demos(const Context& ctx);
     void draw_sessions(const Context& ctx);
     // The session list's row of the attached live session.
@@ -303,6 +320,7 @@ private:
     void draw_file_actions(const SavedRow& row, const Context& ctx);
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);
     void draw_demo_inspector(const DemoEntry& entry, const Context& ctx);
+    void draw_demo_action(const DemoEntry& entry, const Context& ctx, bool featured);
     void draw_new_project(const Context& ctx);
     // Asks for a folder: the platform's chooser when the context has one, else
     // the in-app dialog. One request at a time.
@@ -340,6 +358,7 @@ private:
     LiveSession live_;               // ... and is this, for the command bar
     std::function<void()> show_live_;
     bool pending_show_live_ = false; // F5 / Live page: the live page after the frame
+    bool pending_run_action_ = false;
     std::string command_;            // command-line text (searches projects, filters demos and instruments)
     unsigned int command_id_ = 0;    // the command line's ImGuiID, for its edit state
     bool focus_command_ = false;     // ⌘K / Ctrl+K: focus the command line
@@ -369,7 +388,6 @@ private:
     std::string pending_open_project_;     // a folder to open as the workspace after the frame
     std::string pending_remove_recent_;    // a folder to take off the recent list after the frame
     std::string pending_show_in_finder_;   // a folder to show in Finder after the frame
-    float empty_actions_w_ = 0.0f;         // the empty list's two buttons, measured last frame
     std::string inspector_requires_text_;
     struct Rect4 { float v[4] = {0, 0, 0, 0}; };
     std::map<std::string, Rect4> item_rects_;
@@ -398,8 +416,6 @@ private:
     bool open_dialog_ = false;       // F2 / Open Project: the folder dialog opens after the frame
     int last_frame_ = -1;            // ImGui frame of the previous draw()
     int select_step_ = 0;            // ↑ ↓ buttons: rows to move this frame
-    float command_right_w_ = 0.0f;   // right-aligned block, measured last frame
-    float updown_w_ = 0.0f;          // command-bar ↑ ↓ buttons + gap, when drawn
     float project_buttons_w_ = 0.0f; // Projects' three buttons, measured last frame
     float content_rect_[4] = {0, 0, 0, 0};   // the area right of the rail, for the folder dialog
     bool event_log_open_ = false;    // the Event Log window shows

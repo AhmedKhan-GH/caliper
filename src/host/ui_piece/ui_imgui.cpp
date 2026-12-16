@@ -3916,6 +3916,29 @@ UiPanelDrawOutput UiPanelHost::draw(
 }
 
 #ifndef __EMSCRIPTEN__
+void UiLivePanel::cancel_actions(UiPanelHost& host) {
+    host.impl_->input.cancel_actions();
+    if (host.impl_->live) host.impl_->live->queued_action_ = false;
+}
+
+const UiFrameInput* UiLivePanel::linked_frame(const UiPanelHost& host, int frame) {
+    const auto& panel = host.impl_->live;
+    return panel && frame >= 0 && panel->linked_frame_ == frame ? panel->shown_.sources.get() : nullptr;
+}
+
+UiPanelDrawOutput UiLivePanel::draw_linked(UiPanelHost& host, ImVec2 min, ImVec2 max, const UiFrameInput& input,
+                                          const UiLookColors& look, Placement& placement,
+                                          UiLiveFrameBudget* display_budget) {
+    auto& impl = *host.impl_;
+    if (!impl.live || impl.refused || impl.foreign_review)
+        return host.draw(min, max, input, look, false, display_budget);
+    host.control_press();
+    placement.frame_count = &impl.frames;
+    auto out = impl.live->draw(min, max, input, look, display_budget, &placement);
+    impl.frames = out.frames;
+    return out;
+}
+
 void UiPanelHost::stop() {
     if (impl_->live && impl_->has_piece) impl_->live->stop();
 }
