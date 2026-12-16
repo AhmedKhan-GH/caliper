@@ -42,6 +42,14 @@ class AudioLatest:
     sample_rate: int
     stamp_steps: tuple[int | None, int]
 
+    def pending(self, view: AudioViewState, group) -> _AudioPending:
+        return _AudioPending(
+            group=group, view=view.name, view_id=view.id, seq=self.seq,
+            stamp_ns=self.stamp_ns, stage=_AudioStage(self.data, self.stats),
+            red=_AudioReduced(self.stats, sample_rate=self.sample_rate), kind=view.kind,
+            sample_rate=self.sample_rate, stats_list=self.stats_list, stamp_steps=self.stamp_steps,
+        )
+
 
 class AudioViewState(ViewState):
     """An audio view in NetRing's registry (kind 9, sample_rate, f32 [frame, channel])."""
@@ -110,6 +118,7 @@ class _AudioPending:
     red: _AudioReduced
     kind: int
     sample_rate: int
+    stats_list: list[float]
     stamp_steps: tuple[int | None, int] | None = None
     cadence: dict | None = None
     event: Any = None
@@ -339,21 +348,7 @@ def audio(name: str, samples, sample_rate: int, *, rate: float | None = None) ->
                         p for p in ring.pending
                         if not (isinstance(p, _AudioPending) and p.view == name and p.group in group_set)
                     ]
-                    for g in groups:
-                        stage = _AudioStage(pcm, stats_arr)
-                        red = _AudioReduced(stats_arr, sample_rate=sr)
-                        ring.pending.append(_AudioPending(
-                            group=g,
-                            view=v.name,
-                            view_id=v.id,
-                            seq=v.seq,
-                            stamp_ns=stamp_ns,
-                            stage=stage,
-                            red=red,
-                            kind=int(_wire.Kind.AUDIO),
-                            sample_rate=sr,
-                            stamp_steps=steps,
-                        ))
+                    ring.pending.extend(v.latest.pending(v, g) for g in groups)
                 ring.next_due = 0.0
                 ring.counters["taken"] += 1
             ring._wake()

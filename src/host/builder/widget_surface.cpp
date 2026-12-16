@@ -128,17 +128,17 @@ const char* widget_action_label(WidgetAction action) {
     return "";
 }
 
-const char* widget_action_key(WidgetAction action) {
+namespace {
+
+const char* action_shortcut(WidgetAction action) {
     switch (action) {
-        case WidgetAction::accept: return "\xE2\x8F\x8E";   // ⏎
+        case WidgetAction::accept: return "Enter";
         case WidgetAction::reject:
         case WidgetAction::cancel:
-        case WidgetAction::close: return "esc";
+        case WidgetAction::close: return "Esc";
         default: return "";
     }
 }
-
-namespace {
 
 const char* handoff_tag(const std::string& kind) {
     if (kind == "build_from_scratch") return "NEW INSTRUMENT";
@@ -782,7 +782,6 @@ WidgetLayoutMetrics WidgetLayoutMetrics::for_text_scale(float s) {
     m.gap = r(6);
     m.button = r(22);
     m.button_pad = r(8);
-    m.key_gap = r(6);
     m.mark = r(28);
     m.live = r(16);
     m.min_input = r(96);
@@ -793,19 +792,8 @@ WidgetLayoutMetrics WidgetLayoutMetrics::for_text_scale(float s) {
 
 namespace {
 
-float button_width(WidgetAction a, bool keys, const WidgetLayoutMetrics& m, const WidgetMeasure& measure) {
-    float w = 2.0f * m.button_pad + measure(widget_action_label(a), WidgetFont::label);
-    const char* key = widget_action_key(a);
-    if (keys && key[0]) w += measure(key, WidgetFont::key) + m.key_gap;
-    return std::ceil(w);
-}
-
-// Lays buttons out from x to the right; returns their total width.
-float row_of_buttons(const std::vector<WidgetAction>& actions, bool keys, const WidgetLayoutMetrics& m,
-                     const WidgetMeasure& measure) {
-    float w = 0;
-    for (size_t i = 0; i < actions.size(); ++i) w += button_width(actions[i], keys, m, measure) + (i ? m.gap : 0.0f);
-    return w;
+float button_width(WidgetAction action, const WidgetLayoutMetrics& m, const WidgetMeasure& measure) {
+    return std::ceil(2.0f * m.button_pad + measure(widget_action_label(action), WidgetFont::label));
 }
 
 }  // namespace
@@ -818,11 +806,6 @@ WidgetLayout layout_widget_surface(const WidgetLayoutInput& in, const WidgetLayo
     const float y0 = in.panel.y + in.strip;
     const float avail = std::max(0.0f, in.panel.h - in.strip);
 
-    // The buttons' keys go when either row's buttons do not fit.
-    const float row_room = w - m.mark - m.min_input - m.gap;
-    L.keys = row_of_buttons(in.card_actions, true, m, measure) <= w &&
-             row_of_buttons(in.row_actions, true, m, measure) <= row_room;
-
     // The prompt row: the mark, the input, the status, the row's buttons.
     L.prompt = {x0, y0 + m.gap, w, m.row};
     L.mark = {x0, L.prompt.y, std::min(m.mark, w), m.row};
@@ -830,7 +813,7 @@ WidgetLayout layout_widget_surface(const WidgetLayoutInput& in, const WidgetLayo
     const float by = L.prompt.y + std::round((m.row - m.button) * 0.5f);
     std::vector<WidgetRect> rb(in.row_actions.size());
     for (size_t i = in.row_actions.size(); i-- > 0;) {
-        const float bw = button_width(in.row_actions[i], L.keys, m, measure);
+        const float bw = button_width(in.row_actions[i], m, measure);
         rb[i] = {right - bw, by, bw, m.button};
         right -= bw + m.gap;
     }
@@ -908,7 +891,7 @@ WidgetLayout layout_widget_surface(const WidgetLayoutInput& in, const WidgetLayo
             L.actions = {x0 + m.pad, y, std::max(0.0f, w - 2.0f * m.pad), m.button};
             float x = L.actions.x;
             for (WidgetAction a : in.card_actions) {
-                float bw = button_width(a, L.keys, m, measure);
+                float bw = button_width(a, m, measure);
                 // Diff sits at the row's right end.
                 if (a == WidgetAction::diff) {
                     const float rx = L.actions.right() - bw;
@@ -1174,7 +1157,7 @@ void WidgetSurface::draw_block(const WidgetRect& panel, float strip, const ImRec
     const float mono_h = text_extent(L.mono, L.mono_size, "Ag").y;
     const float small_h = text_extent(L.ui, L.small_size, "Ag").y;
 
-    // A button in the house's key-button look; Accept is the primary plate.
+    // An outlined action button. Accept uses the primary plate.
     auto button = [&](const WidgetRect& r, WidgetAction a) {
         if (r.empty()) return;
         const ImRect b = rr(r);
@@ -1182,26 +1165,21 @@ void WidgetSurface::draw_block(const WidgetRect& panel, float strip, const ImRec
         const bool clicked = ImGui::InvisibleButton(widget_action_label(a), b.GetSize());
         const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
         const bool primary = a == WidgetAction::accept || (a == WidgetAction::ask_in_chat && state_ == WidgetState::handoff);
-        ImU32 outline = primary ? L.text : L.rule, fill = 0, key_ink = primary ? L.accent : L.secondary, ink = L.text;
+        ImU32 outline = primary ? L.text : L.rule, fill = 0, ink = L.text;
         if (held && hovered) {
             fill = L.text;
             outline = fill;
-            key_ink = ink = L.deep;
+            ink = L.deep;
         } else if (hovered) {
             fill = L.plate_hover;
-            key_ink = L.accent;
         }
         if ((a == WidgetAction::diff || a == WidgetAction::text) && show_full_diff_) outline = L.accent;
         if (fill) dl->AddRectFilled(b.Min, b.Max, fill);
         dl->AddRect(b.Min, b.Max, outline, 0.0f, 0, 1.0f);
-        float x = b.Min.x + std::round(8.0f * s);
-        const char* key = widget_action_key(a);
-        if (lay.keys && key[0]) {
-            draw_text(dl, L.mono, L.mono_size, v2(x, b.Min.y + (b.GetHeight() - mono_h) * 0.5f), key_ink, key);
-            x += text_extent(L.mono, L.mono_size, key).x + std::round(6.0f * s);
-        }
+        const float x = b.Min.x + std::round(8.0f * s);
         const std::string label = fit(L.ui, L.ui_size, widget_action_label(a), b.Max.x - x - std::round(4.0f * s));
         draw_text(dl, L.ui, L.ui_size, v2(x, b.Min.y + (b.GetHeight() - ui_h) * 0.5f), ink, label);
+        sternbild::item_help(action_shortcut(a));
         if (clicked) act(a);
     };
 
@@ -1211,7 +1189,7 @@ void WidgetSurface::draw_block(const WidgetRect& panel, float strip, const ImRec
     dl->AddRectFilled(row.Min, row.Max, L.deep);
     dl->AddRect(row.Min, row.Max, typing ? L.accent : L.rule, 0.0f, 0, 1.0f);
     if (!lay.mark.empty()) {
-        const std::string mark = "\xE2\x8C\x98K";   // ⌘K
+        const std::string mark = "\xE2\x80\xBA";   // ›
         const ImVec2 ms = text_extent(L.mono, L.mono_size, mark);
         draw_text(dl, L.mono, L.mono_size, v2(lay.mark.x + (lay.mark.w - ms.x) * 0.5f, row.Min.y + (row.GetHeight() - mono_h) * 0.5f),
              typing ? L.accent : L.faint, mark);

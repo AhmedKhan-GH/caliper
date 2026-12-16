@@ -60,6 +60,17 @@ struct CameraPress {
     State base{};               // what a click puts back
     State left{};               // what the last frame left
     bool click() const { return camera_press_is_click(max_d2); }
+
+    // A change of logical coordinates moves all three points together.
+    // Keep the motion since the press and since the last camera change.
+    void set_origin(float x, float y) {
+        bx += x - x0;
+        by += y - y0;
+        lx += x - x0;
+        ly += y - y0;
+        x0 = x;
+        y0 = y;
+    }
 };
 
 // The press drives a view through an adapter `V` with:

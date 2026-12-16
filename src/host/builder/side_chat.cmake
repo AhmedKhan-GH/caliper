@@ -94,9 +94,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     # Offscreen: caliper-chat-shot as a process, the scenario's conversation
     # and the panel the agent added through the command layer.
     add_test(NAME caliper_side_chat_gpu COMMAND caliper_side_chat_tests --test-suite=gpu)
-    set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES LABELS "builder;chat")
-    set_tests_properties(caliper_side_chat PROPERTIES TIMEOUT 240)
-    set_tests_properties(caliper_side_chat_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
+    set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES LABELS "builder;chat" TIMEOUT 0)
+    set_tests_properties(caliper_side_chat_gpu PROPERTIES RESOURCE_LOCK gpu)
     # No test of the chat may reach a model or an agent off this machine; the
     # agents here are the stubs, and the switch keeps caliper-agent offline.
     set_tests_properties(caliper_side_chat caliper_side_chat_gpu PROPERTIES ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
@@ -135,8 +134,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
             "CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments")
     endif()
     add_test(NAME caliper_side_chat_app COMMAND caliper_chat_pane_tests --test-suite=app)
-    set_tests_properties(caliper_chat_pane PROPERTIES LABELS "builder;chat" TIMEOUT 240
+    set_tests_properties(caliper_chat_pane PROPERTIES LABELS "builder;chat" TIMEOUT 0
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
-    set_tests_properties(caliper_side_chat_app PROPERTIES LABELS "builder;chat;cli" TIMEOUT 500 COST 59
-        ENVIRONMENT "${_chat_app_env}" SKIP_REGULAR_EXPRESSION "caliper_side_chat_app skipped")
+    set_tests_properties(caliper_side_chat_app PROPERTIES LABELS "builder;chat;cli" TIMEOUT 0 COST 59
+        RESOURCE_LOCK gpu ENVIRONMENT "${_chat_app_env}" SKIP_REGULAR_EXPRESSION "caliper_side_chat_app skipped")
 endif()

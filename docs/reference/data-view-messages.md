@@ -20,13 +20,15 @@ Each message gives the keys of its metadata. Keys marked optional may be absent.
 
 The producer answers with VIEW_REPLY. On success, the subscription is open and VIEW_REPLY carries the resolved data view. On failure, VIEW_REPLY carries an error and no subscription exists. A connection holds at most 256 subscriptions, and the producer answers one more with the error `limit`.
 
+For a new or replacement subscription, `caliper.serve()` queues the last snapshot of the same resolved data view after VIEW_REPLY. The snapshot keeps its data, sequence number and time. It uses the new subscription ID and the capabilities of the new viewer. If no such snapshot exists, the subscriber waits for the first publication. A newer snapshot can replace a pending one under [flow control](wire-protocol.md#flow-control).
+
 ## `unsubscribe`
 
 | Key | Type | Meaning |
 |---|---|---|
 | `sub` | integer (uint32) | The subscription to end. The producer ignores an unknown `sub` |
 
-The producer discards the pending snapshot and series values of the subscription.
+The producer discards the pending snapshot and series values of the subscription. The last published snapshot stays available after all viewers disconnect. The producer discards it when the source changes shape, the script removes or replaces the view, or the producer closes.
 
 ## `view_request`
 

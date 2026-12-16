@@ -5,15 +5,16 @@
 #include "gfx/vulkan_device.h"
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
+#include "producer/cuda_pool.h"
 #include "producer/cuda_storage.h"
 #include "producer/producer_linux.h"
+#include "renderer/cuda_driver.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <dlfcn.h>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -33,44 +34,39 @@ struct Error {
 };
 
 struct OrdinaryCudaAllocation {
-    void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    void* context = nullptr;
-    unsigned long long address = 0;
+    const caliper_host::cudadrv::HostApi* driver = &caliper_host::cudadrv::host_api();
+    caliper_host::cudadrv::CUcontext context = nullptr;
+    caliper_host::cudadrv::CUdeviceptr address = 0;
     int ordinal = 0;
-    using Push = int (*)(void*);
-    using Pop = int (*)(void**);
-    using Free = int (*)(unsigned long long);
-    using Release = int (*)(int);
-    Push push = nullptr;
-    Pop pop = nullptr;
-    Free free_memory = nullptr;
-    Release release = nullptr;
+
+    caliper_host::cudadrv::CUresult push(caliper_host::cudadrv::CUcontext ctx) const {
+        return driver && driver->ok ? driver->cuCtxPushCurrent(ctx) : -1;
+    }
+    caliper_host::cudadrv::CUresult pop(caliper_host::cudadrv::CUcontext* out) const {
+        return driver && driver->ok ? driver->cuCtxPopCurrent(out) : -1;
+    }
 
     explicit OrdinaryCudaAllocation(int device) : ordinal(device) {
-        if (!library) return;
-        using Retain = int (*)(void**, int);
-        using Allocate = int (*)(unsigned long long*, size_t);
-        auto retain = reinterpret_cast<Retain>(dlsym(library, "cuDevicePrimaryCtxRetain"));
-        auto allocate = reinterpret_cast<Allocate>(dlsym(library, "cuMemAlloc_v2"));
-        push = reinterpret_cast<Push>(dlsym(library, "cuCtxPushCurrent_v2"));
-        pop = reinterpret_cast<Pop>(dlsym(library, "cuCtxPopCurrent_v2"));
-        free_memory = reinterpret_cast<Free>(dlsym(library, "cuMemFree_v2"));
-        release = reinterpret_cast<Release>(dlsym(library, "cuDevicePrimaryCtxRelease_v2"));
-        if (!retain || !allocate || !push || !pop || !free_memory || !release) return;
-        if (retain(&context, ordinal) != 0 || push(context) != 0) return;
-        const int result = allocate(&address, 16);
-        void* previous = nullptr;
-        CHECK(pop(&previous) == 0);
-        CHECK(result == 0);
+        if (!driver || !driver->ok) return;
+        if (driver->cuDevicePrimaryCtxRetain(&context, ordinal) != caliper_host::cudadrv::CUDA_SUCCESS ||
+            driver->cuCtxPushCurrent(context) != caliper_host::cudadrv::CUDA_SUCCESS) {
+            return;
+        }
+        const caliper_host::cudadrv::CUresult result = driver->cuMemAlloc(&address, 16);
+        caliper_host::cudadrv::CUcontext previous = nullptr;
+        CHECK(driver->cuCtxPopCurrent(&previous) == caliper_host::cudadrv::CUDA_SUCCESS);
+        CHECK(result == caliper_host::cudadrv::CUDA_SUCCESS);
     }
     ~OrdinaryCudaAllocation() {
-        if (address && push && pop && free_memory && push(context) == 0) {
-            CHECK(free_memory(address) == 0);
-            void* previous = nullptr;
-            CHECK(pop(&previous) == 0);
+        if (driver && driver->ok && address &&
+            driver->cuCtxPushCurrent(context) == caliper_host::cudadrv::CUDA_SUCCESS) {
+            CHECK(driver->cuMemFree(address) == caliper_host::cudadrv::CUDA_SUCCESS);
+            caliper_host::cudadrv::CUcontext previous = nullptr;
+            CHECK(driver->cuCtxPopCurrent(&previous) == caliper_host::cudadrv::CUDA_SUCCESS);
         }
-        if (context && release) CHECK(release(ordinal) == 0);
-        if (library) dlclose(library);
+        if (driver && driver->ok && context) {
+            CHECK(driver->cuDevicePrimaryCtxRelease(ordinal) == caliper_host::cudadrv::CUDA_SUCCESS);
+        }
     }
 };
 
@@ -279,7 +275,9 @@ struct FailureInjection {
     PFN_vkGetFenceStatus status;
     bool fail_submit = false;
     bool fail_wait = false;
+    bool fail_poll = false;
     unsigned injected = 0;
+    unsigned submits_after_failure = 0;
 
     explicit FailureInjection(caliper_gfx::VulkanDevice& value)
         : device(value), submit(value.vk.vkQueueSubmit), wait(value.vk.vkWaitForFences), status(value.vk.vkGetFenceStatus) {
@@ -298,6 +296,7 @@ struct FailureInjection {
     static VKAPI_ATTR VkResult VKAPI_CALL queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos,
                                                        VkFence fence) {
         auto& injection = *active;
+        if (injection.injected) ++injection.submits_after_failure;
         if (injection.fail_submit) {
             injection.fail_submit = false;
             ++injection.injected;
@@ -318,12 +317,56 @@ struct FailureInjection {
     }
     static VKAPI_ATTR VkResult VKAPI_CALL fence_status(VkDevice device, VkFence fence) {
         if (active->fail_wait) return VK_NOT_READY;
+        if (active->fail_poll) {
+            const auto result = active->wait(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS) return result;
+            active->fail_poll = false;
+            ++active->injected;
+            return VK_ERROR_DEVICE_LOST;
+        }
         return active->status(device, fence);
     }
 };
 FailureInjection* FailureInjection::active = nullptr;
 
 }  // namespace
+
+TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
+    Fixture fixture;
+    auto& storage = *fixture.storage;
+    OrdinaryCudaAllocation context(storage.device_ordinal());
+    REQUIRE(context.address != 0);
+    REQUIRE(context.push(context.context) == 0);
+    std::string error;
+    const uint64_t bytes = 2u << 20;
+    auto segment = linux_producer::CudaPoolSegment::create(fixture.device, context.ordinal, bytes, &error);
+    void* previous = nullptr;
+    REQUIRE(context.pop(&previous) == 0);
+    REQUIRE_MESSAGE(segment, error);
+    const auto address = segment->cuda_base();
+    auto owner = storage.register_segment(address, bytes, segment, &error);
+    REQUIRE_MESSAGE(owner, error);
+    CHECK_FALSE(storage.register_segment(address + 256, bytes - 256, segment, &error));
+    const auto tensor = fixture.import(owner, {4}, 256);
+    const auto program = compile_tensor(fixture, tensor);
+    for (int i = 1; i <= 2; ++i) {
+        const float v = float(i);
+        const std::array<float, 4> weight{v, v, v, v};
+        REQUIRE_MESSAGE(storage.copy_from_host(owner, 256, weight.data(), sizeof(weight), &error), error);
+        fixture.run(program, i);
+        CHECK(fixture.read<float>(output(fixture, program)) == std::vector<float>(4, 2 * v + 1));
+    }
+    FailureInjection injection(*fixture.device);
+    injection.fail_poll = true;
+    const caliper_producer_frame frame{3, 0.0, 1};
+    caliper_producer_pass pass{};
+    Error failure;
+    CHECK(caliper_producer_run(fixture.runtime, &program, 1, &frame, &pass, &failure.value) ==
+          CALIPER_PRODUCER_DEVICE_LOST);
+    CHECK(failure.code() == "program.device_lost");
+    CHECK(injection.injected == 1);
+    CHECK(injection.submits_after_failure == 0);
+}
 
 TEST_CASE("the Linux producer retains each CUDA tensor output across another pass and removal") {
     Fixture fixture;

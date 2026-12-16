@@ -32,7 +32,9 @@ runs:
       if: ${{ inputs.mode == 'save' }}
       shell: bash
       run: echo "hit=$([ -e "$RUNNER_TEMP/submodule-cache-hit" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-    - if: ${{ inputs.mode == 'save' && success() && steps.hit.outputs.hit != 'true' }}
+    - if: >-
+        ${{ inputs.mode == 'save' && success() && steps.hit.outputs.hit != 'true' &&
+            github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
       uses: actions/cache/save@v6
       with:
         path: .git/modules

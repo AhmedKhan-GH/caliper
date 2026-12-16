@@ -1,11 +1,12 @@
 #pragma once
-// node_editor_layout.h: deterministic left-to-right column layout for
-// NodeGraphModel, honoring saved Blueprint::x["node_editor"]["pos"] overrides
-// when present (design/node-editor.md).
+// node_editor_layout.h: deterministic four-phase port-aware Sugiyama layered
+// layout for NodeGraphModel, honoring saved Blueprint::x["node_editor"]["pos"]
+// overrides when present (design/node-editor.md).
 #include "builder/node_editor_model.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <map>
 #include <string>
 #include <string_view>
@@ -46,13 +47,16 @@ struct NodeGraphLayout {
     float max_x = 0.0f;
     float max_y = 0.0f;
     int columns = 0;
+    size_t dummy_nodes = 0;     // virtual routing vertices inserted on multi-rank edges
+    size_t edge_crossings = 0;  // port-aware bilayer crossing count of the final ordering
 
     const NodePlacement* find(std::string_view key) const;
 };
 
-// Computes non-overlapping deterministic left-to-right column coordinates for
-// `graph`. Saved coordinates in `blueprint_x["node_editor"]["pos"][key]` override
-// auto-layout for those nodes while unpositioned nodes receive clean placements.
+// Computes non-overlapping deterministic left-to-right Sugiyama layered
+// coordinates for `graph`. Saved coordinates in
+// `blueprint_x["node_editor"]["pos"][key]` override auto-layout for those
+// nodes while unpositioned nodes receive clean placements.
 NodeGraphLayout compute_node_graph_layout(const NodeGraphModel& graph, const nlohmann::json& blueprint_x,
                                           const NodeLayoutMetrics& metrics = {});
 

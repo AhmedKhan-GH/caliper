@@ -1324,11 +1324,12 @@ end }
     test('Held Draw Output, Stop, and Fresh Restart', async ({ page }) => {
       const source = `--!strict
 local marker = 0
+local loop = false
 return { draw = function(_ctx: UiContext): ()
     if ui.button("Set Marker") then
         marker += 1
     end
-    local loop = ui.button("Start Loop")
+    local start = ui.button("Start Loop")
     local swatch = canvas.reserve("Result", 32, 32)
     local color = if loop then theme.rule elseif marker == 0 then theme.accent else theme.warning
     canvas.rect_filled(swatch.x, swatch.y, swatch.w, swatch.h, color)
@@ -1337,6 +1338,9 @@ return { draw = function(_ctx: UiContext): ()
         while true do end
     end
     state.set("slice_marker", marker)
+    -- Publish the click in this draw. The next draw runs the loop.
+    loop = start
+    state.set("loop_armed", loop)
 end }
 `;
       const { consoleLines, pageErrors } = await openPiece(page, source);
@@ -1354,7 +1358,8 @@ end }
       expect(completeColor).not.toEqual(initialColor);
 
       await clickControl(page, complete, 'Start Loop');
-      const held = await waitState('held');
+      // A draw that began before mouse release can also be held.
+      const held = await waitState('held', { loop_armed: true });
       expect(held.heldMark).toBe(true);
       expect(held.stateValues.slice_marker).toBe(1);
       expect(held.stateValues.unfinished_write).toBeUndefined();
@@ -1375,7 +1380,7 @@ end }
       expect(await swatch()).toEqual(completeColor);
 
       await clickControl(page, stopped, 'Restart');
-      const restarted = await waitState('ready', { slice_marker: 0 });
+      const restarted = await waitState('ready', { slice_marker: 0, loop_armed: false });
       expect(restarted.stateValues.unfinished_write).toBeUndefined();
       expect(await swatch()).toEqual(initialColor);
       const localState = await page.evaluate(() => (window as any).caliperBlueprint.debugState().localState);

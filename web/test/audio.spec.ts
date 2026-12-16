@@ -799,7 +799,9 @@ end }
     );
     const pausedPos = Number(paused.stateValues.audio_pos);
     expect(pausedPos).toBeGreaterThan(0.02);
-    const steady = await waitUiStats(page, 'speech', (s) => s.frames >= paused.frames + 3, consoleLines);
+    // A held draw exposes only Stop. Read the timeline from a complete frame.
+    const steady = await waitUiStats(page, 'speech',
+      (s) => s.state === 'ready' && s.frames >= paused.frames + 3, consoleLines);
     expect(steady.stateValues.audio_playing).toBe(false);
     expect(Math.abs(Number(steady.stateValues.audio_pos) - pausedPos)).toBeLessThan(1e-4);
 

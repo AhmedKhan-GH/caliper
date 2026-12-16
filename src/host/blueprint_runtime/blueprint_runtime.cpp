@@ -2,6 +2,7 @@
 // textures, the drawing of each primitive and the runtime that lays a blueprint
 // out and keeps its panels' data.
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "blueprint_runtime/stroke_evidence.h"
 #include "audio/audio_gate.h"
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
@@ -152,19 +153,30 @@ void draw_held_title_mark(const ImRect& header, const std::string& title, std::o
     dl->PopClipRect();
 }
 
+bool is_panel_error_state(PanelStateKind state) {
+    return state == PanelStateKind::error || state == PanelStateKind::query_error ||
+           state == PanelStateKind::mismatch || state == PanelStateKind::too_large;
+}
+
+ViewLoading::PanelRunStage to_panel_run_stage(const PanelProgress& prog) {
+    const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
+                    prog.stage == "weights" ? caliper::LoadStageId::model :
+                    prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
+                    prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
+    caliper::LoadStage stage{id, prog.label.empty() ? "Working" : prog.label};
+    if (prog.total > 0) stage.units = caliper::LoadUnits{std::max(0, prog.done), prog.total};
+    if (!prog.detail.empty()) stage.detail = prog.detail;
+    const bool active_run = !prog.stage.empty() && prog.stage != "rendering" && prog.stage != "waiting";
+    return {std::move(stage), prog.elapsed_s, active_run};
+}
+
 // Sternbild progress or error overlay inside a panel's content rectangle:
 // replaces empty/placeholder content when opaque, or floats in a framed plate
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
     if (!prog.error && (ViewLoading::project() || !prog.translucent)) {
-        const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
-                        prog.stage == "weights" ? caliper::LoadStageId::model :
-                        prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
-                        prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
-        caliper::LoadStage stage{id, prog.stage == "starting" ? "Starting Python" : prog.label};
-        if (prog.total > 0) stage.units = caliper::LoadUnits{prog.done, prog.total};
-        ViewLoading::observe(stage, prog.translucent);
+        ViewLoading::observe(to_panel_run_stage(prog).stage, prog.translucent);
         if (ViewLoading::project()) return;
     }
     ImGui::SetCursorScreenPos(c.Min);
@@ -857,6 +869,19 @@ bool raw_source_from_kept_resource(
     return true;
 }
 
+nlohmann::json ui_states_snapshot(const blueprint::Blueprint& shown, const caliper_builder::ValueStore* values) {
+    auto states = nlohmann::json::object();
+    for (const blueprint::StateVar& sv : shown.states) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = sv.id;
+        nlohmann::json v = values ? values->value(ref) : nlohmann::json();
+        if (v.is_null()) v = blueprint::state_initial_value(sv);
+        states[sv.id] = std::move(v);
+    }
+    return states;
+}
+
 bool audio_clip_meta_from_tensor(const caliper_builder::TensorData& t, caliper_ui::UiAudioClipMeta* out) {
     if (!out || !t.valid()) return false;
     const std::uint32_t sr = t.sample_rate_hz();
@@ -949,15 +974,7 @@ caliper_ui::UiFrameInput build_ui_frame_input(
             input.resources[kr.key] = std::move(rd);
         }
     }
-    input.states = nlohmann::json::object();
-    for (const blueprint::StateVar& sv : shown.states) {
-        blueprint::Reference ref;
-        ref.kind = blueprint::Reference::Kind::state;
-        ref.target = sv.id;
-        nlohmann::json v = values ? values->value(ref) : nlohmann::json();
-        if (v.is_null()) v = blueprint::state_initial_value(sv);
-        input.states[sv.id] = std::move(v);
-    }
+    input.states = ui_states_snapshot(shown, values);
     for (const blueprint::PieceParam& pp : resolved.piece_params) input.params[pp.name] = pp.default_value;
     for (const auto& [name, place] : prog.params) {
         double v = 0.0;
@@ -1590,6 +1607,32 @@ void draw_panel_component(
     }
 }
 
+struct BlueprintPanelBands {
+    ImRect header;
+    ImRect band;
+    ImRect content;
+};
+
+BlueprintPanelBands blueprint_panel_bands(const ImRect& rect, const BlueprintLook& L, bool show_title, float band,
+                                          blueprint::Primitive primitive) {
+    BlueprintPanelBands b;
+    const float s = L.text_scale;
+    const float pad = std::round(8.0f * s);
+    const float hh = blueprint_panel_strip_height(L, show_title, rect.GetHeight());
+    b.header = ImRect(rect.Min, ImVec2(rect.Max.x, rect.Min.y + hh));
+    const float bh = std::max(0.0f, std::min(std::round(band), rect.Max.y - b.header.Max.y));
+    b.band = ImRect(ImVec2(rect.Min.x, b.header.Max.y), ImVec2(rect.Max.x, b.header.Max.y + bh));
+    const float top = b.band.Max.y;
+    const float py = std::round(6.0f * s);
+    if (primitive == blueprint::Primitive::table) {
+        // A table runs to the panel's bottom edge, under the title's margin.
+        b.content = ImRect(ImVec2(rect.Min.x + pad, top + 1.0f), ImVec2(rect.Max.x - pad, rect.Max.y));
+    } else {
+        b.content = ImRect(ImVec2(rect.Min.x + pad, top + py), ImVec2(rect.Max.x - pad, rect.Max.y - py));
+    }
+    return b;
+}
+
 }  // namespace
 
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& L, BlueprintTextures& textures,
@@ -1607,8 +1650,9 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     // right, cut first when they meet. A preview's strip carries the bronze
     // PREVIEW tag after its title and a bronze rule under it.
     // A tab has no strip: its tab carries the title and the tab bar its info.
-    const float hh = blueprint_panel_strip_height(L, view.show_title, rect.GetHeight());
-    f.header = ImRect(rect.Min, ImVec2(rect.Max.x, rect.Min.y + hh));
+    const BlueprintPanelBands bands = blueprint_panel_bands(rect, L, view.show_title, band, view.data.primitive);
+    const float hh = bands.header.GetHeight();
+    f.header = bands.header;
     const float pad = std::round(8.0f * s);
     if (hh > 0.0f) {
         dl->AddRectFilled(f.header.Min, f.header.Max, L.plate);
@@ -1644,16 +1688,17 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
 
     // The band an overlay keeps free under the strip, then the content.
-    const float bh = std::max(0.0f, std::min(std::round(band), rect.Max.y - f.header.Max.y));
-    f.band = ImRect(ImVec2(rect.Min.x, f.header.Max.y), ImVec2(rect.Max.x, f.header.Max.y + bh));
-    const float top = f.band.Max.y;
-    const float py = std::round(6.0f * s);
-    f.content = ImRect(ImVec2(rect.Min.x + pad, top + py), ImVec2(rect.Max.x - pad, rect.Max.y - py));
-    if (view.data.primitive == blueprint::Primitive::table) {
-        // A table runs to the panel's bottom edge, under the title's margin.
-        f.content = ImRect(ImVec2(rect.Min.x + pad, top + 1.0f), ImVec2(rect.Max.x - pad, rect.Max.y));
-    }
+    f.band = bands.band;
+    f.content = bands.content;
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
+
+    const auto state = view.data.state.kind;
+    bool has_progress =
+        view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
+    std::optional<ViewLoading::PanelRunStage> panel_run_stage;
+    if (view.progress && view.progress->active && !view.progress->error && state != PanelStateKind::missing)
+        panel_run_stage = to_panel_run_stage(*view.progress);
+    ViewLoading::PanelScope panel_scope(panel_run_stage ? &*panel_run_stage : nullptr);
 
     if (view.data.state.kind == PanelStateKind::waiting) {
         const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
@@ -1663,13 +1708,16 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     if (view.held_sources) ViewLoading::observe(view.source_gate, true);
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
-        if (ViewLoading::project() && !view.source_gate.unavailable && view.progress && !view.progress->error)
-            draw_progress_overlay(*view.progress, f.content, L);
         return f;
     }
-    const auto state = view.data.state.kind;
-    bool has_progress = view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
-    if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
+    if (has_progress && !view.progress->error && is_panel_error_state(state)) {
+        has_progress = false;
+    }
+    const bool keep_widget_surface =
+        view.data.primitive == blueprint::Primitive::scene ||
+        (view.data.primitive == blueprint::Primitive::ui && view.data.state.ready() &&
+         (!view.progress || !view.progress->error));
+    if (has_progress && !view.progress->translucent && !keep_widget_surface) {
         draw_progress_overlay(*view.progress, f.content, L);
         ImGui::SetCursorScreenPos(f.content.Min);
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -1679,6 +1727,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         ImGui::SetCursorScreenPos(f.content.Min);
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     } else {
+        bool ui_piece_hosted = false;
         ImGui::PushClipRect(f.content.Min, f.content.Max, true);
         ImGui::SetCursorScreenPos(f.content.Min);
         switch (view.data.primitive) {
@@ -1700,7 +1749,9 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             }
             case blueprint::Primitive::ui:
                 if (view.ui) {
-                    if (!view.ui(f.content, L))
+                    if (view.ui(f.content, L))
+                        ui_piece_hosted = true;
+                    else
                         draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
                 } else if (view.instruments && view.instruments->blueprint) {
                     // Offscreen single-panel render (panel.render): run one viewer-only frame.
@@ -1726,6 +1777,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             shown, view.data.id, *prog, resolved, f.content, 1, /*viewer_only=*/true,
                             view.instruments->values, view.instruments->history, view.data.ui);
                         host.draw(f.content.Min, f.content.Max, input, to_ui_look(L));
+                        ui_piece_hosted = true;
                     } else {
                         draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
                     }
@@ -1735,6 +1787,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                 break;
         }
         ImGui::PopClipRect();
+        if (has_progress && !view.progress->error && (panel_scope.drew_loading_surface() || ui_piece_hosted))
+            has_progress = false;
         if (has_progress) draw_progress_overlay(*view.progress, f.content, L);
     }
     // An item at the content's corner, so the child window's bounds come from
@@ -2614,6 +2668,9 @@ struct BlueprintRuntime::UiPanelStates {
     std::vector<UiPanelPickWrite> pending_picks;
     std::vector<caliper_ui::UiCursorWrite> pending_cursor_writes;
     std::vector<UiPanelCommand> pending_commands;
+    std::optional<stroke::Controller> stroke;
+    bool checked_stroke = false;
+    std::string stroke_attachment;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
     std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
     std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
@@ -2690,6 +2747,12 @@ struct BlueprintRuntime::UiPanelStates {
 
     void retire_live() {
         if (!live) return;
+        if (stroke) {
+            command_notices.erase(stroke->bindings.pad);
+            command_notices.erase(stroke->bindings.evidence);
+        }
+        stroke.reset();
+        checked_stroke = false;
         // Revoke renderer loans before any source, evaluator or view goes away.
         hosts.clear();
         piece_scenes.clear();
@@ -2884,7 +2947,10 @@ void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, calip
 
 void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history) {
     values_ = values;
-    if (history_ != history) bound_evaluations_.values.clear();
+    if (history_ != history) {
+        bound_evaluations_.values.clear();
+        if (ui_states_->stroke) ui_states_->retire_live();
+    }
     history_ = history;
     ProgramHost& ph = ui_states_->active_program_host();
     if ((values || history) && !ui_states_->isolated_host) ph.state_owner = this;
@@ -3593,6 +3659,15 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
 
 std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
 
+const stroke::Controller* BlueprintRuntime::stroke_owner(const caliper_builder::CommandInvocation& poll) const {
+    // The page checks receipts before draw() retires a changed run or attachment.
+    if (!ui_states_->stroke || !blueprint_ || blueprint_->evaluation_owner != poll.evaluation_owner ||
+        !history_ || history_->run() != poll.evaluation_run ||
+        ui_states_->stroke_attachment != poll.evaluation_attachment ||
+        (run_ ? run_->control_session() : std::string{}) != poll.evaluation_attachment) return nullptr;
+    return &*ui_states_->stroke;
+}
+
 void BlueprintRuntime::note_command_result(const std::string& panel_id, const std::string& command,
                                            const caliper_builder::CommandResult& result, std::uint64_t generation) {
     if (generation != ui_states_->blueprint_gen) return;
@@ -3926,6 +4001,249 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+    if (ui_states_->stroke && (blueprint_preview_ || !previews_.empty() ||
+        ui_states_->stroke_attachment != (run_ ? run_->control_session() : std::string{})))
+        ui_states_->retire_live();
+    if (ui_states_->live && history_ && !blueprint_preview_ && previews_.empty() && !ui_states_->checked_stroke) {
+        if (auto group = stroke::Bindings::from(shown)) {
+            // An individual preview can leave an ordinary draw in flight. It
+            // must not supply the first inputs or pixels of a new group.
+            for (const auto& [id, program] : group->programs) {
+                ui_states_->hosts.erase(id);
+                ui_states_->outputs.erase(id);
+                ui_states_->piece_scenes.erase(id);
+            }
+            ui_states_->stroke.emplace(std::move(*group), *history_);
+            ui_states_->stroke_attachment = run_ ? run_->control_session() : std::string{};
+        }
+        ui_states_->checked_stroke = true;
+    }
+    stroke::Controller::Placements placements;
+    stroke::Controller* pen = nullptr;
+    bool pad_last = false;
+
+    caliper_ui::UiLiveFrameBudget live_display_budget;
+    std::map<std::string, float> reserved_bands;
+    auto panel_band_for = [&](const std::string& panel_id, const ImRect& r, bool show_title, bool preview) -> float {
+        if (const auto it = reserved_bands.find(panel_id); it != reserved_bands.end()) return it->second;
+        float band = 0.0f;
+        if (reserve_) {
+            BlueprintPanelFrame pre;
+            pre.id = panel_id;
+            pre.rect = r;
+            pre.header = ImRect(r.Min, ImVec2(r.Max.x, r.Min.y + blueprint_panel_strip_height(L, show_title, r.GetHeight())));
+            pre.band = ImRect(pre.header.GetBL(), pre.header.GetBR());
+            pre.preview = preview;
+            band = reserve_(pre);
+        }
+        reserved_bands.emplace(panel_id, band);
+        return band;
+    };
+    auto ui_panel_cache_key = [&](const blueprint::Program& prog, const std::string& workspace,
+                                  bool panel_preview) -> std::string {
+        const blueprint::PieceRef& ref = *prog.piece;
+        return prog.id + "\x1f" + ref.name + "@" + std::to_string(ref.version) + "\x1f" +
+            blueprint::piece_from_name(ref.from) + "\x1f" + ref.hash + "\x1f" + workspace + "\x1f" +
+            std::to_string(ui_states_->blueprint_gen) + (panel_preview ? "\x1f" "1" : "\x1f" "0");
+    };
+    auto resolve_panel_legacy_hover = [&](const std::string& panel_id,
+                                          const std::map<std::string, caliper_ui::UiPickData>& prior_implicit_hovers)
+        -> const nlohmann::json* {
+        if (const auto hit = ui_states_->last_hovered.find(panel_id); hit != ui_states_->last_hovered.end()) {
+            bool omit_legacy_hover = false;
+            if (hit->second.is_object()) {
+                const std::string hsp =
+                    (hit->second.contains("space") && hit->second["space"].is_string())
+                        ? hit->second["space"].get<std::string>()
+                        : std::string("default");
+                if (prior_implicit_hovers.count(hsp) > 0) omit_legacy_hover = true;
+            }
+            if (!omit_legacy_hover) return &hit->second;
+        }
+        return nullptr;
+    };
+    auto make_panel_ui_frame_input = [&](const std::string& panel_id, const blueprint::Program& prog,
+                                         const ResolvedUiProgram& resolved, const ImRect& content, bool panel_preview,
+                                         const PreparedUi& ui_data, bool title_strip) {
+        std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
+        std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
+        ui_states_->key_spaces.build_read_snapshot(panel_id, &read_key_spaces, &prior_implicit_hovers);
+        if (!ui_states_->live) ui_states_->provider(panel_id).merge_key_masks(&read_key_spaces);
+        const auto* hovered = resolve_panel_legacy_hover(panel_id, prior_implicit_hovers);
+        auto input = build_ui_frame_input(
+            shown, panel_id, prog, resolved, content, ui_states_->frame_counter,
+            /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
+            &read_key_spaces, ui_states_->key_spaces.global_version,
+            ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
+            &prior_implicit_hovers);
+        input.can_evaluate = ui_states_->can_evaluate;
+        input.run_state = ui_states_->run_state;
+        input.run = displayed_run;
+        input.held_mark_in_chrome = title_strip;
+        // Both kick and draw must see the same pinned pair, including on first load.
+        if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)
+            pen->prepare(input, false, values_);
+        return input;
+    };
+    auto apply_panel_output = [&](const std::string& panel_id, const std::string& program_id,
+                                  const PreparedUi& ui_data, const caliper_ui::UiFrameInput& input,
+                                  caliper_ui::UiPanelDrawOutput& out, bool* out_changed, bool* out_cursor_changed) {
+        const bool live = ui_states_->live;
+        const bool accepted = out.error.ok() && (!live || out.published);
+        if (live && out.published) {
+            ui_states_->provider(panel_id).merge_key_masks(&ui_states_->key_spaces.snapshots);
+            const auto& host = ui_states_->hosts.at(panel_id);
+            if (caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) != &host->piece_input()) {
+                // A held answer cannot put back a hover that the display already retired.
+                auto& writes = out.hover_writes;
+                writes.erase(std::remove_if(writes.begin(), writes.end(),
+                    [](const auto& w) { return !w.explicit_write; }), writes.end());
+                out.hover_pick.reset();
+            }
+        }
+        if (!input.viewer_only && accepted) {
+            if (values_ != nullptr) {
+                if (apply_ui_state_writes(&shown, out.state_writes, values_, events_) && out_changed)
+                    *out_changed = true;
+            } else {
+                for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
+            }
+            if (!out.pick_writes.empty()) {
+                for (const auto& pw : out.pick_writes) {
+                    std::vector<std::string> cleared_panels;
+                    if (ui_states_->key_spaces.apply_pick_write(panel_id, pw, &cleared_panels) &&
+                        out_changed)
+                        *out_changed = true;
+                    if (values_ != nullptr) {
+                        if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, pw, values_,
+                                                events_, cleared_panels, &shown) &&
+                            out_changed)
+                            *out_changed = true;
+                    } else {
+                        ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, pw});
+                    }
+                }
+            } else if (out.pick_write.has_value()) {
+                std::vector<std::string> cleared_panels;
+                if (ui_states_->key_spaces.apply_pick_write(panel_id, *out.pick_write, &cleared_panels) &&
+                    out_changed)
+                    *out_changed = true;
+                if (values_ != nullptr) {
+                    if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *out.pick_write,
+                                            values_, events_, cleared_panels, &shown) &&
+                        out_changed)
+                        *out_changed = true;
+                } else {
+                    ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
+                }
+            }
+            {
+                std::vector<std::string> cleared_hover_owners;
+                if (ui_states_->key_spaces.apply_hover_writes(
+                        panel_id, out.hover_writes, 0, /*is_final_frame_flush=*/true,
+                        &cleared_hover_owners) &&
+                    out_changed) {
+                    *out_changed = true;
+                }
+                for (const std::string& owner : cleared_hover_owners)
+                    ui_states_->last_hovered.erase(owner);
+            }
+            if (history_ != nullptr) {
+                if (apply_ui_cursor_writes(ui_states_->active_program_host(), out.cursor_writes, history_, values_, events_)) {
+                    if (out_changed) *out_changed = true;
+                    if (out_cursor_changed) *out_cursor_changed = true;
+                }
+            } else {
+                for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
+            }
+            if (caliper_audio::enabled() && !out.audio_actions.empty()) {
+                auto resolve_audio_slot = [&](const std::string& requested) -> std::string {
+                    if (!requested.empty()) return requested;
+                    if (ui_states_->audio_sync.loaded.has_value() &&
+                        ui_states_->audio_sync.loaded->panel_id == panel_id) {
+                        return ui_states_->audio_sync.loaded->slot;
+                    }
+                    if (input.audio.clips.size() == 1) {
+                        return input.audio.clips.begin()->first;
+                    }
+                    return {};
+                };
+                for (const caliper_ui::UiAudioAction& act : out.audio_actions) {
+                    if (act.kind == caliper_ui::UiAudioAction::Kind::play) {
+                        const std::string slot = resolve_audio_slot(act.source);
+                        const auto rit = ui_data.raw_sources.find(slot);
+                        if (rit == ui_data.raw_sources.end()) continue;
+                        const auto id =
+                            UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
+                        if (!ui_states_->audio_sync.loaded.has_value() ||
+                            *ui_states_->audio_sync.loaded != id) {
+                            auto clip = audio_clip_data_from_tensor(rit->second.tensor);
+                            if (!clip) continue;
+                            if (!audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true)) {
+                                continue;
+                            }
+                            ui_states_->audio_sync.loaded = id;
+                        }
+                        if (history_ != nullptr) {
+                            const caliper_builder::CursorState cur = history_->cursor();
+                            if (cur.live || cur.playing) {
+                                caliper_builder::CursorState want = cur;
+                                want.step = rit->second.step.value_or(cur.live ? cur.latest : cur.step);
+                                want.live = false;
+                                want.playing = false;
+                                const caliper_builder::CursorState after = history_->set_cursor(want);
+                                if (values_) values_->set_cursor(after);
+                                give_program_cursor(ui_states_->active_program_host(), history_);
+                                if (out_changed) *out_changed = true;
+                                if (out_cursor_changed) *out_cursor_changed = true;
+                                ui_states_->audio_sync.cursor_step = after.step;
+                            } else {
+                                ui_states_->audio_sync.cursor_step = cur.step;
+                            }
+                        }
+                        audio_engine_.play();
+                    } else if (act.kind == caliper_ui::UiAudioAction::Kind::pause) {
+                        audio_engine_.pause();
+                    } else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) {
+                        const std::string slot = resolve_audio_slot(act.source);
+                        if (!slot.empty()) {
+                            const auto rit = ui_data.raw_sources.find(slot);
+                            if (rit != ui_data.raw_sources.end()) {
+                                const auto id =
+                                    UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
+                                if (!ui_states_->audio_sync.loaded.has_value() ||
+                                    *ui_states_->audio_sync.loaded != id) {
+                                    if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
+                                        if (audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/false)) {
+                                            ui_states_->audio_sync.loaded = id;
+                                            if (history_) {
+                                                const caliper_builder::CursorState cur = history_->cursor();
+                                                ui_states_->audio_sync.cursor_step =
+                                                    cur.live ? cur.latest : cur.step;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        audio_engine_.seek(act.seconds);
+                    }
+                }
+            }
+        }
+        // A scan can request evaluation before it publishes its completed frame.
+        if (!input.viewer_only && out.error.ok()) {
+            for (const auto& cmd : out.commands)
+                if (cmd.name != "stroke.edit")
+                    ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, program_id, cmd});
+        }
+        if (accepted) {
+            if (out.hover_pick.has_value())
+                ui_states_->last_hovered[panel_id] = caliper_ui::ui_pick_data_to_json(*out.hover_pick);
+            else
+                ui_states_->last_hovered.erase(panel_id);
+        }
+    };
     auto draw_layout_panel = [&](const BlueprintLayoutPanel& lp,
                                  const std::map<std::string, caliper_draw::DrawStatus>& draw_statuses,
                                  bool* out_changed, bool* out_cursor_changed) {
@@ -3981,6 +4299,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         e.view.added = added;
         e.view.selection = &selection_;
         e.view.progress.reset();
+        const bool linked = pen && pen->bindings.programs.count(lp.id);
+        // Evaluation slots are supplied below from a single complete selection.
+        // The only independent input, the filter inset, is optional here.
+        if (linked) e.view.data.state = {};
         const UiPanelStates::SceneReviewEntry* scene_review = nullptr;
         if ((e.view.data.primitive == blueprint::Primitive::scene ||
              e.view.data.primitive == blueprint::Primitive::ui) &&
@@ -4066,16 +4388,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
         if (r.GetWidth() < 1.0f || r.GetHeight() < 1.0f) return;
         // The band an overlay keeps under the strip, asked before the content.
-        float band = 0.0f;
-        if (reserve_) {
-            BlueprintPanelFrame pre;
-            pre.id = lp.id;
-            pre.rect = r;
-            pre.header = ImRect(r.Min, ImVec2(r.Max.x, r.Min.y + blueprint_panel_strip_height(L, e.view.show_title, r.GetHeight())));
-            pre.band = ImRect(pre.header.GetBL(), pre.header.GetBR());
-            pre.preview = preview;
-            band = reserve_(pre);
-        }
+        const float band = panel_band_for(lp.id, r, e.view.show_title, preview);
         // Each panel in its own child window: its own ids, clipping and
         // scrolling, so ImPlot keeps one plot state per panel.
         ImGui::SetCursorScreenPos(r.Min);
@@ -4089,8 +4402,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, displayed_run, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
-                             title_strip = e.view.show_title, out_changed, out_cursor_changed](
+                e.view.ui = [this, &shown, pen, linked, &placements, &pad_last, &apply_panel_output,
+                             panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
+                             title_strip = e.view.show_title, out_changed, out_cursor_changed, &live_display_budget,
+                             &ui_panel_cache_key, &make_panel_ui_frame_input](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
@@ -4102,11 +4417,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->cache.erase(panel_id);
                         return false;
                     }
-                    const blueprint::PieceRef& ref = *prog->piece;
-                    const std::string cache_key =
-                        prog->id + "\x1f" + ref.name + "@" + std::to_string(ref.version) + "\x1f" +
-                        blueprint::piece_from_name(ref.from) + "\x1f" + ref.hash + "\x1f" + workspace + "\x1f" +
-                        std::to_string(ui_states_->blueprint_gen) + (panel_preview ? "\x1f" "1" : "\x1f" "0");
+                    const std::string cache_key = ui_panel_cache_key(*prog, workspace, panel_preview);
                     UiPanelStates::CacheEntry& ce = ui_states_->cache[panel_id];
                     if (ce.key != cache_key) {
                         ce.resolved = resolve_ui_program(shown, *prog, pieces);
@@ -4134,32 +4445,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
-                    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
-                    std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
-                    ui_states_->key_spaces.build_read_snapshot(panel_id, &read_key_spaces, &prior_implicit_hovers);
-                    if (!live) provider.merge_key_masks(&read_key_spaces);
-                    const nlohmann::json* hovered = nullptr;
-                    if (const auto hit = ui_states_->last_hovered.find(panel_id); hit != ui_states_->last_hovered.end()) {
-                        bool omit_legacy_hover = false;
-                        if (hit->second.is_object()) {
-                            const std::string hsp =
-                                (hit->second.contains("space") && hit->second["space"].is_string())
-                                    ? hit->second["space"].get<std::string>()
-                                    : std::string("default");
-                            if (prior_implicit_hovers.count(hsp) > 0) omit_legacy_hover = true;
-                        }
-                        if (!omit_legacy_hover) hovered = &hit->second;
-                    }
-                    auto input = build_ui_frame_input(
-                        shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
-                        /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
-                        &read_key_spaces, ui_states_->key_spaces.global_version,
-                        ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
-                        &prior_implicit_hovers);
-                    input.can_evaluate = ui_states_->can_evaluate;
-                    input.run_state = ui_states_->run_state;
-                    input.run = displayed_run;
-                    input.held_mark_in_chrome = title_strip;
+                    auto input = make_panel_ui_frame_input(
+                        panel_id, *prog, ce.resolved, content, panel_preview, ui_data, title_strip);
 
                     if (caliper_audio::enabled()) {
                         if (!panel_preview &&
@@ -4241,7 +4528,33 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     provider.set_pre_render_writes_hook(nullptr);
 
                     give_program_cursor(ui_states_->active_program_host(), history_);
-                    caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
+                    caliper_ui::UiPanelDrawOutput out;
+                    if (linked && pen->bindings.programs.at(panel_id) == prog->id) {
+                        auto& place = placements[panel_id];
+                        place.current = pen->current;
+                        place.intake = [this, pen, stamp = input.states.value("stamp_digit", -1)](
+                                           const auto& frame, auto& result) {
+                            pen->intake(frame, result, stamp, values_);
+                        };
+                        place.controls = [this, pen](auto& frame, const auto* visible) {
+                            pen->prepare(frame, true, values_);
+                            if (visible && frame.panel_id == pen->bindings.evidence &&
+                                visible->states.contains("target_class")) {
+                                frame.states["target_class"] = visible->states.at("target_class");
+                                frame.props["stroke"]["target_version"] = visible->props.at("stroke").at("target_version");
+                            }
+                        };
+                        // An early pad has no vote from its siblings yet. Keep ink
+                        // independent and use the visible prediction for a fresh draw.
+                        place.draw_previous = panel_id == pen->bindings.pad && pen->current != pen->wanted &&
+                                              (!pad_last || !pen->ready(placements));
+                        out = caliper_ui::UiLivePanel::draw_linked(*host, content.Min, content.Max,
+                                                                  input, to_ui_look(look), place, &live_display_budget);
+                        if (!out.error.ok()) pen->fail(panel_id);
+                    } else {
+                        out = host->draw(content.Min, content.Max, input, to_ui_look(look), false,
+                                         live ? &live_display_budget : nullptr);
+                    }
                     if (!live) provider.set_key_spaces(nullptr);
                     provider.set_pre_render_writes_ex_hook(nullptr);
                     provider.set_pre_render_writes_hook(nullptr);
@@ -4266,158 +4579,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 ForeignPieceApproval{blueprint::program_target(*prog), ce.resolved.piece_hash_hex});
                         }
                     }
-                    const bool accepted = out.error.ok() && (!live || out.published);
-                    if (live && out.published) {
-                        provider.merge_key_masks(&ui_states_->key_spaces.snapshots);
-                        if (caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) != &host->piece_input()) {
-                            // A held answer cannot put back a hover that the display already retired.
-                            auto& writes = out.hover_writes;
-                            writes.erase(std::remove_if(writes.begin(), writes.end(),
-                                [](const auto& w) { return !w.explicit_write; }), writes.end());
-                            out.hover_pick.reset();
-                        }
-                    }
-                    if (!input.viewer_only && accepted) {
-                        if (values_ != nullptr) {
-                            if (apply_ui_state_writes(&shown, out.state_writes, values_, events_) && out_changed)
-                                *out_changed = true;
-                        } else {
-                            for (const auto& w : out.state_writes) ui_states_->pending_writes.push_back(w);
-                        }
-                        if (!out.pick_writes.empty()) {
-                            for (const auto& pw : out.pick_writes) {
-                                std::vector<std::string> cleared_panels;
-                                if (ui_states_->key_spaces.apply_pick_write(panel_id, pw, &cleared_panels) &&
-                                    out_changed)
-                                    *out_changed = true;
-                                if (values_ != nullptr) {
-                                    if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, pw, values_,
-                                                            events_, cleared_panels, &shown) &&
-                                        out_changed)
-                                        *out_changed = true;
-                                } else {
-                                    ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, pw});
-                                }
-                            }
-                        } else if (out.pick_write.has_value()) {
-                            std::vector<std::string> cleared_panels;
-                            if (ui_states_->key_spaces.apply_pick_write(panel_id, *out.pick_write, &cleared_panels) &&
-                                out_changed)
-                                *out_changed = true;
-                            if (values_ != nullptr) {
-                                if (apply_ui_pick_write(ui_states_->active_program_host(), panel_id, *out.pick_write,
-                                                        values_, events_, cleared_panels, &shown) &&
-                                    out_changed)
-                                    *out_changed = true;
-                            } else {
-                                ui_states_->pending_picks.push_back(UiPanelPickWrite{panel_id, *out.pick_write});
-                            }
-                        }
-                        {
-                            std::vector<std::string> cleared_hover_owners;
-                            if (ui_states_->key_spaces.apply_hover_writes(
-                                    panel_id, out.hover_writes, 0, /*is_final_frame_flush=*/true,
-                                    &cleared_hover_owners) &&
-                                out_changed) {
-                                *out_changed = true;
-                            }
-                            for (const std::string& owner : cleared_hover_owners)
-                                ui_states_->last_hovered.erase(owner);
-                        }
-                        if (history_ != nullptr) {
-                            if (apply_ui_cursor_writes(ui_states_->active_program_host(), out.cursor_writes, history_, values_, events_)) {
-                                if (out_changed) *out_changed = true;
-                                if (out_cursor_changed) *out_cursor_changed = true;
-                            }
-                        } else {
-                            for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
-                        }
-                        if (caliper_audio::enabled() && !out.audio_actions.empty()) {
-                            auto resolve_audio_slot = [&](const std::string& requested) -> std::string {
-                                if (!requested.empty()) return requested;
-                                if (ui_states_->audio_sync.loaded.has_value() &&
-                                    ui_states_->audio_sync.loaded->panel_id == panel_id) {
-                                    return ui_states_->audio_sync.loaded->slot;
-                                }
-                                if (input.audio.clips.size() == 1) {
-                                    return input.audio.clips.begin()->first;
-                                }
-                                return {};
-                            };
-                            for (const caliper_ui::UiAudioAction& act : out.audio_actions) {
-                                if (act.kind == caliper_ui::UiAudioAction::Kind::play) {
-                                    const std::string slot = resolve_audio_slot(act.source);
-                                    const auto rit = ui_data.raw_sources.find(slot);
-                                    if (rit == ui_data.raw_sources.end()) continue;
-                                    const auto id =
-                                        UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
-                                    if (!ui_states_->audio_sync.loaded.has_value() ||
-                                        *ui_states_->audio_sync.loaded != id) {
-                                        auto clip = audio_clip_data_from_tensor(rit->second.tensor);
-                                        if (!clip) continue;
-                                        if (!audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true)) {
-                                            continue;
-                                        }
-                                        ui_states_->audio_sync.loaded = id;
-                                    }
-                                    if (history_ != nullptr) {
-                                        const caliper_builder::CursorState cur = history_->cursor();
-                                        if (cur.live || cur.playing) {
-                                            caliper_builder::CursorState want = cur;
-                                            want.step = rit->second.step.value_or(cur.live ? cur.latest : cur.step);
-                                            want.live = false;
-                                            want.playing = false;
-                                            const caliper_builder::CursorState after = history_->set_cursor(want);
-                                            if (values_) values_->set_cursor(after);
-                                            give_program_cursor(ui_states_->active_program_host(), history_);
-                                            if (out_changed) *out_changed = true;
-                                            if (out_cursor_changed) *out_cursor_changed = true;
-                                            ui_states_->audio_sync.cursor_step = after.step;
-                                        } else {
-                                            ui_states_->audio_sync.cursor_step = cur.step;
-                                        }
-                                    }
-                                    audio_engine_.play();
-                                } else if (act.kind == caliper_ui::UiAudioAction::Kind::pause) {
-                                    audio_engine_.pause();
-                                } else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) {
-                                    const std::string slot = resolve_audio_slot(act.source);
-                                    if (!slot.empty()) {
-                                        const auto rit = ui_data.raw_sources.find(slot);
-                                        if (rit != ui_data.raw_sources.end()) {
-                                            const auto id =
-                                                UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
-                                            if (!ui_states_->audio_sync.loaded.has_value() ||
-                                                *ui_states_->audio_sync.loaded != id) {
-                                                if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
-                                                    if (audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/false)) {
-                                                        ui_states_->audio_sync.loaded = id;
-                                                        if (history_) {
-                                                            const caliper_builder::CursorState cur = history_->cursor();
-                                                            ui_states_->audio_sync.cursor_step =
-                                                                cur.live ? cur.latest : cur.step;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    audio_engine_.seek(act.seconds);
-                                }
-                            }
-                        }
-                    }
-                    // A scan can request evaluation before it publishes its completed frame.
-                    if (!input.viewer_only && out.error.ok()) {
-                        for (const auto& cmd : out.commands)
-                            ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, prog->id, cmd});
-                    }
-                    if (accepted) {
-                        if (out.hover_pick.has_value())
-                            ui_states_->last_hovered[panel_id] = caliper_ui::ui_pick_data_to_json(*out.hover_pick);
-                        else
-                            ui_states_->last_hovered.erase(panel_id);
-                    }
+                    apply_panel_output(panel_id, prog->id, ui_data, input, out,
+                                       out_changed, out_cursor_changed);
                     ui_states_->outputs[panel_id] = std::move(out);
                     return true;
                 };
@@ -4478,8 +4641,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 }
             }
             const ViewLoading::Reports now = ViewLoading::reports();
-            note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
-                              now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
+            const auto placement = placements.find(lp.id);
+            if (placement == placements.end() || !placement->second.active())
+                note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
+                                  now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
             if (const auto slow = slow_panels_.find(lp.id); slow != slow_panels_.end())   // program.slow_pass
                 caliper_ui::draw_ui_slow_frame_mark(f.content.Min, f.content.Max, slow->second, to_ui_look(L),
@@ -4527,9 +4692,18 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 
     const ImGuiIO& io = ImGui::GetIO();
     const bool valid_mouse = ImGui::IsMousePosValid(&io.MousePos);
-    const bool any_mouse_down = io.MouseDown[0] || io.MouseDown[1] || io.MouseDown[2];
-    const bool any_mouse_released = io.MouseReleased[0] || io.MouseReleased[1] || io.MouseReleased[2];
-    const bool drag_hold = any_mouse_down || any_mouse_released;
+    bool any_mouse_down = false;
+    bool any_mouse_clicked = false;
+    bool any_mouse_released = false;
+    bool any_mouse_prev_down = false;
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        any_mouse_down |= io.MouseDown[button];
+        any_mouse_clicked |= io.MouseClicked[button];
+        any_mouse_released |= io.MouseReleased[button];
+        any_mouse_prev_down |= io.MouseDownDurationPrev[button] >= 0.0f;
+    }
+    const bool drag_hold = any_mouse_down || any_mouse_clicked || any_mouse_released;
+    const bool continuing_drag = drag_hold && any_mouse_prev_down;
     auto rect_contains_mouse = [&](const BlueprintRect& br) -> bool {
         if (!valid_mouse) return false;
         return io.MousePos.x >= br.x && io.MousePos.x <= br.right() &&
@@ -4537,24 +4711,32 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     };
 
     ImGuiContext& context = *ImGui::GetCurrentContext();
-    const auto* popup = caliper_ui::UiPieceInput::popup_owner(context);
-    const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
-    std::string popup_panel;
-    if (popup && owner == popup) {
+    auto ui_panel_for_input = [&](const caliper_ui::UiPieceInput* target) -> std::string {
+        if (!target) return {};
         for (const auto& panel : layout_.panels) {
             const auto it = ui_states_->hosts.find(panel.id);
-            if (it != ui_states_->hosts.end() && &it->second->piece_input() == owner) {
-                popup_panel = panel.id;
-                break;
-            }
+            if (it != ui_states_->hosts.end() && it->second && &it->second->piece_input() == target)
+                return panel.id;
         }
-    }
+        return {};
+    };
+    const auto* popup = caliper_ui::UiPieceInput::popup_owner(context);
+    const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
+    const std::string popup_panel = (popup && owner == popup) ? ui_panel_for_input(owner) : std::string{};
+    const std::string wheel_panel = ui_panel_for_input(caliper_ui::UiPieceInput::wheel_owner(context));
+    const std::string keyboard_panel = ui_panel_for_input(caliper_ui::UiPieceInput::keyboard_owner(context));
+    const bool host_pending_ui_input =
+        caliper_ui::UiPieceInput::has_pending_input(context, /*include_queued_batches=*/false);
+    const bool has_wheel_input = !wheel_panel.empty() || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f;
+    const bool has_keyboard_input =
+        caliper_ui::UiPieceInput::has_pending_keyboard_input(context, /*include_queued_batches=*/false) &&
+        !drag_hold && !has_wheel_input;
 
     // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
     // control edits update every UI and non-UI panel on the same frame.
-    const bool holding_ui_panel = drag_hold && !ui_states_->last_interacted_ui_panel.empty();
-    bool pointer_in_control = drag_hold && ui_states_->last_interacted_control;
-    if (!pointer_in_control && !holding_ui_panel && !popup) {
+    const bool holding_ui_panel = continuing_drag && !ui_states_->last_interacted_ui_panel.empty();
+    bool pointer_in_control = continuing_drag && ui_states_->last_interacted_control;
+    if (!pointer_in_control && !holding_ui_panel && !popup && wheel_panel.empty()) {
         for (const auto& lp : layout_.panels) {
             if (lp.control && rect_contains_mouse(lp.rect)) {
                 pointer_in_control = true;
@@ -4581,28 +4763,81 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
     }
 
+    if (ui_states_->stroke) {
+        pen = &*ui_states_->stroke;
+        const auto stopped = [&](const auto& id) {
+            const auto* host = ui_panel_host(id);
+            return host && host->stopped();
+        };
+        if (pen->begin(instruments.sources, ui_states_snapshot(shown, values_).value("square_size", 6),
+                       ui_states_->can_evaluate, stopped(pen->bindings.pad), stopped(pen->bindings.evidence),
+                       ImGui::GetIO().DeltaTime)) {
+            for (auto& [id, host] : ui_states_->hosts)
+                if (host && pen->bindings.programs.count(id)) caliper_ui::UiLivePanel::cancel_actions(*host);
+        }
+    }
+
     std::vector<std::size_t> ui_indices;
     for (std::size_t i = 0; i < layout_.panels.size(); ++i) {
         if (is_ui_panel(layout_.panels[i])) ui_indices.push_back(i);
     }
-    // Prioritize whichever UI panel currently contains the pointer (or held the active drag/release)
-    // so bidirectional UI-to-UI state/pick/cursor links always propagate on the same frame.
+    const auto panel_has_queued_action = [&](std::size_t idx) {
+        const auto* host = ui_panel_host(layout_.panels[idx].id);
+        return host && !host->busy() && host->piece_input().has_queued_action_batch();
+    };
+    const auto panel_has_ready_or_queued = [&](std::size_t idx) {
+        const auto* host = ui_panel_host(layout_.panels[idx].id);
+        return host &&
+               (host->has_ready_live_frame() || (!host->busy() && host->piece_input().has_queued_action_batch()));
+    };
+    const bool mouse_moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
+
+    // Prioritize whichever UI panel owns the active drag, popup, wheel, keyboard input,
+    // hovered pointer, or idle queued action batch so bidirectional UI-to-UI state/pick/cursor
+    // links always propagate on the same frame.
     std::string priority_ui_panel;
+    bool priority_has_active_input = false;
     if (holding_ui_panel) {
         priority_ui_panel = ui_states_->last_interacted_ui_panel;
+        priority_has_active_input = !priority_ui_panel.empty();
     } else if (!popup_panel.empty()) {
         priority_ui_panel = popup_panel;
         ui_states_->last_interacted_ui_panel = popup_panel;
-    } else if (!pointer_in_control && !popup) {
-        for (std::size_t idx : ui_indices) {
-            if (rect_contains_mouse(layout_.panels[idx].rect)) {
-                priority_ui_panel = layout_.panels[idx].id;
-                ui_states_->last_interacted_ui_panel = priority_ui_panel;
-                break;
+        priority_has_active_input = true;
+    } else if (!wheel_panel.empty()) {
+        priority_ui_panel = wheel_panel;
+        priority_has_active_input = true;
+    } else if (!popup && !keyboard_panel.empty() && has_keyboard_input) {
+        priority_ui_panel = keyboard_panel;
+        priority_has_active_input = true;
+    } else {
+        std::string hovered_ui_panel;
+        if (!pointer_in_control && !popup) {
+            for (std::size_t idx : ui_indices) {
+                if (rect_contains_mouse(layout_.panels[idx].rect)) {
+                    hovered_ui_panel = layout_.panels[idx].id;
+                    ui_states_->last_interacted_ui_panel = hovered_ui_panel;
+                    break;
+                }
+            }
+            if (!drag_hold && hovered_ui_panel.empty()) {
+                ui_states_->last_interacted_ui_panel.clear();
             }
         }
-        if (!drag_hold && priority_ui_panel.empty()) {
-            ui_states_->last_interacted_ui_panel.clear();
+        if (!hovered_ui_panel.empty() && (drag_hold || mouse_moved || host_pending_ui_input)) {
+            priority_ui_panel = hovered_ui_panel;
+            priority_has_active_input = true;
+        } else {
+            for (std::size_t idx : ui_indices) {
+                if (panel_has_queued_action(idx)) {
+                    priority_ui_panel = layout_.panels[idx].id;
+                    priority_has_active_input = true;
+                    break;
+                }
+            }
+            if (priority_ui_panel.empty() && !hovered_ui_panel.empty()) {
+                priority_ui_panel = hovered_ui_panel;
+            }
         }
     }
     if (!priority_ui_panel.empty() && ui_indices.size() > 1) {
@@ -4613,6 +4848,31 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 break;
             }
         }
+    }
+    const bool has_priority_input = !priority_ui_panel.empty() && priority_has_active_input;
+    const bool defer_first_kick = has_priority_input || host_pending_ui_input;
+    if (ui_states_->live && ui_indices.size() > 1) {
+        const std::size_t ready_start = has_priority_input ? 1 : 0;
+        std::stable_partition(
+            ui_indices.begin() + static_cast<std::ptrdiff_t>(ready_start),
+            ui_indices.end(),
+            panel_has_ready_or_queued);
+    }
+
+    if (pen && pen->current != pen->wanted && !ui_indices.empty()) {
+        const auto& pad = pen->bindings.pad;
+        const auto* host = ui_panel_host(pad);
+        const bool priority_action = priority_ui_panel == pad &&
+            (any_mouse_clicked || any_mouse_released || has_keyboard_input || has_wheel_input || !popup_panel.empty());
+        // Service a completed draw or an action in priority order. Only a fresh
+        // prediction needs all the other anchors first. Motion alone must not delay it.
+        if (!priority_action && (!host || (!host->busy() && !host->has_ready_live_frame() &&
+                                          !host->piece_input().has_queued_action_batch()))) {
+            std::stable_partition(ui_indices.begin(), ui_indices.end(), [&](auto index) {
+                return layout_.panels[index].id != pad;
+            });
+        }
+        pad_last = layout_.panels[ui_indices.back()].id == pad;
     }
 
     // Clear any stale implicit hover owned by a UI panel that no longer holds the pointer
@@ -4638,8 +4898,81 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_hovered.erase(owner);
         ui_states_->last_draw_links.ui_writers.push_back(owner);
     }
+    // Pre-dispatch idle live UI panels so multiple workers overlap on the same display frame
+    // while sharing one kQualityFrameMs display-frame wait budget.
+    const auto kick_live_ui_panels = [&](std::size_t from) {
+        if (!ui_states_->live || from + 1 >= ui_indices.size()) return;
+        if (blueprint_preview_ || shown.provenance.foreign) return;
+        if (run_state == "starting" || run_state == "loading") return;
+        ImGuiWindow* parent_window = context.CurrentWindow;
+        if (!parent_window || parent_window->Hidden || parent_window->SkipItems ||
+            parent_window->Collapsed || context.Style.Alpha <= 0.0f) {
+            return;
+        }
+        const std::string workspace = ui_states_->active_workspace();
+        const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
+        const float fb_scale =
+            ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+        const caliper_ui::UiLookColors ui_look = to_ui_look(L);
+        for (std::size_t j = from; j < ui_indices.size(); ++j) {
+            const BlueprintLayoutPanel& lp = layout_.panels[ui_indices[j]];
+            if (lp.control || previews_.count(lp.id) != 0) continue;
+            const auto it = entries_.find(lp.id);
+            if (it == entries_.end()) continue;
+            const Entry& e = it->second;
+            if (e.view.data.primitive != blueprint::Primitive::ui || !e.view.data.state.ready() ||
+                is_placeholder_panel(e.view))
+                continue;
+            const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
+            if (r.GetWidth() < 1.0f || r.GetHeight() < 1.0f) continue;
+            ImRect panel_clip = r;
+            panel_clip.ClipWith(parent_window->ClipRect);
+            if (panel_clip.GetWidth() <= 0.0f || panel_clip.GetHeight() <= 0.0f) continue;
+            const auto host_it = ui_states_->hosts.find(lp.id);
+            if (host_it == ui_states_->hosts.end() || !host_it->second) continue;
+            const blueprint::Program* prog = find_ui_program(shown, lp.id, pieces);
+            if (!prog || !prog->piece) continue;
+            if (pen && pen->bindings.programs.count(lp.id)) {
+                if (lp.id == pen->bindings.pad || pen->bindings.programs.at(lp.id) != prog->id) continue;
+                const auto* prior = caliper_ui::UiLivePanel::linked_frame(*host_it->second, context.FrameCount - 1);
+                if (!prior || prior->run != displayed_run || prior->source_revision != pen->current) continue;
+            }
+            const std::string cache_key = ui_panel_cache_key(*prog, workspace, /*panel_preview=*/false);
+            const auto ce_it = ui_states_->cache.find(lp.id);
+            if (ce_it == ui_states_->cache.end() || ce_it->second.key != cache_key) continue;
+            const ResolvedUiProgram& resolved = ce_it->second.resolved;
+            if (resolved.foreign_review.has_value() || !resolved.refusal.ok()) continue;
+            const bool title_strip = !lp.tab;
+            const float band = panel_band_for(lp.id, r, title_strip, /*preview=*/false);
+            const ImRect content =
+                blueprint_panel_bands(r, L, title_strip, band, blueprint::Primitive::ui).content;
+            if (content.GetWidth() < 8.0f || content.GetHeight() < 8.0f) continue;
+            auto& provider = ui_states_->provider(lp.id);
+            provider.set_pixel_scale(fb_scale);
+            host_it->second->set_scene_provider(&provider);
+            auto input = make_panel_ui_frame_input(
+                lp.id, *prog, resolved, content, /*panel_preview=*/false, e.view.data.ui, title_strip);
+            host_it->second->kick_live(content.Min, content.Max, input, ui_look);
+        }
+    };
+    const auto has_ready_live_from = [&](std::size_t start) {
+        if (!ui_states_->live) return false;
+        for (std::size_t j = start; j < ui_indices.size(); ++j) {
+            if (panel_has_ready_or_queued(ui_indices[j])) return true;
+        }
+        return false;
+    };
+    bool kicked_siblings = false;
+    if (!defer_first_kick && !has_ready_live_from(0)) {
+        kick_live_ui_panels(0);
+        kicked_siblings = true;
+    }
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
+        if (!kicked_siblings && (!defer_first_kick || k > 0) && !has_ready_live_from(k)) {
+            kick_live_ui_panels(k);
+            kicked_siblings = true;
+        }
         bool panel_changed = false;
         bool panel_cursor_changed = false;
         const std::string& pid = layout_.panels[ui_indices[k]].id;
@@ -4654,6 +4987,76 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 needs_update = false;
                 pending_cursor_changed = false;
             }
+        }
+        if (!kicked_siblings && k + 1 < ui_indices.size() && !has_ready_live_from(k + 1)) {
+            kick_live_ui_panels(k + 1);
+            kicked_siblings = true;
+        }
+    }
+    if (pen) {
+        // Intake closes after every visible child has had its normal service
+        // pass. No replay, hit data or ordinary write changes before the vote.
+        const bool valid = pen->same_cursor(history_->cursor());
+        const bool followed = valid && apply_ui_cursor_writes(ui_states_->active_program_host(), pen->follow,
+                                                             history_, values_, events_);
+        pending_cursor_changed |= followed;
+        needs_update |= followed;
+        if (valid) pen->accept_input(followed);
+        else {
+            pen->invalidated = true;
+            pen->writes.clear();
+        }
+        pen->stage(placements);
+        auto apply = [&](const auto& writes) {
+            if (values_) needs_update |= apply_ui_state_writes(&shown, writes, values_, events_);
+            else for (const auto& write : writes) ui_states_->pending_writes.push_back(write);
+        };
+        apply(pen->writes);
+        bool pending = false;
+        // Stage all anchors first. Re-read display inputs after each earlier
+        // writer, in the same order in which the children received input.
+        for (auto index : ui_indices) {
+            const auto& lp = layout_.panels[index];
+            const auto& id = lp.id;
+            auto it = placements.find(id);
+            if (it == placements.end() || !it->second.active()) continue;
+            auto& place = it->second;
+            pending |= place.pending();
+            auto& out = ui_states_->outputs.at(id);
+            const auto& program = pen->bindings.programs.at(id);
+            caliper_ui::UiFrameInput now;
+            if (place.publishing()) {
+                now = make_panel_ui_frame_input(id, *shown.find_program(program), ui_states_->cache.at(id).resolved,
+                    ui_states_->last_draw_links.panel_content_rects.at(id), false, entries_.at(id).view.data.ui, !lp.tab);
+            }
+            place.commit(out, now);
+            note_panel(id, out.published ? PanelAnswer::answered :
+                           out.kept_last_good_frame ? PanelAnswer::held : PanelAnswer::waiting);
+            if (!out.published) continue;
+            bool changed = false;
+            apply_panel_output(id, program, entries_.at(id).view.data.ui, now, out, &changed, &pending_cursor_changed);
+            if (changed) {
+                ui_states_->last_draw_links.ui_writers.push_back(id);
+                needs_update = true;
+            }
+        }
+        if (!pending && pen->same_cursor(history_->cursor()) && history_->cursor().live) {
+            for (const auto& [id, place] : placements) {
+                if (!ui_states_->outputs.at(id).published) continue;
+                if (auto request = pen->submit(id))
+                    ui_states_->pending_commands.push_back({id, pen->bindings.programs.at(id),
+                        std::move(request->command), std::move(request->receipt)});
+            }
+        }
+        if (ui_states_->can_evaluate) {
+            const auto state = ui_states_snapshot(shown, values_);
+            std::vector<caliper_ui::UiStateWrite> status;
+            const bool updating = pen->updating() || pen->current != pen->wanted;
+            if (state.value("draw_evaluation", "") != pen->work_id())
+                status.push_back({"draw_evaluation", pen->work_id()});
+            if (state.value("draw_updating", false) != updating)
+                status.push_back({"draw_updating", updating});
+            apply(status);
         }
     }
     if (needs_update) {

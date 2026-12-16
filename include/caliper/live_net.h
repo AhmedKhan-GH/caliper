@@ -354,7 +354,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_LIMIT_RATE_HZ       240u         /* larger rates are clamped           */
 #define CALIPER_NET_MAX_QUEUED_EVENTS   256u         /* a producer drops the oldest beyond */
 #define CALIPER_NET_HANDSHAKE_TIMEOUT_MS 10000u
-#define CALIPER_NET_PING_INTERVAL_MS    10000u       /* ping after this long without input */
+#define CALIPER_NET_PING_INTERVAL_MS    10000u       /* idle ping interval and native viewer probe interval */
 #define CALIPER_NET_IDLE_TIMEOUT_MS     30000u       /* close after this long without input */
 /* 3.1 */
 #define CALIPER_NET_MAX_PARAMS          64u          /* parameters of a session            */
@@ -371,7 +371,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_DETAILS_TIMEOUT_MS  2000u        /* the script's details callback, at most */
 #define CALIPER_NET_REPLY_WAIT_MS       60000u       /* a hub answers an unanswered CONTROL timeout */
 #define CALIPER_NET_RELEASE_GRACE_MS    10000u       /* a paused run with no controller resumes */
-#define CALIPER_NET_ORDER_WAIT_MS       2000u        /* a run state waits this long for data, at most */
+#define CALIPER_NET_ORDER_WAIT_MS       2000u        /* producer wait for data before a pause */
 
 /* Item size in bytes of a CaliperNetDType, 0 for an unknown one. */
 static inline uint32_t caliper_net_dtype_size(int32_t dtype) {

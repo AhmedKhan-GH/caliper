@@ -76,9 +76,13 @@ def meta(slot, **kw):
 # ---------------------------------------------------------------------------
 def test_open_writes_session_file(root, tr):
     f = Path(tr.session_file)
-    assert f == root / "live" / f"{os.getpid()}.json"
     assert (f.stat().st_mode & 0o777) == 0o600
     d = json.loads(f.read_text())
+    if sys.platform.startswith("linux"):
+        assert f == root / "live" / f"session-{os.getpid()}-{tr.session}.json"
+        assert d["record_lock"] is True
+    else:
+        assert f == root / "live" / f"{os.getpid()}.json"
     assert d["protocol"] == live._ext().PROTOCOL_VERSION
     assert d["pid"] == os.getpid()
     assert d["session"] == tr.session
@@ -832,7 +836,18 @@ def test_cuda_close_in_a_fork_child_leaves_the_session(cuda_session, cuda_device
                 code = 0
             finally:
                 os._exit(code)
-    _, status = os.waitpid(pid, 0)
+    exited = None
+    try:
+        # Leave the child waitable until the parent reaps it below.
+        exited = wait_for(
+            lambda: os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT),
+            timeout=READER_GUARD_S,
+        )
+    finally:
+        if exited is None:
+            os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
+    assert exited is not None, "CUDA fork child did not exit before the hang guard"
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
     assert not cuda_session.closed
     frame = cpu_reader("kept")

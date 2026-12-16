@@ -16,8 +16,11 @@
 #include "live/live_source.h"
 
 #include <algorithm>
-#include <deque>
+#include <list>
+#include <map>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace caliper_live {
@@ -53,14 +56,6 @@ inline std::string scene_ignored(const caliper_net::wire::SceneUpdate& u,
     return "ignored in " + (u.path.empty() ? std::string("the root") : u.path) + " " + u.part + ": " + out;
 }
 
-// A scene view's queue, whether it waits for the scene's next state (a reset), and whether the
-// view will never be shown (Source::stop_scene), so that nothing is queued for it.
-struct SceneQueue {
-    std::deque<SceneItem> items;
-    bool resync = false;
-    bool stopped = false;
-};
-
 // Whether a clear of `c.path` reaches the entity at `path`.
 inline bool scene_clear_reaches(const caliper_net::wire::SceneClear& c, const std::string& path) {
     if (c.reset || c.path == path) return true;
@@ -90,66 +85,146 @@ inline bool scene_clear_covers(const caliper_net::wire::SceneClear& a, const cal
     return true;
 }
 
-// Queues `item`. True when the queue passed kSceneQueueMax and was emptied: the source then asks
-// the sender for the scene's state again (a SUBSCRIBE on the same sub), and the queue takes
-// nothing until that state's reset.
+// The list keeps arrival order and stable positions. Detach the indexes with
+// the list so that the frame thread releases them outside the receiver lock.
+struct SceneQueue {
+    using Items = std::list<SceneItem>;
+    using Position = Items::iterator;
+    using Paths = std::vector<std::string_view>;
+
+    struct Batch {
+        Items items;
+        std::multimap<std::string, Position> paths;  // updates and non-reset clears
+        std::map<Paths, Position> transforms[2];  // sorted paths into items, by layer
+        std::map<bool, Position> classes;
+
+        Batch() = default;
+        Batch(Batch&&) = default;
+        Batch& operator=(Batch&&) = default;
+    };
+
+    bool resync = false;
+    bool stopped = false;
+
+    const Items& items() const { return batch_.items; }
+    Batch take_items() { return std::exchange(batch_, Batch{}); }
+    void clear_items() { take_items(); }
+
+private:
+    Batch batch_;
+
+    void remove_targets(const caliper_net::wire::SceneClear& clear) {
+        namespace wire = caliper_net::wire;
+        auto remove = [&](auto first, auto end) {
+            while (first != end) {
+                const auto pos = first->second;
+                const auto* update = std::get_if<wire::SceneUpdate>(&pos->msg);
+                if (update ? scene_clear_removes(clear, *update)
+                           : scene_clear_covers(clear, std::get<wire::SceneClear>(pos->msg))) {
+                    batch_.items.erase(pos);
+                    first = batch_.paths.erase(first);
+                } else {
+                    ++first;
+                }
+            }
+        };
+        const auto exact = batch_.paths.equal_range(clear.path);
+        remove(exact.first, exact.second);
+        if (!clear.recursive) return;
+        // Descendants form a separate range. A sibling such as "arm-2" can
+        // sort between the exact path "arm" and its first child "arm/joint".
+        const std::string prefix = clear.path.empty() ? "" : clear.path + '/';
+        auto first = batch_.paths.lower_bound(prefix);
+        auto end = first;
+        while (end != batch_.paths.end() && end->first.compare(0, prefix.size(), prefix) == 0) ++end;
+        remove(first, end);
+    }
+
+    void replace_update(const caliper_net::wire::SceneUpdate& update, Position pos) {
+        const auto range = batch_.paths.equal_range(update.path);
+        for (auto it = range.first; it != range.second; ++it) {
+            const auto* old = std::get_if<caliper_net::wire::SceneUpdate>(&it->second->msg);
+            if (old && old->part == update.part && old->is_static == update.is_static) {
+                batch_.items.erase(it->second);
+                it->second = pos;
+                return;
+            }
+        }
+        batch_.paths.emplace_hint(range.second, update.path, pos);
+    }
+
+    void replace_transforms(const caliper_net::wire::SceneTransforms& msg, Position pos) {
+        Paths paths(msg.paths.begin(), msg.paths.end());
+        std::sort(paths.begin(), paths.end());
+        paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+        auto& layer = batch_.transforms[msg.is_static];
+        // All keys with the same sorted prefix are adjacent. Visit only
+        // prefixes that can be subsets of this batch (a set-trie query).
+        Paths next;
+        for (auto it = layer.begin(); it != layer.end();) {
+            const auto& prior = it->first;
+            auto part = prior.begin();
+            auto path = paths.begin();
+            for (; part != prior.end(); ++part) {
+                path = std::lower_bound(path, paths.end(), *part);
+                if (path == paths.end() || *path != *part) break;
+                ++path;
+            }
+            if (part == prior.end()) {
+                const auto old = it->second;
+                it = layer.erase(it);
+                batch_.items.erase(old);
+                continue;
+            }
+            // Skip every key with the missing path. If no path can replace
+            // it, advance the last matched path that has a successor.
+            while (path == paths.end() && part != prior.begin())
+                path = std::upper_bound(paths.begin(), paths.end(), *--part);
+            if (path == paths.end()) break;
+            next.assign(prior.begin(), part);
+            next.push_back(*path);
+            it = layer.lower_bound(next);
+        }
+        layer.emplace(std::move(paths), pos);
+    }
+
+    friend bool scene_queue_push(SceneQueue& sq, SceneItem item);
+};
+
+// True on overflow. The source asks for the state on the same subscription,
+// and the queue ignores everything until that state's reset.
 inline bool scene_queue_push(SceneQueue& sq, SceneItem item) {
     namespace wire = caliper_net::wire;
     if (sq.stopped) return false;
-    std::deque<SceneItem>& q = sq.items;
-    if (const auto* c = std::get_if<wire::SceneClear>(&item.msg)) {
-        if (c->reset) {
-            q.clear();
-            sq.resync = false;
-        } else if (!sq.resync) {
-            q.erase(std::remove_if(q.begin(), q.end(),
-                                   [&](const SceneItem& it) {
-                                       if (const auto* qu = std::get_if<wire::SceneUpdate>(&it.msg))
-                                           return scene_clear_removes(*c, *qu);
-                                       const auto* qc = std::get_if<wire::SceneClear>(&it.msg);
-                                       return qc && scene_clear_covers(*c, *qc);
-                                   }),
-                    q.end());
-        }
-    } else if (const auto* u = std::get_if<wire::SceneUpdate>(&item.msg)) {
-        if (!sq.resync)
-            for (auto it = q.begin(); it != q.end(); ++it) {
-                const auto* qu = std::get_if<wire::SceneUpdate>(&it->msg);
-                if (qu && qu->path == u->path && qu->part == u->part && qu->is_static == u->is_static) {
-                    q.erase(it);   // at most one: the queue holds one update per part and layer
-                    break;
-                }
-            }
-    } else if (const auto* t = std::get_if<wire::SceneTransforms>(&item.msg)) {
-        // A queued message of the same layer whose every path the new one sets again.
-        if (!sq.resync)
-            q.erase(std::remove_if(q.begin(), q.end(),
-                                   [&](const SceneItem& it) {
-                                       const auto* qt = std::get_if<wire::SceneTransforms>(&it.msg);
-                                       if (!qt || qt->is_static != t->is_static) return false;
-                                       for (const std::string& p : qt->paths)
-                                           if (std::find(t->paths.begin(), t->paths.end(), p) == t->paths.end())
-                                               return false;
-                                       return true;
-                                   }),
-                    q.end());
-    } else if (const auto* c = std::get_if<wire::SceneClasses>(&item.msg)) {
-        // A class table is replaced whole: a queued one of the same layer goes.
-        if (!sq.resync)
-            q.erase(std::remove_if(q.begin(), q.end(),
-                                   [&](const SceneItem& it) {
-                                       const auto* qc = std::get_if<wire::SceneClasses>(&it.msg);
-                                       return qc && qc->is_static == c->is_static;
-                                   }),
-                    q.end());
-    } else if (!q.empty()) {
-        const auto* last = std::get_if<std::string>(&q.back().msg);
-        if (last && *last == std::get<std::string>(item.msg)) return false;
+    if (const auto* clear = std::get_if<wire::SceneClear>(&item.msg); clear && clear->reset) {
+        sq.clear_items();
+        sq.resync = false;
     }
-    if (sq.resync) return false;   // waiting for the scene's next state
-    q.push_back(std::move(item));
+    if (sq.resync) return false;
+    auto& q = sq.batch_.items;
+    if (const auto* note = std::get_if<std::string>(&item.msg); note && !q.empty()) {
+        const auto* last = std::get_if<std::string>(&q.back().msg);
+        if (last && *last == *note) return false;
+    }
+
+    const auto pos = q.insert(q.end(), std::move(item));
+    if (const auto* c = std::get_if<wire::SceneClear>(&pos->msg)) {
+        if (!c->reset) {
+            sq.remove_targets(*c);
+            sq.batch_.paths.emplace(c->path, pos);
+        }
+    } else if (const auto* u = std::get_if<wire::SceneUpdate>(&pos->msg)) {
+        sq.replace_update(*u, pos);
+    } else if (const auto* t = std::get_if<wire::SceneTransforms>(&pos->msg)) {
+        sq.replace_transforms(*t, pos);
+    } else if (const auto* c = std::get_if<wire::SceneClasses>(&pos->msg)) {
+        const auto previous = sq.batch_.classes.find(c->is_static);
+        if (previous != sq.batch_.classes.end()) q.erase(previous->second);
+        sq.batch_.classes[c->is_static] = pos;
+    }
+
     if (q.size() <= kSceneQueueMax) return false;
-    q.clear();
+    sq.clear_items();
     sq.resync = true;
     return true;
 }

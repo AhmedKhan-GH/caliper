@@ -273,6 +273,10 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         return !failed_ && !ended_ && (attached_ || !ever_attached_);
     }
+    std::optional<double> rtt_ms() const override {
+        std::lock_guard<std::mutex> g(mu_);
+        return connected_ && !ended_ ? rtt_ms_ : std::nullopt;
+    }
     void heartbeat() override {}   // the stream needs none: PING and PONG keep it alive
 
     bool sync(std::vector<SourceView>* views) override {
@@ -636,13 +640,13 @@ public:
     bool take_scene(uint64_t key, std::vector<SceneItem>* out) override {
         NetView* v = find(key);
         if (!v || v->kind != CALIPER_NET_KIND_SCENE) return false;
-        std::deque<SceneItem> got;
+        SceneQueue::Batch got;
         {
             std::lock_guard<std::mutex> g(mu_);
-            if (v->scene.items.empty()) return false;
-            got.swap(v->scene.items);
+            if (v->scene.items().empty()) return false;
+            got = v->scene.take_items();
         }
-        for (auto& it : got) out->push_back(std::move(it));
+        for (auto& it : got.items) out->push_back(std::move(it));
         return true;
     }
 
@@ -651,7 +655,7 @@ public:
         if (!v || v->kind != CALIPER_NET_KIND_SCENE) return;
         {
             std::lock_guard<std::mutex> g(mu_);
-            v->scene.items.clear();
+            v->scene.clear_items();
             v->scene.stopped = true;
         }
         Outgoing o;
@@ -866,12 +870,13 @@ private:
         std::string err;
         welcomed_ = false;
         attach_sent_ = false;
+        ping_sent_ns_ = 0;
         session_id_.clear();
         by_sub_.clear();
         for (auto& v : views_snapshot()) v->subscribed = false;
         if (!client_->connect(url_.ws_url, &err)) return fail_final("cannot connect to " + url_.display + ": " + err);
         bool open = false;
-        uint64_t hello_ms = 0, ping_ms = 0;
+        uint64_t hello_ms = 0, next_ping_ms = 0;
         while (!stop_) {
             std::vector<caliper_net::Event> events = client_->poll(kPollMs);
             for (auto& e : events) {
@@ -927,9 +932,11 @@ private:
                 if (idle > CALIPER_NET_IDLE_TIMEOUT_MS) {
                     set_problem("nothing received for " + std::to_string(CALIPER_NET_IDLE_TIMEOUT_MS / 1000) + " s");
                     client_->close(CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
-                } else if (idle > CALIPER_NET_PING_INTERVAL_MS && now - ping_ms > CALIPER_NET_PING_INTERVAL_MS) {
-                    ping_ms = now;
-                    send(wire::Ping{++ping_nonce_});
+                } else if (now >= next_ping_ms) {
+                    // RFC 2681 section 2.6: time a request and its matching reply with the source clock.
+                    next_ping_ms = now + CALIPER_NET_PING_INTERVAL_MS;
+                    const uint64_t sent = now_ns();
+                    ping_sent_ns_ = send(wire::Ping{++ping_nonce_}) ? sent : 0;
                 }
             }
         }
@@ -964,6 +971,7 @@ private:
             std::lock_guard<std::mutex> g(mu_);
             connected_ = false;
             attached_ = false;
+            rtt_ms_.reset();
         }
         ControlReply closed;
         closed.op = CALIPER_NET_OP_INTERPRET;
@@ -1068,8 +1076,14 @@ private:
         else if (auto* q = std::get_if<wire::Series>(&m)) on_series(*q);
         else if (auto* vr = std::get_if<wire::ViewReply>(&m)) on_view_reply(*vr);
         else if (auto* pi = std::get_if<wire::Ping>(&m)) send(wire::Pong{pi->nonce});
-        else if (std::holds_alternative<wire::Pong>(m)) {}
-        else if (auto* er = std::get_if<wire::Error>(&m)) on_error(*er);
+        else if (auto* po = std::get_if<wire::Pong>(&m)) {
+            if (ping_sent_ns_ && po->nonce == ping_nonce_) {
+                const uint64_t received = now_ns();
+                std::lock_guard<std::mutex> g(mu_);
+                rtt_ms_ = (double)(received - ping_sent_ns_) * 1e-6;
+                ping_sent_ns_ = 0;
+            }
+        } else if (auto* er = std::get_if<wire::Error>(&m)) on_error(*er);
         else if (auto* b = std::get_if<wire::Bye>(&m)) on_bye(*b);
         else if (std::holds_alternative<wire::Unknown>(m)) {}
         else if (auto* c = std::get_if<wire::Controls>(&m)) on_controls(*c);
@@ -1912,6 +1926,7 @@ private:
     uint64_t views_gen_ CALIPER_GUARDED_BY(mu_) = 0;
     std::string label_ CALIPER_GUARDED_BY(mu_), script_ CALIPER_GUARDED_BY(mu_), problem_ CALIPER_GUARDED_BY(mu_);
     uint64_t start_ms_ CALIPER_GUARDED_BY(mu_) = 0;
+    std::optional<double> rtt_ms_ CALIPER_GUARDED_BY(mu_);
     int32_t pid_ CALIPER_GUARDED_BY(mu_) = 0;
     bool connected_ CALIPER_GUARDED_BY(mu_) = false, attached_ CALIPER_GUARDED_BY(mu_) = false,
          ever_attached_ CALIPER_GUARDED_BY(mu_) = false, ended_ CALIPER_GUARDED_BY(mu_) = false,
@@ -1959,6 +1974,7 @@ private:
     std::string bye_reason_;
     bool welcomed_ = false, attach_sent_ = false, session_seen_on_connection_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, ping_nonce_ = 0;
+    uint64_t ping_sent_ns_ = 0;
     uint64_t next_key_ = 1;
 };
 

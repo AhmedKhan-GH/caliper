@@ -114,10 +114,15 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     std::vector<VkExtensionProperties> extensions(n);
     r = vkEnumerateDeviceExtensionProperties(d->physical, nullptr, &n, extensions.data());
     if (r != VK_SUCCESS) return reject("Vulkan could not enumerate device extensions.", r);
-    bool found = false;
-    for (uint32_t i = 0; i < n; ++i)
-        if (!std::strcmp(extensions[i].extensionName, host)) found = true;
-    if (!found) return reject("The matched device lacks VK_EXT_external_memory_host.");
+    const auto supports = [&](const char* name) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (!std::strcmp(extensions[i].extensionName, name)) return true;
+        return false;
+    };
+    if (!supports(host)) return reject("The matched device lacks VK_EXT_external_memory_host.");
+    const char* enabled[] = {host, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+                             VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
+    d->external_fd = supports(enabled[1]) && supports(enabled[2]);
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT alignment{};
     alignment.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
     VkPhysicalDeviceProperties2 props{};
@@ -142,8 +147,8 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     create.queueCreateInfoCount = 1;
     create.pQueueCreateInfos = &queue;
-    create.enabledExtensionCount = 1;
-    create.ppEnabledExtensionNames = &host;
+    create.enabledExtensionCount = d->external_fd ? 3 : 1;
+    create.ppEnabledExtensionNames = enabled;
     r = vkCreateDevice(d->physical, &create, nullptr, &d->device);
     if (r != VK_SUCCESS) return reject("Vulkan could not create the matched compute device.", r);
     volkLoadDeviceTable(&d->vk, d->device);
@@ -177,6 +182,21 @@ VulkanBuffer::~VulkanBuffer() {
 
 bool VulkanDevice::allocate(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage, std::string* error) {
     return make_buffer(out, bytes, usage, nullptr, error);
+}
+
+bool VulkanDevice::retain_buffer(VulkanBuffer& out, const ExternalBuffer& ext, std::string* error) {
+    if (ext.kind != ExternalKind::VulkanBuffer || !ext.handle || !ext.owner || ext.transient ||
+        !ext.read_only || ext.usage != kStorage)
+        return fail(error, "Vulkan needs a retained read-only storage buffer.");
+    const auto& view = *static_cast<const VulkanBufferView*>(ext.handle);
+    if (!view.buffer || view.device != device || !view.bytes || ext.size != view.bytes)
+        return fail(error, "The retained buffer has a different Vulkan device or size.");
+    VulkanBuffer borrowed;
+    borrowed.owner_ = ext.owner;
+    borrowed.buffer = view.buffer;
+    borrowed.size = view.bytes;
+    out = std::move(borrowed);
+    return true;
 }
 
 bool VulkanDevice::import_host(VulkanBuffer& out, const ExternalBuffer& ext, std::string* error) {

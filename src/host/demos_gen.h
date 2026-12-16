@@ -172,7 +172,7 @@ inline constexpr DemoDef kDemos[] = {
         "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and a LoRA fine-tune.",
         "",
         "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
-        "9ed1b974f305408330ace30eeb30dd503495d9da",
+        "5d9c1b976618e7c845c1b0a914e14e62df01f8c1",
         "b8f42403b",
         "3.12",
         "Apache-2.0",

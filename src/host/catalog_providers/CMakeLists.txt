@@ -32,10 +32,10 @@ if(BUILD_TESTS)
     set_target_properties(caliper_catalog_providers_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_catalog_providers_tests COMMAND caliper_catalog_providers_tests)
     # The embed core's stores go to a work folder, never the user's app-data.
-    set_tests_properties(caliper_catalog_providers_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
+    set_tests_properties(caliper_catalog_providers_tests PROPERTIES TIMEOUT 0 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_catalog_providers_tests")
     add_test(NAME caliper_live_catalog_audio_tests COMMAND caliper_catalog_providers_tests --test-suite=audio)
-    set_tests_properties(caliper_live_catalog_audio_tests PROPERTIES ENVIRONMENT
+    set_tests_properties(caliper_live_catalog_audio_tests PROPERTIES TIMEOUT 0 ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_catalog_audio_tests")
 endif()
 

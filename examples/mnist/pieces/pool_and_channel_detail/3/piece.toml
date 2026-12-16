@@ -1,0 +1,7 @@
+name = "pool_and_channel_detail"
+version = 3
+description = "Full-resolution pool1 (64x12x12) mosaic paired with full-resolution selected channel and conv1 3x3 filter inspector"
+hash = "sha256:0e1bd2297855f9c96f8976d4a6efa9ff316be29fcbed89a88e41ab8342f9abee"
+
+[ui]
+frame_ms = 10

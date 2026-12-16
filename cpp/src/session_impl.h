@@ -206,15 +206,26 @@ private:
     bool local_cuda(const TensorView& input) const;
 #endif
 
-    // The identity of one publication call: the generation of the local
-    // session and the epoch of the view (0 while no record exists). A call
-    // reads it in its first block under mu_. A later block of the call
-    // continues only while both values still match. Thus a call that waited
-    // outside the lock cannot publish to a reopened session or to a view that
-    // was removed or offered again.
+    // A call can publish only while the local session generation and the view
+    // epoch match the values it read before it prepared the input.
     struct CallEpoch {
         uint64_t local = 0;
         uint64_t view = 0;
+    };
+    struct InitialView {
+        uint64_t epoch = 0;
+        size_t callers = 0;
+    };
+    // First calls share an epoch while they prepare inputs for an absent view.
+    // The first call to declare the view gives it this epoch. remove() cancels
+    // the epoch even if there is no record yet.
+    struct InitialViewCall {
+        SessionImpl& session;
+        const std::string& name;
+        uint64_t epoch = 0;
+
+        CallEpoch capture_locked(const ViewRecord* view);
+        ~InitialViewCall();
     };
     CallEpoch call_epoch_locked(const std::string& name) const;
     bool call_current_locked(const std::string& name, const CallEpoch& call) const;
@@ -287,6 +298,7 @@ private:
     uint64_t next_split_version_ = 1;
 
     std::map<std::string, ViewRecord> views_;
+    std::map<std::string, InitialView> initial_views_;
     std::vector<std::string> view_order_;
     std::map<int64_t, GroupRecord> groups_;
     std::map<std::pair<std::string, std::string>, int64_t> group_by_key_;

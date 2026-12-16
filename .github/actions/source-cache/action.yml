@@ -40,7 +40,7 @@ runs:
       run: ls -1 "$CALIPER_SOURCE_CACHE_DIR" | sort > "$RUNNER_TEMP/caliper-sources.before"
     # An archive that a failed download left half written must not enter the cache. tar reads the whole archive, and
     # a bad one is removed here, then CMake downloads it again next time.
-    - if: ${{ inputs.mode == 'save' && !cancelled() }}
+    - if: ${{ inputs.mode == 'save' && success() }}
       id: check
       shell: bash
       run: |
@@ -56,7 +56,9 @@ runs:
         else
           echo "changed=false" >> "$GITHUB_OUTPUT"
         fi
-    - if: ${{ inputs.mode == 'save' && !cancelled() && steps.check.outputs.changed == 'true' }}
+    - if: >-
+        ${{ inputs.mode == 'save' && success() && steps.check.outputs.changed == 'true' &&
+            github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/caliper-sources

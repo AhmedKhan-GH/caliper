@@ -359,7 +359,9 @@ TEST_CASE("events: closing the session wakes a held wait_for_events and waits fo
         });
         while (s->events().waiting() == 0) std::this_thread::yield();   // the wait is held
         s->close();
-        REQUIRE(held.wait_for(std::chrono::seconds(0)) == std::future_status::ready);   // close() waited for it
+        CHECK(s->events().waiting() == 0);   // close() waited for the wait to leave the ring
+        // close() returns once ~EventWaitHold() runs, and std::async makes the future ready only
+        // after wait_for_events returns, which can be later. The test waits for that result.
         got = held.get();
     }
     CHECK_FALSE(got->ok);

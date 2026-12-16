@@ -24,7 +24,7 @@ Local attachment uses shared memory on macOS Metal, while in-process windows and
 
 ## Session List
 
-Every local live session creates a file `live/<pid>.json` inside the Caliper data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder defaults to the app-data folder and follows `$CALIPER_DATA_DIR` when set. Session tokens take the form `clp-41222-9f03ab`.
+A local producer writes a JSON file in the `live/` directory of the Caliper data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder defaults to the app-data folder and follows `$CALIPER_DATA_DIR` when set. Session tokens take the form `clp-41222-9f03ab`.
 
 ```sh
 ls ~/Library/Application\ Support/Caliper/live/
@@ -39,14 +39,14 @@ for entry in live.list_sessions():
     print(entry["pid"], entry["script"], entry["session"], entry["view_count"])
 ```
 
-Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Listing sessions removes stale entries from exited scripts ([Live Sessions](live-streaming.md#session-end)).
+Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Use `path` to find the file. Two Linux sessions can report the same PID. When the PID matches more than one session, select a row or use the session token. The viewer skips records from a different `/dev/shm` mount and leaves them for a viewer that can check the owner.
 
 ## Caliper App Attachment
 
-1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach Session` in the Projects section.
-2. Highlight a live session or stream row with the arrow keys and press Enter, or click `⏎ Attach`.
+1. On the Caliper App landing screen, click **Attach Session** in Projects or press F4.
+2. Highlight a live session or stream row with the arrow keys and press Enter, or click **Attach**.
 
-The Sessions section lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
+The Sessions section lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with **Attach** disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
 
 To attach automatically at app launch, set `CALIPER_AUTOATTACH=<pid>`:
 
@@ -107,9 +107,9 @@ Because Jupyter delivers widget traits between cell executions, `emb_w.selection
 
 ## Detachment
 
-Press `⌘D Detach` on the Caliper App live page or click **Detach** in Caliper Viewer. Detachment drops views, releases shared-memory slot claims, clears the heartbeat, or closes the stream socket. The training script stops snapshots at once and continues training.
+Click **Detach** on the Caliper App live page or in Caliper Viewer. In Caliper App, you can also press ⌘D or Ctrl+D. Detachment drops views, releases shared-memory slot claims, clears the heartbeat, or closes the stream socket. The training script stops snapshots at once and continues training.
 
-In Caliper App, `esc Home` keeps the session attached while you inspect blueprints or Instruments, and `F5 Live page` returns to the views. Attaching another session detaches the current one. Series views keep prior values across detach and reattach, but values logged while no viewer attaches are not recorded on shared-memory sessions.
+In Caliper App, **Home** or Esc leaves the live page and keeps the session attached. Click **Live Page** or press F5 to return. Attaching another session detaches the current one. Series views keep prior values across detach and reattach, but values logged while no viewer attaches are not recorded on shared-memory sessions.
 
 ## Troubleshooting
 

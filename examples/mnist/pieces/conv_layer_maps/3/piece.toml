@@ -1,0 +1,7 @@
+name = "conv_layer_maps"
+version = 3
+description = "Stacked full-width conv1 (16x2) and conv2 (16x4) feature map mosaics with exact sparsity and click selection"
+hash = "sha256:520527993219fdfe2f8db824f7860acda8e012c37bcae48fa1cf759732d95e25"
+
+[ui]
+frame_ms = 12

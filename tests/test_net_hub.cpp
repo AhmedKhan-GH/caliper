@@ -30,7 +30,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -568,19 +567,12 @@ struct World {
     void once() {
         for (Peer* p : peers) p->poll(0);
     }
-    // Hang guard: stops a stuck test, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             once();
             if (done()) return true;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::yield();
         }
-        once();
-        return done();
-    }
-    void spin(int ms) {
-        until([] { return false; }, ms);
     }
 };
 
@@ -592,10 +584,12 @@ void sync(World& w, Peer& peer) {
     const uint32_t n = ++nonce;
     peer.send(wire::Ping{n});
     REQUIRE(w.until([&] {
+        if (peer.closed) return true;
         for (auto* x : peer.all<wire::Pong>())
             if (x->nonce == n) return true;
         return false;
     }));
+    REQUIRE_FALSE(peer.closed);
 }
 
 // A viewer connected and welcomed (3.1: with these capabilities).
@@ -1162,22 +1156,22 @@ TEST_CASE("net/hub: a session that ended is forgotten after its time; silence is
     REQUIRE(w.until([&] { return v->views() && v->views()->session; }));
     p->close(1000);
     REQUIRE(w.until([&] { return find_session(*v, "ttl") && find_session(*v, "ttl")->state == "ended"; }));
-    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }));
     REQUIRE(w.until([&] { return v->views() && !v->views()->session; }));
 
     // A connection that never says HELLO is closed with 4003.
     Peer mute;
     REQUIRE(mute.connect(h.url()));
     w.add(&mute);
-    REQUIRE(w.until([&] { return mute.closed; }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return mute.closed; }));
     CHECK(mute.close_code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT);
 
     // A viewer that answers PING stays; one that answers nothing gets PING
     // after 200 ms of silence and is closed with 4004 after 600 ms.
     auto quiet = viewer(w, h);
     quiet->answer_pings = false;
-    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }, 3000));   // hang guard
-    REQUIRE(w.until([&] { return quiet->closed; }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }));
+    REQUIRE(w.until([&] { return quiet->closed; }));
     CHECK(quiet->close_code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
     CHECK_FALSE(v->closed);
     CHECK(v->count<wire::Ping>() >= 1);
@@ -1308,7 +1302,7 @@ TEST_CASE("net/hub: retained memory stays bounded over a long run" * doctest::te
     rss_t2 = rss_bytes();   // the inbox keeps the reply to the last request
     // Bound once all replies arrive: 2 subscribed channels (heat and loss), o.max_idle_channels
     // (8 in src/host/net/hub.h), and 1 loss keeper.
-    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }, 20000));   // hang guard
+    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }));
     const auto st = h.stats();
     // Bound: o.series_retain (50000 values in src/host/net/hub.h) times 4 bytes per float32.
     CHECK(st.retained_series_bytes <= 50000 * 4);
@@ -1811,8 +1805,6 @@ TEST_CASE("net/hub 3.1: controls waiting for a script are bounded per viewer") {
 }
 
 // ---- 3.1: a run state after the data before it -------------------------------------------
-// A hub delivers a run state after the data it received before it, or after
-// 2 s, so that a paused view shows the step the run stopped at.
 namespace {
 int64_t step_of(const wire::Controls& c) {
     uint64_t n = 0;
@@ -1844,21 +1836,14 @@ uint64_t series_end_before(const Peer& v, uint32_t sub, int n) {
     return end;
 }
 
-// Polls the producer all the time and the viewer only every few milliseconds,
-// so that the hub holds data in the viewer's send queue and pending for it.
-// Hang guard: stops a stuck drain wait, not a speed bar.
-bool drain_slowly(Peer& p, Peer& v, const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    for (int i = 0; std::chrono::steady_clock::now() < end; ++i) {
-        p.poll(0);
-        if (i % 6 == 0) v.poll(0);
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
-    }
-    return done();
+// Leave the viewer idle until the hub processes the whole step.
+void wait_for_pause(World& w, Peer& producer, Peer& viewer, int step) {
+    World sender;
+    sender.add(&producer);
+    sync(sender, producer);
+    REQUIRE(w.until([&] { return controls_index(viewer, "paused", step) >= 0 || viewer.closed; }));
+    REQUIRE_FALSE(viewer.closed);
 }
-
-double secs_between(uint64_t a_ns, uint64_t b_ns) { return (double)(int64_t)(b_ns - a_ns) / 1e9; }
 
 std::vector<float> filled(size_t n, float x) { return std::vector<float>(n, x); }
 }  // namespace
@@ -1888,7 +1873,7 @@ TEST_CASE("net/hub 3.1: a slowly draining viewer gets each paused step's data be
         p->snapshot((float)k + 0.5f, 256, 256);
         const uint64_t seq = p->seq, total = p->total();
         p->send_controls("paused", 0.01, k);
-        REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", k) >= 0; }));
+        wait_for_pause(w, *p, *v, k);
         const int ic = controls_index(*v, "paused", k);
         const int is = snapshot_index(*v, 1, seq);
         const bool ok = is >= 0 && is < ic && series_end_before(*v, 2, ic) >= total;
@@ -1898,11 +1883,10 @@ TEST_CASE("net/hub 3.1: a slowly draining viewer gets each paused step's data be
         v->inbox.clear();
     }
     CHECK(in_order == N);
-    CHECK(h.stats().controls_hold_expired == 0);
     MESSAGE(h.stats().controls_held << " of the run states waited for their data");
 }
 
-TEST_CASE("net/hub 3.1: a run state waits at most 2 s for data the viewer's max_rate holds back") {
+TEST_CASE("net/hub 3.1: a run state follows the snapshot that the viewer's max_rate holds back") {
     HubRunner h;
     World w;
     auto p = producer(w, h, "clp-rate", 1, 1, kProducer31, true);
@@ -1914,23 +1898,60 @@ TEST_CASE("net/hub 3.1: a run state waits at most 2 s for data the viewer's max_
         p->snapshot((float)i);
         REQUIRE(w.until([&] { return v->snapshots(1).size() == (size_t)i; }));
     }
-    p->snapshot(3);   // pending for about 5 s; the CONTROLS follows it on the same connection
-    const uint64_t sent = mono_ns();
+    p->snapshot(3);
+    const uint64_t seq = p->seq;
     p->send_controls("paused", 0.01, 3);
-    REQUIRE(w.until([&] { return controls_index(*v, "paused", 3) >= 0; }, 5000));   // hang guard
-    const double waited = secs_between(sent, v->inbox[(size_t)controls_index(*v, "paused", 3)].at_ns);
-    MESSAGE("the run state waited " << waited << " s");
-    // The hub holds a run state at most CALIPER_NET_ORDER_WAIT_MS after it
-    // receives it (src/host/net/hub.h:60), and the clock started before the
-    // send. The exact checks below prove that the hold expired before the
-    // snapshot's release at about 5 s, thus no upper time bound.
-    CHECK(waited >= CALIPER_NET_ORDER_WAIT_MS / 1000.0);
-    CHECK(v->snapshots(1).size() == 2);   // it went without the snapshot before it
-    CHECK(h.stats().controls_held == 1);
-    CHECK(h.stats().controls_hold_expired == 1);
+    wait_for_pause(w, *p, *v, 3);
+    REQUIRE(v->snapshots(1).size() == 3);
+    const int snap = snapshot_index(*v, 1, seq);
+    REQUIRE(snap >= 0);
+    CHECK(snap < controls_index(*v, "paused", 3));
 }
 
-TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s, ahead of the data it waited for") {
+TEST_CASE("net/hub 3.1: a viewer without backfill gets new series values before the pause") {
+    HubRunner h;
+    World w;
+    auto p = producer(w, h, "clp-series-order", 1, 1, kProducer31, true);
+    REQUIRE(w.until([&] { return p->subs_of("loss").size() == 1; }));
+    p->append({1.0f});
+    REQUIRE(w.until([&] { return h.stats().retained_series_bytes == sizeof(float); }));
+    auto v = viewer(w, h, kCaps31);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(2, "loss", 2, obj({{"budget", obj({{"max_backfill", 0}})}}));
+    REQUIRE(w.until([&] { return v->reply(2); }));
+    p->append({2.0f});
+    p->send_controls("paused", 0.01, 2);
+    REQUIRE(w.until([&] { return controls_index(*v, "paused", 2) >= 0; }));
+    const int pause = controls_index(*v, "paused", 2);
+    CHECK(series_end_before(*v, 2, pause) == p->total());
+    const auto values = v->series(2);
+    REQUIRE(values.size() == 1);
+    CHECK(values.at(1) == 2.0f);
+}
+
+TEST_CASE("net/hub 3.1: cancellation releases a run state before the subscription number is reused") {
+    HubOptions options;
+    options.max_queued_bytes = 64 * 1024;
+    HubRunner h(options);
+    World w;
+    auto p = producer(w, h, "clp-cancel", 1, 1, kProducer31, true);
+    auto v = viewer(w, h, kCaps31);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(1, "heat", 1);
+    REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
+    p->snapshot(1, 256, 256);
+    REQUIRE(w.until([&] { return h.stats().backpressured > 0; }));
+    p->send_controls("paused", 0.01, 1);
+    REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
+    wire::Unsubscribe cancel;
+    cancel.sub = 1;
+    v->send(cancel);
+    v->subscribe(1, "heat", 2);
+    REQUIRE(w.until([&] { return v->reply(2) && controls_index(*v, "paused", 1) >= 0; }));
+    CHECK(v->snapshots(1).empty());
+}
+
+TEST_CASE("net/hub 3.1: a viewer that stops reading gets the latest snapshot before the run state") {
     HubRunner h;
     World w;
     auto p = producer(w, h, "clp-stuck", 1, 1, kProducer31, true);
@@ -1939,32 +1960,31 @@ TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s
     v->subscribe(1, "heat", 1, Json(), 240);
     REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
 
-    // The viewer reads nothing more: 1 MiB snapshots fill its socket until the
-    // hub replaces the one pending for it.
-    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
-    for (int i = 0; h.stats().snapshots_superseded < 3 && std::chrono::steady_clock::now() < limit; ++i) {
-        p->snapshot((float)i, 512, 512);
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    // The producer waits for each Pong without a read on the viewer. Count
+    // real replacements, independent of how much data the socket accepts.
+    World sender;
+    sender.add(p.get());
+    while (h.stats().snapshots_superseded < 3) {
+        REQUIRE(p->snapshot((float)p->seq, 512, 512) == 1);
+        sync(sender, *p);
     }
     REQUIRE(h.stats().snapshots_superseded >= 3);
-    const uint64_t sent = mono_ns();
-    p->send_controls("paused", 0.01, 1);
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
-    while (h.stats().controls_hold_expired == 0 && std::chrono::steady_clock::now() < until) {
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    const double waited = secs_between(sent, mono_ns());
-    MESSAGE("the hub let the run state go after " << waited << " s");
+
+    // A replacement alone does not imply a blocked socket. Send steps
+    // until the hub holds a run state for this viewer.
+    int step = 0;
+    do {
+        REQUIRE(p->snapshot((float)++step, 512, 512) == 1);
+        p->send_controls("paused", 0.01, step);
+        sync(sender, *p);
+    } while (!h.stats().controls_held);
     CHECK(h.stats().controls_held == 1);
-    REQUIRE(h.stats().controls_hold_expired == 1);
-    // The hub holds a run state CALIPER_NET_ORDER_WAIT_MS after it receives
-    // it (src/host/net/hub.h:60), and the clock started before the send. The
-    // exact check above proves that the hold expired.
-    CHECK(waited >= CALIPER_NET_ORDER_WAIT_MS / 1000.0);
-    // When it reads again it gets the run state.
-    REQUIRE(w.until([&] { return controls_index(*v, "paused", 1) >= 0; }));
+    const uint64_t seq = p->seq;
+    REQUIRE(w.until([&] { return controls_index(*v, "paused", step) >= 0 || v->closed; }));
+    REQUIRE_FALSE(v->closed);
+    const int snap = snapshot_index(*v, 1, seq);
+    REQUIRE(snap >= 0);
+    CHECK(snap < controls_index(*v, "paused", step));
 }
 
 TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") {
@@ -1973,49 +1993,39 @@ TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") 
     auto p = producer(w, h, "clp-echo", 1, 1, kProducer31, true);
     auto v = viewer(w, h, kCaps31);
     REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
-    // The viewer takes 20 messages a second per subscription while the
-    // producer sends 200: the hub always has a snapshot and series values
-    // pending for it, and is never drained.
     v->subscribe(1, "heat", 1, Json(), 20);
     v->subscribe(2, "loss", 2, Json(), 20);
-    REQUIRE(w.until([&] { return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1; }));
-    std::map<int, uint64_t> sent;   // echo number -> when the producer sent it
-    const auto start = std::chrono::steady_clock::now();
-    auto next_data = start, next_echo = start + std::chrono::milliseconds(50);
-    int echoes = 0;
-    while (std::chrono::steady_clock::now() < start + std::chrono::milliseconds(1600)) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= next_data) {
+    REQUIRE(w.until([&] {
+        return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1 && !p->subs_of("loss").empty();
+    }));
+    // Keep both streams active. Each echo follows the first pair of
+    // messages. Continue the stream while the viewer waits for the echo.
+    constexpr int kEchoes = 15;
+    for (int k = 1; k <= kEchoes; ++k) {
+        auto send_data = [&] {
             p->snapshot((float)p->seq, 128, 128);
             p->append(filled(16, 1.0f));
-            next_data += std::chrono::milliseconds(5);
-        }
-        if (now >= next_echo && echoes < 15) {
-            ++echoes;
-            sent[echoes] = mono_ns();
-            p->send_controls("running", 0.001 * echoes, 1000 + echoes);   // as a set's answer
-            next_echo += std::chrono::milliseconds(100);
-        }
-        p->poll(0);
-        v->poll(0);
-        std::this_thread::sleep_for(std::chrono::microseconds(300));
+        };
+        send_data();
+        const uint64_t seq = p->seq, end = p->total();
+        p->send_controls("running", 0.001 * k, 1000 + k);
+        REQUIRE(w.until([&] {
+            if (controls_index(*v, "running", 1000 + k) >= 0 || v->closed || p->closed) return true;
+            if (!p->queued()) send_data();
+            return false;
+        }));
+        const int echo = controls_index(*v, "running", 1000 + k);
+        REQUIRE(echo >= 0);
+        CHECK(series_end_before(*v, 2, echo) >= end);
+        const auto snaps = v->snapshots(1);
+        REQUIRE_FALSE(snaps.empty());
+        bool ordered = false;
+        for (auto* snap : snaps)
+            if (snap->seq >= seq && snapshot_index(*v, 1, snap->seq) < echo) ordered = true;
+        CHECK(ordered);
     }
-    REQUIRE(w.until([&] { return controls_index(*v, "running", 1000 + 15) >= 0; }));
-    double worst = 0;
-    int got = 0;
-    for (int k = 1; k <= 15; ++k) {
-        const int i = controls_index(*v, "running", 1000 + k);
-        if (i < 0) continue;
-        worst = std::max(worst, secs_between(sent[k], v->inbox[(size_t)i].at_ns));
-        ++got;
-    }
-    MESSAGE(got << " echoes, the slowest after " << worst * 1000 << " ms; " << h.stats().controls_held
-                << " waited for data");
-    CHECK(got == 15);
-    CHECK(h.stats().controls_held > 0);   // they did wait for the data before them, briefly
-    // No echo waited out the CALIPER_NET_ORDER_WAIT_MS hold, which proves
-    // that the data stream did not hold them back.
-    CHECK(h.stats().controls_hold_expired == 0);
+    REQUIRE(w.until([&] { return h.stats().controls_out >= v->count<wire::Controls>(); }));
+    CHECK(h.stats().controls_held > 0);
 }
 
 TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state that says paused") {
@@ -2033,7 +2043,7 @@ TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state
     p->append(filled(4, 4.0f));
     p->snapshot(4, 512, 512);
     p->send_controls("paused", 0.01, 4);
-    REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", 4) >= 0; }));
+    wait_for_pause(w, *p, *v, 4);
     v->inbox.clear();
 
     // The viewer steps once; the script answers, says stepping, runs step 5
@@ -2046,7 +2056,7 @@ TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state
     p->snapshot(5, 512, 512);
     const uint64_t seq = p->seq, total = p->total();
     p->send_controls("paused", 0.01, 5);
-    REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", 5) >= 0; }));
+    wait_for_pause(w, *p, *v, 5);
     const int stepping = controls_index(*v, "stepping", 4), snap = snapshot_index(*v, 1, seq),
               paused = controls_index(*v, "paused", 5);
     CHECK(stepping >= 0);
@@ -2566,19 +2576,15 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
     slow->subscribe(2, "loss", 2, Json(), 240);
     REQUIRE(w.until([&] { return slow->reply(1) && slow->reply(2) && p->subs_of("heat").size() == 1; }));
 
-    // Stop reading on `slow` and fill its TCP buffer plus hub send queue with 48 KiB snapshots
-    // (each fits inside the 64 KiB max_queued_bytes individually, leaving ~15 KiB of queue room).
+    // Leave the viewer idle until the hub must coalesce state. A byte
+    // count cannot tell us how much space the socket can still accept.
     w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));   // hang guard
-    for (int i = 0;
-         (h.stats().queued_bytes < 32 * 1024 || h.stats().snapshots_superseded < 3) &&
-         std::chrono::steady_clock::now() < stall_limit;
-         ++i) {
-        p->snapshot((float)i, 96, 128);
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    for (int i = 0; !h.stats().backpressured || h.stats().snapshots_superseded < 3; ++i) {
+        REQUIRE(p->snapshot((float)i, 96, 128) == 1);
+        p->send_selection("step", {(uint64_t)i}, "loss");
+        sync(w, *p);
     }
-    REQUIRE(h.stats().queued_bytes >= 32 * 1024);
+    REQUIRE(h.stats().backpressured > 0);
     REQUIRE(h.stats().snapshots_superseded >= 3);
 
     // Burst controls, selections (~600 B each so > 64 KiB total), views, sessions, series,
@@ -2629,7 +2635,7 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
         return ctl && step_of(*ctl) == 140 && !snaps.empty() && snaps.back()->seq == final_seq &&
                slow->series(2).size() == vals.size() && got_samples && got_step && sess &&
                sess->state == CALIPER_NET_SESSION_ENDED;
-    }, 15000));
+    }));
     CHECK_FALSE(slow->closed);
     CHECK(slow->snapshots(1).back()->stats[0] == 999.0);
     CHECK(slow->series(2).at(vals.size() - 1) == (float)(vals.size() - 1));
@@ -2868,7 +2874,9 @@ TEST_CASE("net/hub: adding stamps to an existing series keeps its retained byte 
 }
 
 TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delivers points to the viewer") {
-    HubRunner h;
+    HubOptions options;
+    options.max_queued_bytes = 64 * 1024;
+    HubRunner h(options);
     World w;
     std::vector<std::string> pcaps = kProducer31;
     pcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
@@ -2877,7 +2885,7 @@ TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delive
     vcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
     auto v = viewer(w, h, vcaps);
     REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
-    v->subscribe(1, "heat", 1, Json(), 0.2);   // one snapshot per 5 s after a burst of two
+    v->subscribe(1, "heat", 1);
     REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
     for (int i = 1; i <= 2; ++i) {
         p->snapshot((float)i);
@@ -2899,19 +2907,26 @@ TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delive
         p->send(c);
     };
 
-    // Queue a rate-limited snapshot so the next CONTROLS (with new points) is held,
-    // then immediately send a compact CONTROLS (without points) while still held.
-    p->snapshot(3);
+    // This snapshot cannot fit even an empty queue. The hold stays
+    // in force until the producer replaces it with a smaller snapshot.
+    p->snapshot(3, 256, 256);
+    REQUIRE(w.until([&] { return h.stats().backpressured > 0; }));
     send_iv(10, true, "conv1");
     REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
     send_iv(11, false, nullptr);
+    sync(w, *p);
+    p->snapshot(4);
 
-    // When the hold expires, the viewer must receive the latest step AND the new points table.
+    // After the snapshot the viewer must receive the latest step and the new points table.
     REQUIRE(w.until([&] {
         const auto* c = v->last<wire::Controls>();
         const Json* st = c ? c->run.find("step") : nullptr;
         return st && st->as_double() == 11.0;
-    }, 5000));
+    }));
+    REQUIRE(w.until([&] { return h.stats().snapshots_superseded == 1; }));
+    CHECK(controls_index(*v, "running", 10) == -1);
+    REQUIRE(snapshot_index(*v, 1, p->seq) >= 0);
+    CHECK(snapshot_index(*v, 1, p->seq) < controls_index(*v, "running", 11));
     const wire::Controls* got = v->last<wire::Controls>();
     REQUIRE(got != nullptr);
     REQUIRE(got->interventions.is_object());

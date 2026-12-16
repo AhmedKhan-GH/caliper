@@ -3,6 +3,7 @@
 #include "pages/load_progress.h"
 #include <caliper_builder/session/runner_commands.h>
 #include <filesystem>
+#include <string_view>
 
 struct ImRect;
 namespace caliper_builder {
@@ -11,6 +12,16 @@ namespace blueprint { struct Blueprint; }
 }
 
 namespace caliper_host {
+
+struct RunReadout;
+
+struct InstrumentGuide {
+    const char* title;
+    const char* question;
+    const char* use;
+};
+
+const InstrumentGuide* mnist_instrument_guide(std::string_view id);
 
 // The page owns one load. A canceled selection never replaces a completed load's durations.
 class ProjectLoading {
@@ -21,12 +32,13 @@ public:
     LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {});
+    bool replacing_run(const RunReadout* run) const;
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
     // The app's note for a demo whose run was not started, such as a changed script; "" for none. While it is
     // set and no run is attached, run_status() gives it as the page notice in the panels' place.
     void set_notice(const std::string& title, const std::string& notice) { notice_title_ = title; notice_ = notice; }
-    static void cover(const ImRect& area, const LoadSurface& surface);
-    static void strip(ImRect& area, const LoadSurface& status);
+    static void cover(const ImRect& area, const LoadSurface& surface, const InstrumentGuide* guide = nullptr);
+    static void strip(ImRect& area, const LoadSurface* status, const RunReadout* run, const char* hint = nullptr);
 
 private:
     std::filesystem::path file_;

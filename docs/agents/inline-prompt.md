@@ -8,16 +8,16 @@ This page describes the ⌘K prompt on the blueprint page in Caliper App and the
 
 ## Inline Surface
 
-The inline surface is the app side of a widget session on a panel. On the blueprint page, a click on a panel focuses it, and its frame turns bronze. ⌘K (Ctrl+K on Windows), or ⌘K Command in the page bar, opens a one-line prompt at the top of the focused panel under its title strip. The panel draws its content below the prompt, thus the prompt covers nothing.
+The inline surface is the app side of a widget session on a panel. On the blueprint page, a click on a panel focuses it, and its frame turns bronze. Click **Command** in the page bar or press ⌘K (Ctrl+K outside macOS). The prompt opens under the title of the focused panel. The panel draws its content below the prompt, thus the prompt covers nothing.
 
 With no panel focused, ⌘K opens the page command input in the page bar instead. When you type a panel title, it focuses that panel, and Enter opens its prompt. Escape leaves the prompt's innermost state first, then the command input, then panel focus, and last goes Home.
 
 **Other targets.**
 
 - **Selection:** A shift-drag across a series panel plot selects a range of x, such as steps. Across a 2-D points panel, it selects a rectangle of points. The selection appears in bronze, and a shift-click or Escape clears it. ⌘K on that panel opens the prompt for the selection. Its context bundle carries the selected rows (at most 1,000 drawn steps or points) and the range. A change that adds a panel, such as a table of the selection, renders as a preview of the whole blueprint. The new panel stands in the layout inside a dashed bronze frame with PREVIEW in its strip.
-- **Dropped file:** After you drop files on the blueprint page, each imported source shows ⌘K at the end of its row in the Sources palette. ⌘K with that row selected and no panel focused opens the same prompt. The prompt opens under the row for the file loader and its catalog ids. A card shows a text-only reply over up to four lines, with Text for a longer reply. A proposed panel previews as above. With no blueprint open, the preview first runs `blueprint.new` from the `ui` origin. A discard, or closure of the surface, undoes that step while it stays at the top of the undo stack, tracked by its id from `history.list`. If another step commits after it, the new blueprint stays. Accept leaves two undo steps: the new blueprint and the change.
-- **Panel property:** In build mode, ⌘K shows beside the focused panel title and beside each option in Properties while the pointer hovers over the row. It opens the prompt under that row for that single property, such as `options.colormap`, and the panel previews the edit.
-- **Source property:** With a source of the open blueprint selected in the Sources palette, ⌘K shows in Properties beside what it reads (its catalog id, the source it derives `from`, or its SQL). It also shows beside its transforms, which count as one property, `transform`. The prompt opens under that row. The context bundle carries the source with its chain and catalog entry, the property value, and its part of the `source.patch` schema. The session reads with `blueprint.get` and `catalog.describe` and edits with `source.patch` only. The change shows as a compact diff under the row, such as the changed transform. Panels that read the source show the edit after you accept.
+- **Dropped file:** After you drop files on the blueprint page, each imported source shows **Command** at the end of its row in Sources. ⌘K with that row selected and no panel focused opens the same prompt. The prompt opens under the row for the file loader and its catalog ids. A card shows a text-only reply over up to four lines, with Text for a longer reply. A proposed panel previews as above. With no blueprint open, the preview first runs `blueprint.new` from the `ui` origin. A discard, or closure of the surface, undoes that step while it stays at the top of the undo stack, tracked by its id from `history.list`. If another step commits after it, the new blueprint stays. Accept leaves two undo steps: the new blueprint and the change.
+- **Panel property:** In build mode, **Command** appears beside the panel title or an option in Properties when the pointer is over that row. It opens the prompt under that row for that single property, such as `options.colormap`, and the panel previews the edit.
+- **Source property:** With a source of the open blueprint selected in the Sources palette, **Command** appears in Properties beside what the source reads (its catalog id, the source it derives `from`, or its SQL). It also shows beside its transforms, which count as one property, `transform`. The prompt opens under that row. The context bundle carries the source with its chain and catalog entry, the property value, and its part of the `source.patch` schema. The session reads with `blueprint.get` and `catalog.describe` and edits with `source.patch` only. The change shows as a compact diff under the row, such as the changed transform. Panels that read the source show the edit after you accept.
 
 The prompt row shows the model and effort that the session reports. A click on them lists the models that the session offers. The choice goes to the session with `session/set_config_option` and applies to later sessions. While the agent works, the row shows its latest step: the command it calls or the last line of its thought summary.
 
@@ -40,21 +40,21 @@ One `caliper-agent` process serves every ⌘K prompt. It starts at the first ⌘
 | State | Display | Actions |
 |---|---|---|
 | Prompt | The input, plus the model and effort that the session reports | Enter, Ask in chat, Escape |
-| Running | The request and the latest agent step | esc Cancel (discards the preview, keeps the request) |
-| Preview | The panel drawn from the preview, PREVIEW in its title strip, a one-line reply, and changed keys with old and new values | ⏎ Accept, esc Reject, Refine, Diff (the full diff and full reply), Ask in chat |
+| Running | The request and the latest agent step | Cancel (Esc discards the preview and keeps the request) |
+| Preview | The panel drawn from the preview, PREVIEW in its title strip, a one-line reply, and changed keys with old and new values | Accept (Enter), Reject (Esc), Refine, Diff (the full diff and full reply), Ask in chat |
 | DECLINED | The model that declined | Rephrase, Retry, Model, Ask in chat |
-| Handoff | The handoff kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW INSTRUMENT, ANOTHER TARGET, OUTSIDE SCOPE) and the agent reason | Ask in chat, Rephrase, esc Close |
-| CONFLICT | The open blueprint changed and the edit no longer applies | Refine (a new preview from the current blueprint), esc Reject, Diff |
-| STOPPED, FAILED | The error code | Retry, esc Close |
+| Handoff | The handoff kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW INSTRUMENT, ANOTHER TARGET, OUTSIDE SCOPE) and the agent reason | Ask in chat, Rephrase, Close (Esc) |
+| CONFLICT | The open blueprint changed and the edit no longer applies | Refine (a new preview from the current blueprint), Reject (Esc), Diff |
+| STOPPED, FAILED | The error code | Retry, Close (Esc) |
 | NO PROVIDER | The input. No agent starts | Use Ollama (when local Ollama answers), Setup, Ask in chat (Enter) |
 
 Ask in chat hands the request, target, conversation so far, and preview diff to the side chat, and it closes the prompt. The diff carries a not-applied mark.
 
-**Layout.** The prompt row, diff, and action row sit inside the panel. As a panel shrinks, the surface drops the reply line first, then diff lines past the first (folded into "+N"), then the model label, then the button keys. Below a minimum height, the surface takes the whole panel.
+**Layout.** The prompt row, diff, and action row sit inside the panel. As the panel gets smaller, the reply line goes first. Then the diff folds lines after the first into "+N" and the model label goes. Below the minimum height, the surface fills the panel.
 
 ## App Settings
 
-The Caliper AI settings open as a popup over any page. The popup opens from **⌘, Agent** on the landing screen, from ⌘, (Ctrl+, on Windows) on any page, and from **Setup** (no provider) or **Model** (after a refusal) in the inline surface. Escape or esc Close closes the popup.
+Click **Agent** on the landing screen to open the Caliper AI settings. On any page, press **⌘,** on macOS or **Ctrl+,** on other platforms. In the inline prompt, click **Setup** when there is no provider or **Model** after a refusal. Click **Close** or press Esc to close the popup.
 
 | Row | Content |
 |---|---|

@@ -358,17 +358,24 @@ TEST_CASE("cpp audio: local shared-memory writes CALIPER_LIVE_KIND_AUDIO and slo
     AudioEnvGuard env;
     env.set("1");
 
-    namespace fs = std::filesystem;
-    const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "local_shm_audio_test";
-    std::error_code ec;
-    fs::remove_all(scratch_dir, ec);
-    fs::create_directories(scratch_dir, ec);
-
-    caliper::Session sess;
     caliper::LocalOptions lo;
     lo.session = "cpp-aud-" + std::to_string(getpid());
     lo.script = "local_shm_audio_test";
-    lo.data_dir = scratch_dir.string();
+
+    namespace fs = std::filesystem;
+    struct ScratchDir {
+        fs::path path;
+        ~ScratchDir() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    };
+    const ScratchDir scratch_dir{fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / lo.session};
+    fs::remove_all(scratch_dir.path);
+    fs::create_directories(scratch_dir.path);
+
+    caliper::Session sess;
+    lo.data_dir = scratch_dir.path.string();
     lo.write_session_file = true;
     sess.open_local(lo);
     REQUIRE(sess.local_open());

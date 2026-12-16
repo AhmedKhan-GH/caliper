@@ -1638,10 +1638,21 @@ void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, f
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
                            const caliper::LoadStage* work, bool held) {
+    const auto* run_stage = caliper_host::ViewLoading::panel_run_stage();
+    const bool prefer_run_stage = run_stage != nullptr && (!work || work->id == caliper::LoadStageId::frame);
+    const auto* run = gate.unavailable ? caliper_host::LoadingRun::snapshot() : nullptr;
+    const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
+    const bool active_launch =
+        gate.unavailable && !gate.fault && phase != caliper::RunPhase::ended && prefer_run_stage && run_stage->active_run;
     if (work) caliper_host::ViewLoading::observe(*work, held);
+    if (prefer_run_stage && (!gate.unavailable || active_launch))
+        caliper_host::ViewLoading::observe(run_stage->stage, held);
     caliper_host::ViewLoading::observe(gate, held);
     if (held && !gate.unavailable) return;
-    if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
+    if (!gate.unavailable && caliper_host::ViewLoading::project()) {
+        caliper_host::ViewLoading::note_panel_loading_surface();
+        return;
+    }
     if (!caliper_host::ViewLoading::project()) {
         if (const auto action = caliper_host::run_action(caliper_host::LoadingRun::state())) {
             draw_load_surface(rect_min, rect_max, *action, look);
@@ -1650,12 +1661,16 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     }
     if (gate.unavailable) {
         // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
-        const auto* run = caliper_host::LoadingRun::snapshot();
-        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
-        draw_load_surface(rect_min, rect_max,
-                          {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
-                          look);
-        return;
+        if (!active_launch) {
+            draw_load_surface(rect_min, rect_max,
+                              {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
+                              look);
+            return;
+        }
+        if (caliper_host::ViewLoading::project()) {
+            caliper_host::ViewLoading::note_panel_loading_surface();
+            return;
+        }
     }
     // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
     ImGuiStorage* store = ImGui::GetStateStorage();
@@ -1664,22 +1679,34 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const auto since_id = ImGui::GetID("##loading-since");
     const auto fill_id = ImGui::GetID("##loading-fill");
     const int frame = ImGui::GetFrameCount();
-    const auto stage = work ? *work : caliper::source_load_stage(gate);
+    const auto stage = prefer_run_stage ? run_stage->stage : (work ? *work : caliper::source_load_stage(gate));
     const int previous = store->GetInt(frame_id, -1);
     const bool fresh = previous < frame - 1;
     if (fresh || store->GetInt(stage_id, -1) != static_cast<int>(stage.id))
         store->SetFloat(since_id, static_cast<float>(ImGui::GetTime()));
     store->SetInt(frame_id, frame);
     store->SetInt(stage_id, static_cast<int>(stage.id));
-    const auto fraction = stage.fraction();
-    const float fill = std::max(fresh ? 0.f : store->GetFloat(fill_id), static_cast<float>(fraction.value_or(0)));
+    auto fraction = stage.fraction();
+    if (!fraction && prefer_run_stage && !gate.unavailable && gate.total > 0 && gate.ready > 0)
+        fraction = caliper::source_load_stage(gate).fraction();
+    const float clamped_fraction = fraction ? std::clamp(static_cast<float>(*fraction), 0.0f, 1.0f) : 0.0f;
+    const float fill = fraction
+        ? std::max(fresh ? 0.0f : store->GetFloat(fill_id), clamped_fraction)
+        : 0.0f;
     store->SetFloat(fill_id, fill);
-    draw_load_surface(rect_min, rect_max, {caliper::source_gate_title(gate), stage.description(), fill,
-                      ImGui::GetTime() - store->GetFloat(since_id), !fraction || *fraction == 0}, look);
+    const char* title = gate.unavailable ? "View Loading" : caliper::source_gate_title(gate);
+    const std::string detail = prefer_run_stage ? caliper_host::format_panel_run_reason(*run_stage) : stage.description();
+    const bool show_elapsed =
+        !(prefer_run_stage && std::isfinite(run_stage->elapsed_s) && run_stage->elapsed_s >= 0.0);
+    draw_load_surface(rect_min, rect_max,
+                      {title, detail, fill, ImGui::GetTime() - store->GetFloat(since_id),
+                       !fraction || *fraction == 0, false, false, show_elapsed},
+                      look);
 }
 
 void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
                        const caliper_host::LoadSurface& surface, const UiLookColors& look) {
+    caliper_host::ViewLoading::note_panel_loading_surface();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float width = std::max(1.0f, std::min(360.0f, rect_max.x - rect_min.x - 32.0f));
     const float x = rect_min.x + (rect_max.x - rect_min.x - width) * 0.5f;
@@ -1697,16 +1724,19 @@ void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
         const ImVec2 start{x, y + 30}, end{x + width, y + 36};
         const ImU32 accent = look.accent ? look.accent : sternbild::col::bronze;
         dl->AddRectFilled(start, end, look.rule ? look.rule : sternbild::col::rule);
-        const float filled = x + width * static_cast<float>(surface.fill);
+        const float clamped_fill = std::clamp(static_cast<float>(surface.fill), 0.0f, 1.0f);
+        const float filled = x + width * clamped_fill;
         if (filled > x) dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
         if (surface.activity) {
             // Keep the measured fill visible while the activity mark travels on its own track.
             const float offset = filled > x ? end.y - start.y : 0.0f;
             draw_activity_mark(dl, ImVec2(x, start.y + offset), ImVec2(end.x, end.y + offset),
                                accent, look.text_scale);
-            char elapsed[48];
-            std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
-            detail += elapsed;
+            if (surface.show_elapsed) {
+                char elapsed[48];
+                std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
+                detail += elapsed;
+            }
         }
     }
     dl->AddText(font, look.small_size, ImVec2(x, y + 48), secondary, detail.c_str(), nullptr, width);
@@ -1744,6 +1774,7 @@ void draw_ui_recompute_bar(ImVec2 rect_min, ImVec2 rect_max,
                            ImDrawList* dl = nullptr) {
     if (!dl) dl = ImGui::GetWindowDrawList();
     if (!dl || rect_max.x - rect_min.x < 8.0f || rect_max.y - rect_min.y < 8.0f) return;
+    caliper_host::ViewLoading::note_panel_loading_surface();
     const float s = look.text_scale > 0.0f ? look.text_scale : 1.0f;
     const float h = std::max(2.0f, std::round(3.0f * s));
     const ImVec2 start = rect_min;
@@ -1775,6 +1806,7 @@ void draw_ui_error_card(
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (!dl)
         return;
+    caliper_host::ViewLoading::note_panel_loading_surface();
 
     const ImU32 ground = look.ground ? look.ground : sternbild::col::ground;
     const ImU32 plate = look.plate ? look.plate : sternbild::col::plate;
@@ -1915,6 +1947,7 @@ bool draw_ui_foreign_review_card(
     const float h = rect_max.y - rect_min.y;
     if (w <= 1.0f || h <= 1.0f)
         return false;
+    caliper_host::ViewLoading::note_panel_loading_surface();
 
     const ImU32 ground = look.ground ? look.ground : sternbild::col::ground;
     const ImU32 deep = look.deep ? look.deep : sternbild::col::deep;
@@ -2878,12 +2911,31 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->foreign_review = std::move(info);
 }
 
+#ifndef __EMSCRIPTEN__
+bool UiPanelHost::has_ready_live_frame() const {
+    return impl_->live && impl_->has_piece && !impl_->refused && !impl_->foreign_review.has_value() &&
+        impl_->live->ready_to_publish();
+}
+
+bool UiPanelHost::kick_live(
+    ImVec2 content_min,
+    ImVec2 content_max,
+    const UiFrameInput& input,
+    const UiLookColors& look) {
+    if (!impl_->live || !impl_->has_piece || impl_->refused || impl_->foreign_review.has_value())
+        return false;
+    return impl_->live->kick(content_min, content_max, input, look);
+}
+#endif
+
 UiPanelDrawOutput UiPanelHost::draw(
     ImVec2 content_min,
     ImVec2 content_max,
     const UiFrameInput& input,
     const UiLookColors& look,
-    bool stock_plot_selection) {
+    bool stock_plot_selection,
+    UiLiveFrameBudget* display_budget) {
+    (void)display_budget;
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
@@ -2918,7 +2970,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 #ifndef __EMSCRIPTEN__
     if (impl_->live) {
         control_press();
-        out = impl_->live->draw(content_min, content_max, input, look);
+        out = impl_->live->draw(content_min, content_max, input, look, display_budget);
         impl_->frames = out.frames;
         return out;
     }
@@ -3659,6 +3711,29 @@ UiPanelDrawOutput UiPanelHost::draw(
 }
 
 #ifndef __EMSCRIPTEN__
+void UiLivePanel::cancel_actions(UiPanelHost& host) {
+    host.impl_->input.cancel_actions();
+    if (host.impl_->live) host.impl_->live->queued_action_ = false;
+}
+
+const UiFrameInput* UiLivePanel::linked_frame(const UiPanelHost& host, int frame) {
+    const auto& panel = host.impl_->live;
+    return panel && frame >= 0 && panel->linked_frame_ == frame ? panel->shown_.sources.get() : nullptr;
+}
+
+UiPanelDrawOutput UiLivePanel::draw_linked(UiPanelHost& host, ImVec2 min, ImVec2 max, const UiFrameInput& input,
+                                          const UiLookColors& look, Placement& placement,
+                                          UiLiveFrameBudget* display_budget) {
+    auto& impl = *host.impl_;
+    if (!impl.live || impl.refused || impl.foreign_review)
+        return host.draw(min, max, input, look, false, display_budget);
+    host.control_press();
+    placement.frame_count = &impl.frames;
+    auto out = impl.live->draw(min, max, input, look, display_budget, &placement);
+    impl.frames = out.frames;
+    return out;
+}
+
 void UiPanelHost::stop() {
     if (impl_->live && impl_->has_piece) impl_->live->stop();
 }
