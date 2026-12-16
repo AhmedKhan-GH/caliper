@@ -18,11 +18,11 @@ In a packaged install, Caliper App locates Caliper AI automatically in its priva
 
 On builds with Builder, Settings open over the current page from any of three places:
 
-- The **⌘, Agent** button at the right of the command bar on the landing screen
+- The **Agent** button at the right of the command bar on the landing screen
 - The shortcut **⌘,** (Ctrl+, on Windows) on any page
 - **Setup** in the ⌘K prompt when no provider is set up, and **Model** after the model declined a request
 
-Escape or **esc Close** closes the popup. The app stores your provider settings in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
+Click **Close** or press Esc to close the popup. The app stores your provider settings in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
 
 In Settings, click the percentage next to **Interface Size** and select 83%, 91%, 100%, 110%, or 120%. The app saves the size in `settings.json` in the [App-Data Folder](../reference/folders-and-environment.md#app-data-folder).
 

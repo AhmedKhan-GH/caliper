@@ -11,6 +11,7 @@
 #include "ui/sternbild_theme.h"
 
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -327,6 +328,59 @@ void command_key(HeadlessLandingUi& ui, const std::function<void()>& draw) {
 
 }  // namespace
 
+TEST_CASE("landing screen: the search and named actions stay clickable when the command bar wraps") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    const LandingScreen::LiveSession live{"live-session", "train.py"};
+    int live_clicks = 0, agent_clicks = 0;
+    f.ctx.live = &live;
+    f.ctx.show_live = [&] { ++live_clicks; };
+    f.ctx.agent_settings = [&] { ++agent_clicks; };
+    auto draw = [&] { f.draw(); };
+
+    float narrow_width = 0.0f, live_width = 0.0f, agent_width = 0.0f, hint_width = 0.0f;
+    ui.frame([&] {
+        draw();
+        live_width = sternbild::key_button_width("Live Page");
+        agent_width = sternbild::key_button_width("Agent");
+        const float insets = ImGui::GetIO().DisplaySize.x - sternbild::command_bar_width();
+        const float actions_width = live_width + sternbild::metric::gap +
+                                    sternbild::key_button_width("Command") + sternbild::metric::pad +
+                                    sternbild::key_button_width("Clear") + sternbild::metric::pad + agent_width;
+        narrow_width = insets + actions_width - sternbild::metric::pad;
+        ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
+        hint_width = ImGui::CalcTextSize("Search Projects").x;
+        ImGui::PopFont();
+    });
+    float search[4] = {}, session[4] = {}, agent[4] = {};
+    REQUIRE(f.rect("command:search", search));
+    REQUIRE(f.rect("command:live", session));
+    REQUIRE(f.rect("command:agent", agent));
+    CHECK(session[1] < search[1] + search[3]);
+    CHECK(agent[1] < search[1] + search[3]);
+
+    // The measured width fits the action names individually and needs more
+    // than one row for the full group.
+    ImGui::GetIO().DisplaySize.x = narrow_width;
+    ui.frame(draw);
+    REQUIRE(f.rect("command:search", search));
+    REQUIRE(f.rect("command:live", session));
+    REQUIRE(f.rect("command:agent", agent));
+    CHECK(search[2] >= hint_width);
+    CHECK(session[2] == live_width);
+    CHECK(agent[2] == agent_width);
+    CHECK(session[1] >= search[1] + search[3]);
+    CHECK(agent[1] >= session[1] + session[3]);
+
+    ui.click_center(search, draw);
+    ui.type("beta", draw);
+    CHECK(f.landing.command_text() == "beta");
+    ui.click_center(session, draw);
+    ui.click_center(agent, draw);
+    CHECK(live_clicks == 1);
+    CHECK(agent_clicks == 1);
+}
+
 TEST_CASE("landing screen: Projects lists the recent projects with OPEN and NOT FOUND, and a missing one does not open") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
@@ -435,7 +489,13 @@ TEST_CASE("landing screen: with no recent projects Projects is one sentence, New
     f.recent.clear();
     f.ctx.recent_revision = 2;
     f.ctx.open_project.clear();
-    auto draw = [&] { f.draw(); };
+    float open_width = 0.0f;
+    auto draw = [&] {
+        f.draw();
+        ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui);
+        open_width = std::ceil(ImGui::CalcTextSize("Open Project").x + 2.0f * sternbild::tokens::space::s2);
+        ImGui::PopFont();
+    };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
     CHECK(f.landing.recent_rows().empty());
     float r[4] = {};
@@ -446,6 +506,7 @@ TEST_CASE("landing screen: with no recent projects Projects is one sentence, New
     CHECK_FALSE(f.rect("button:open-project", r));
     CHECK_FALSE(f.rect("button:attach-session", r));
     REQUIRE(f.rect("empty:open-project", r));
+    CHECK(r[2] == open_width);
     ui.click_center(r, draw);
     ui.frame(draw);
     CHECK(f.rect("folder-dialog", r));   // no native chooser in this test: the in-app dialog

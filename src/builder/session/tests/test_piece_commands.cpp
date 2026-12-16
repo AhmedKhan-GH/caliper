@@ -964,6 +964,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         {"mnist_class_axes", 4},
         {"mnist_class_axes", 5},
         {"mnist_class_axes", 7},
+        {"mnist_class_axes", 8},
         {"mnist_digit_inspector", 1},
         {"mnist_digit_inspector", 4},
         {"mnist_digit_inspector", 5},

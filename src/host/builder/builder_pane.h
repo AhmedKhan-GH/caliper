@@ -513,12 +513,9 @@ public:
     const std::vector<caliper_builder::CommandInvocation>& sent() const { return sent_; }
 
     // ---- the ImGui side (frame thread; builder_pane_draw.cpp)
-    // The page bar's items: ⌘B Build, and in build mode ⌘T Text, ⌘Z Undo,
-    // ⇧⌘Z Redo and ⌘S Save as key buttons, each doing what its key does
-    // (Ctrl off macOS), then the last refusal's code. With `max_width` and
-    // less room than page_bar_width(), only Build is drawn.
-    void page_bar(float max_width = 0.0f);
-    float page_bar_width() const;
+    // The page bar shows action names and shortcut help. Only Build stays
+    // when the other actions do not fit in max_width.
+    void page_bar(float max_width);
     // The keys of build mode, before the page's own: ⌘B, ⌘T, ⌘Z, ⇧⌘Z, ⌘S,
     // ⌫ on the focused panel, Escape (a drag, a draft, the focus); outside
     // build mode only ⌘B, ⌘Z and ⇧⌘Z, so that a panel removed from the
@@ -576,7 +573,6 @@ private:
     // Under a row: the surface's space when it is open on `anchor`.
     void widget_under(const std::string& anchor, float x, float w);
     // The ⌘K control in `r`; true when clicked.
-    bool widget_key(const std::string& id, const ImRect& r, bool shown);
     // A property row's ⌘K, and the prompt under the row when it is open there.
     void property_key(Rows& rows, const ImRect& r, const std::string& panel, const std::string& path,
                       const std::string& source = {});

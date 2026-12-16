@@ -350,6 +350,7 @@ void InstrumentActions::draw(AppSession& app) {
     const bool submit = sternbild::solid_button(submit_label) ||
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
+    if (ready) sternbild::item_help("Enter");
     ImGui::SameLine();
     // Another document replaced the one that the Save dialog names (an
     // approved agent's blueprint.new, an outside open): the dialog closes as
@@ -357,7 +358,7 @@ void InstrumentActions::draw(AppSession& app) {
     const bool saves_open = *action_ == Action::save || *action_ == Action::save_copy;
     const bool replaced = saves_open && !published_ && app.documents_opened() != save_documents_;
     ImGui::BeginDisabled(request_.has_value());
-    const bool cancel_button = sternbild::key_button("esc", "Cancel");
+    const bool cancel_button = sternbild::key_button("Esc", "Cancel");
     const bool cancel = !request_ && (cancel_button || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced);
     ImGui::EndDisabled();
     if (!cancel && !applied && ready && submit) apply(app);

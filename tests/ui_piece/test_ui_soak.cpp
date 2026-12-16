@@ -1389,7 +1389,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         else if (name == "mnist_probe_scores") version = "4";
         else if (name == "spatial_robustness") version = "2";
         else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response") version = "2";
-        else if (piece == "mnist_class_axes") version = "7";
+        else if (piece == "mnist_class_axes") version = "8";
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 

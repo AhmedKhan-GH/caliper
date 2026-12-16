@@ -1504,7 +1504,7 @@ public:
     void abort_viewport() override {}
 };
 
-constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/7/ui.luau";
+constexpr char kCurrentClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/8/ui.luau";
 constexpr char kDigitInspectorPiece[] = "examples/mnist/pieces/mnist_digit_inspector/4/ui.luau";
 
 // One piece of the Class Separation instrument with its inputs, drawn frame by frame.
@@ -1654,7 +1654,7 @@ struct ClassSeparationPiece {
 }  // namespace
 
 TEST_CASE("ui_gestures: the Class-Axis Projection draws the axes under the points and the dragged handle above the other handles") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     const auto rect = std::find_if(piece.widgets.begin(), piece.widgets.end(),
         [](const auto& widget) { return widget.label == "class_axes_scene"; });
@@ -1689,7 +1689,7 @@ TEST_CASE("ui_gestures: the Class-Axis Projection draws the axes under the point
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection takes a frame only when the step of its data equals the cursor step") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     REQUIRE(piece.scene.points > 0);
     const double first = piece.scene.points_sum;
@@ -1706,7 +1706,7 @@ TEST_CASE("ui_gestures: the Class-Axis Projection takes a frame only when the st
 }
 
 TEST_CASE("ui_gestures: both Class Separation pieces use the latest kept probe at every scrub step") {
-    ClassSeparationPiece projection(kClassAxesPiece);
+    ClassSeparationPiece projection(kCurrentClassAxesPiece);
     ClassSeparationPiece inspector(kDigitInspectorPiece);
     for (auto* piece : {&projection, &inspector}) {
         piece->latest = 6;
@@ -1745,7 +1745,7 @@ TEST_CASE("ui_gestures: both Class Separation pieces use the latest kept probe a
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection draws the trail when shared state is on") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     CHECK(piece.scene.lines == 0);
     piece.show_trail = true;
@@ -1757,7 +1757,7 @@ TEST_CASE("ui_gestures: the Class-Axis Projection draws the trail when shared st
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection ignores legacy rotation state") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     REQUIRE(piece.scene.points > 0);
     const auto initial = piece.scene.point_positions;
@@ -1769,10 +1769,11 @@ TEST_CASE("ui_gestures: the Class-Axis Projection ignores legacy rotation state"
 }
 
 TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.live = true;
     piece.frame();
-    piece.frame();
+    // The next probe arrives half a second after the first.
+    for (int k = 0; k < 29; ++k) piece.frame();
     const double first = piece.scene.points_sum;
     piece.cursor_step = 12;
     piece.data_step = 12;
@@ -1858,7 +1859,7 @@ TEST_CASE("ui_gestures: the transport shows its speed menu only for a placed cur
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection holds no cloud of the old run when the step numbers restart") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     piece.frame();
     REQUIRE(piece.scene.points > 0);
@@ -1883,7 +1884,7 @@ TEST_CASE("ui_gestures: the Test Digit Inspector holds no image of the old run w
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection draws with no step in its frame") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.has_step = false;
     piece.frame();
     piece.frame();
@@ -1891,7 +1892,7 @@ TEST_CASE("ui_gestures: the Class-Axis Projection draws with no step in its fram
 }
 
 TEST_CASE("ui_gestures: the trail of a new digit waits for its own tensor and never shows the old trail") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.click("checkbox", "Trail");
     piece.frame();
     REQUIRE(piece.scene.lines > 0);
@@ -1920,7 +1921,7 @@ TEST_CASE("ui_gestures: the Test Digit Inspector shows no image until the tensor
 }
 
 TEST_CASE("ui_gestures: Reset Axes restores the starting projection after a drag") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
     REQUIRE(piece.scene.points > 0);
     const auto initial = piece.scene.point_positions;
@@ -1942,7 +1943,7 @@ TEST_CASE("ui_gestures: Reset Axes restores the starting projection after a drag
 }
 
 TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's trail") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.click("checkbox", "Trail");
     piece.frame();
     REQUIRE(piece.scene.lines > 0);            // digit 3 shows its trail
@@ -1970,7 +1971,7 @@ TEST_CASE("ui_gestures: going back to the first digit before the second digit's 
 }
 
 TEST_CASE("ui_gestures: a return to the first digit does not keep the trail of the digit that was selected in between") {
-    ClassSeparationPiece piece(kClassAxesPiece);
+    ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.click("checkbox", "Trail");
     piece.frame();
     REQUIRE(piece.scene.lines > 0);
@@ -2070,6 +2071,8 @@ TEST_CASE("ui_gestures: the Class-Axis Projection ring radius comes from the vie
     };
 
     namespace fs = std::filesystem;
+    // Version 7 has the fixed-radius camera that this test covers.
+    constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/7/ui.luau";
     std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / kClassAxesPiece, std::ios::binary);
     REQUIRE_MESSAGE(in.good(), kClassAxesPiece);
     std::ostringstream text;
