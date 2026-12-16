@@ -19,7 +19,7 @@ import tempfile
 from stroke_evidence_proof import (
     DRAG_POINTS, DRAG_STEPS, RELEASE_POINT, ProofError, check_display,
     check_input, check_lane, check_release_ink, has_tail_ink, motion_pair,
-    shown_result, stroke_events,
+    pad_replay, shown_result, stroke_events,
 )
 
 
@@ -371,8 +371,12 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                              for e in stages.get("pen.queue", []))}
             if queued != requests.keys():
                 raise ProofError(f"{phase}: frame admissions do not match the actual queue")
+            pad = None
             for frame in frames:
                 identity = frame["displayed"]
+                if frame["frame"] < press and any(frame["raw"]):
+                    raise ProofError(f"{phase}: the pad changed before the press")
+                pad = pad_replay(frame, pad, settled=frame["frame"] >= final["frame"])
                 if frame["frame"] > final["frame"] and (
                     identity != final["displayed"] or frame["revision"] != final["revision"] or frame["active"]
                 ):
@@ -380,7 +384,7 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                 request = requests.get(identity)
                 if identity and not request:
                     request = verified[identity][0]
-                sample = check_display(image_for(captures, frame), frame, request, read, verified)
+                sample = check_display(image_for(captures, frame), frame, request, read, verified, pad)
                 readbacks.append(frame["image"])
                 if first.get(identity) is frame:
                     edit = revisions[request["revision"]]
@@ -426,6 +430,7 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                 image_for(captures, indexed[number]).save(captures / f"{phase}-motion-{index}.png")
             if phase == "live":
                 training_results = verified
+                live_pad = pad
             report[phase] = {
                 "press_frame": press, "tail_frame": tail, "last_move_frame": last_move,
                 "release_frame": up, "settled_frame": final["frame"], "motion_frames": motion,
@@ -439,7 +444,7 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
             }
 
         live_final = bounds["live"][-1]
-        held = False
+        pad = live_pad
         previous = None
         for frame in trace.rows["scrub"]:
             if previous and frame["frame"] != previous["frame"] + 1:
@@ -449,13 +454,11 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                 raise ProofError("the control scrub sent another evaluation")
             if frame["raw"] != live_final["raw"] or frame["revision"] != live_final["revision"]:
                 raise ProofError("the control scrub changed the live ink")
-            # The session cursor can move before the new body replaces the
-            # last replay. Use the pad's actual publication for that switch.
-            if not frame["sources"]["draw_pad"]["held"]:
-                held = not frame["cursor_live"]
+            pad = pad_replay(frame, pad)
+            held = not pad["cursor_live"]
             selected = scrub[0] if held else live_final
             request = training_results[selected["displayed"]][0]
-            check_display(image_for(captures, frame), frame, request, read, training_results, held=held)
+            check_display(image_for(captures, frame), frame, request, read, training_results, pad)
             if (frame is scrub[0] and not held) or (frame is scrub[1] and held):
                 raise ProofError("the control scrub did not display the requested pad")
         for label, frame in zip(("held", "restored"), scrub):

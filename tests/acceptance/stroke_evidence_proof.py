@@ -98,11 +98,29 @@ def color(palette, fraction):
     return LUT[palette][int(max(0, min(1, fraction)) * 255 + 0.5)]
 
 
-def check_ink_pixels(image, frame, held_digit=None):
+def pad_replay(frame, previous=None, *, settled=False):
+    """A linked commit either publishes this draw or keeps the last installed body."""
+    kept = frame["sources"].get("draw_pad", {}).get("held")
+    if not frame["panels"].get("draw_pad") or type(kept) is not bool:
+        raise ProofError(f"frame {frame['frame']}: missing installed pad or replay flag")
+    if previous is None and (not frame["cursor_live"] or any(frame["raw"])):
+        raise ProofError("the stroke must start with a cleared live pad")
+    # A capture can start on a held frame. Its cleared ink and any retained
+    # training result still require a readback on that frame.
+    body = previous if kept and previous is not None else frame
+    if body["displayed"] != frame["displayed"]:
+        raise ProofError(f"frame {frame['frame']}: a retained pad changed its displayed result")
+    if settled and (not body["cursor_live"] or body["revision"] != frame["revision"] or
+                    body["raw"] != frame["raw"]):
+        raise ProofError(f"frame {frame['frame']}: the settled pad retained stale ink")
+    return body
+
+
+def check_ink_pixels(image, frame, raw, held_digit=None):
     """Digit Canvas 6 draws raw live ink and the centered digit on a held replay."""
     x, y, w, h = canvas(image, frame, "draw_pad", "digit_pad")
     sx, sy = frame["scale"]
-    ink = frame["raw"] if held_digit is None else held_digit
+    ink = raw if held_digit is None else held_digit
     if len(ink) != PAD_SIDE**2 or not all(0 <= v <= 1 for v in ink):
         raise ProofError("invalid displayed Digit Canvas values")
     for i, v in enumerate(ink):
@@ -554,12 +572,12 @@ def result_pixels(image, frame, square, marks, digit):
     )
 
 
-def check_display(image, frame, request, read, verified, *, held=False):
+def check_display(image, frame, request, read, verified, pad):
     """Check the current readback even when the same result appeared earlier."""
     if not request:
         if frame["displayed"] or "probs_bars" in frame["panels"]["draw_pad"]["canvases"]:
             raise ProofError(f"frame {frame['frame']}: prediction without a displayed request")
-        check_ink_pixels(image, frame)
+        check_ink_pixels(image, frame, pad["raw"])
         return
     identity, step = shown_result(frame)
     if (identity, step) != (request["id"], request["step"]):
@@ -567,5 +585,5 @@ def check_display(image, frame, request, read, verified, *, held=False):
     marks, digit = shown_values(frame, request, read)
     if verified.setdefault(identity, (request, marks, digit)) != (request, marks, digit):
         raise ProofError(f"frame {frame['frame']}: displayed data changed for the same result")
-    check_ink_pixels(image, frame, digit if held else None)
+    check_ink_pixels(image, frame, pad["raw"], None if pad["cursor_live"] else digit)
     return marks, result_pixels(image, frame, request["square"], marks, digit)

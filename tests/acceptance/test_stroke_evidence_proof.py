@@ -11,7 +11,8 @@ from unittest.mock import Mock, call
 from stroke_evidence_live_pen import STOCK_ARGS, WINDOW_SIZE, ui_script, wait_stock_run
 from stroke_evidence_proof import (
     DRAG_POINTS, DRAG_STEPS, LUT, RELEASE_POINT, SERIES, SLOTS, THEME, Marks, ProofError, centered_ink,
-    bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, map_pixels, motion_pair, stroke_events,
+    bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, map_pixels, motion_pair,
+    pad_replay, stroke_events,
 )
 
 
@@ -27,7 +28,7 @@ def display(number, revision, count, active=None, waiting=None, shown="", step=4
     return {
         "frame": number, "input_ns": number * 10, "submit_ns": number * 10 + 1,
         "revision": revision, "raw": ink(revision), "submitted": count, "active": active,
-        "waiting": waiting, "displayed": shown, "sources": {},
+        "waiting": waiting, "displayed": shown, "sources": {"draw_pad": {"held": False}}, "cursor_live": True,
         "panels": {panel: {"slots": {name: {"id": shown, "step": step}
                                     for name in names}} for panel, names in SLOTS.items()},
     }
@@ -126,7 +127,8 @@ def result_frame(number, k, image, verified, *, held=False, background=0.0):
             entry.update(shape=data[role][0], offset=role)
     for i, (name, (panel, w, h)) in enumerate(Readback.regions.items()):
         frame["panels"][panel]["canvases"][name] = (i * 500, 0, w, h)
-    return check_display(image, frame, req, lambda entry: data[entry["offset"]][1], verified, held=held)
+    frame["cursor_live"] = not held
+    return check_display(image, frame, req, lambda entry: data[entry["offset"]][1], verified, frame)
 
 
 class MotionProofTests(unittest.TestCase):
@@ -190,6 +192,53 @@ class MotionProofTests(unittest.TestCase):
             result_frame(21, 1, Readback(1), verified, held=True)
         with self.assertRaisesRegex(ProofError, "evidence"):
             result_frame(22, 1, Readback(1, {"evidence"}, held=True), verified, held=True)
+
+    def test_consecutive_holds_keep_the_last_installed_ink(self):
+        def draw(number, count, kept):
+            frame = display(number, count, 0)
+            frame["scale"] = (1, 1)
+            frame["panels"]["draw_pad"]["canvases"] = {"digit_pad": (0, 0, 280, 280)}
+            frame["sources"]["draw_pad"]["held"] = kept
+            return frame
+
+        initial = draw(1, 0, True)
+        pad = pad_replay(initial)
+        check_display(Readback(0), initial, None, None, {}, pad)
+        first = draw(2, 1, False)
+        pad = pad_replay(first, pad)
+        for frame in (draw(3, 2, True), draw(4, 3, True)):
+            pad = pad_replay(frame, pad)
+            self.assertIs(pad, first)
+            check_display(Readback(1), frame, None, None, {}, pad)
+            with self.assertRaisesRegex(ProofError, "Digit Canvas"):
+                check_display(Readback(2), frame, None, None, {}, pad)
+        with self.assertRaisesRegex(ProofError, "settled pad"):
+            pad_replay(draw(5, 3, True), pad, settled=True)
+        fresh = draw(5, 3, False)
+        pad = pad_replay(fresh, pad, settled=True)
+        check_display(Readback(3), fresh, None, None, {}, pad)
+        with self.assertRaisesRegex(ProofError, "Digit Canvas"):
+            check_display(Readback(1), fresh, None, None, {}, pad)
+
+    def test_replay_identity_across_cursor_changes(self):
+        live = display(1, 0, 0, shown="A")
+        pad = pad_replay(live)
+        for cursor_live, kept, expected_live in ((False, True, True), (False, False, False),
+                                                 (True, True, False), (True, False, True)):
+            frame = display(2, 0, 0, shown="A")
+            frame["cursor_live"] = cursor_live
+            frame["sources"]["draw_pad"]["held"] = kept
+            pad = pad_replay(frame, pad)
+            self.assertIs(pad["cursor_live"], expected_live)
+        frame["sources"]["draw_pad"]["held"] = True
+        frame["displayed"] = "B"
+        with self.assertRaisesRegex(ProofError, "changed its displayed result"):
+            pad_replay(frame, live)
+        del frame["sources"]["draw_pad"]["held"]
+        with self.assertRaisesRegex(ProofError, "replay flag"):
+            pad_replay(frame, live)
+        with self.assertRaisesRegex(ProofError, "cleared live pad"):
+            pad_replay(display(1, 1, 0))
 
     def test_distinct_activations_can_quantize_to_the_same_colors(self):
         before = result_frame(5, 1, Readback(1), {})
