@@ -110,10 +110,13 @@ async function readPrograms(page, out) {
     return programs.length >= 2 && programs.every((p) => (p.draw?.state === 'running' && p.frames >= 1) ||
       p.draw?.state === 'stopped' || p.draw?.state === 'refused' || p.state === 'refused');
   }, null, { timeout: 0 });
-  out.counts = await page.evaluate(() => window.__panelPixels.measure(undefined, ['digits', 'matrix']));
   out.programs = await page.evaluate(() => window.caliperBlueprint.debugState().page.programs.map((p) => ({
     id: p.id, panel: p.panel, state: p.state, module: p.draw?.state, code: p.code, frames: p.frames,
   })));
+  // A refused or stopped program ends the wait. The driver reports its state without another draw.
+  if (out.programs.every((p) => p.module === 'running')) {
+    out.counts = await page.evaluate(() => window.__panelPixels.measure(undefined, ['digits', 'matrix']));
+  }
 }
 
 async function readNotOpen(page, out) {

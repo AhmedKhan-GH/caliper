@@ -137,6 +137,19 @@ class ViewerCheck(gp.Check):
             self.cursor = batch.get("cursor", self.cursor)
             self.events.extend(batch.get("events", []))
 
+    def compiled(self, program, half):
+        """The compiled event of one half of a program. Its refused or stopped event ends the wait as a failure."""
+        def outcome():
+            for e in self.events:
+                if e.get("kind") != "program" or e.get("program") != program:
+                    continue
+                if e.get("change") == "compiled" and e.get("half") == half:
+                    return e
+                if e.get("change") in ("refused", "stopped") and e.get("half") in (half, None):
+                    raise Fail(f"{program} {half} {e['change']}: {e.get('code')} {e.get('message')}")
+            return None
+        return self.until(f"{program} {half} compiled", outcome)
+
 
 def build(r, c, device):
     r.step("start the MNIST run and pause it")
@@ -183,7 +196,7 @@ def build(r, c, device):
     r.call("run_pause", {"op": "resume", "run": c.run})
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
-            c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half})
+            c.compiled(prog, half)
     c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)))
     return saved.get("id", "viewer_check")
 
@@ -264,27 +277,37 @@ for name in sys.argv[1:]:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
-    output = None
+    readers, alog = [], None
     api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        with (work / "app.log").open("w") as alog:
-            # The API startup text on standard output includes credentials.
-            app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
-                                   env=app_env, stdout=subprocess.PIPE, stderr=alog, text=True)
+        alog = (work / "app.log").open("w")
+        # The API startup text on standard output includes credentials. Only standard error goes to app.log.
+        app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
         procs.append(app)
-        # The API writes its file before it announces the endpoint. Keep the
-        # endpoint and all credentials out of the transcript.
-        for line in app.stdout:
-            if line.startswith("[api] Caliper API on "):
-                break
+        # The API writes its file before it announces the endpoint on standard output. A refusal
+        # goes to standard error, and the app stays open without the API.
+        api_outcome = threading.Event()
+
+        def drain(stream, log, outcome):
+            try:
+                for line in stream:
+                    if line.startswith(outcome):
+                        api_outcome.set()
+                    if log:
+                        log.write(line)
+                        log.flush()
+            finally:
+                api_outcome.set()
+
+        readers = [threading.Thread(target=drain, args=(app.stdout, None, "[api] Caliper API on ")),
+                   threading.Thread(target=drain, args=(app.stderr, alog, "[api] not started: "))]
+        for reader in readers:
+            reader.start()
+        api_outcome.wait()
         if not api_file.is_file():
-            raise Fail("The app did not publish its API file")
-        def drain():
-            for _ in app.stdout:
-                pass
-        output = threading.Thread(target=drain)
-        output.start()
+            raise Fail("The app did not start its API. See app.log.")
         mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
@@ -323,8 +346,10 @@ for name in sys.argv[1:]:
             if p is app and p.poll() is None:
                 p.terminate()
             p.wait()
-        if output is not None:
-            output.join()
+        for reader in readers:
+            reader.join()
+        if alog is not None:
+            alog.close()
         link_file.unlink(missing_ok=True)
         api_file.unlink(missing_ok=True)
         if c is not None:
