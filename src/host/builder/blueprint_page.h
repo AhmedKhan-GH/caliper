@@ -57,6 +57,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct BlueprintInstrumentFacts;   // ui/landing_screen.h
@@ -108,7 +109,7 @@ public:
     // False when the builder is not in this build.
     static bool built();
     // Present the accepted selection before the frame thread opens its files.
-    void draw_opening(bool project, bool instrument);
+    void draw_opening(bool project, bool instrument, std::string_view instrument_id = {});
 
     // True once for each instrument.open, or agent's blueprint.new or blueprint.open, that
     // succeeded since the last call.

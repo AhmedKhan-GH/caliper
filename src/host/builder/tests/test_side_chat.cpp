@@ -628,7 +628,9 @@ TEST_CASE("side chat: the stop words and the tool status words") {
     CHECK(chat_tool_status_word("failed") == "failed");
     CHECK(chat_tool_status_word("cancelled") == "stopped");
     CHECK(std::string(chat_action_label(ChatAction::custom)) == "Custom command");
-    CHECK(std::string(chat_action_key(ChatAction::send)) == "\xE2\x8F\x8E");
+    CHECK(std::string(chat_action_label(ChatAction::send)) == "Send");
+    CHECK(std::string(chat_action_key(ChatAction::send)) == "Enter");
+    CHECK(std::string(chat_action_key(ChatAction::cancel)).empty());
 }
 
 TEST_CASE("side chat: the compact diff of a blueprint file's edit, as the cards show it") {

@@ -1346,9 +1346,8 @@ float DataViewPicker::draw(Source* src, uint64_t key, const std::string& view, u
     ImGui::PopID();
     ImGui::PopStyleVar();
     if (size > 0.0f) ImGui::PopFont();
-    const float h = ImGui::GetItemRectMax().y - y0 + gs.ItemSpacing.y;
-    ImGui::SetCursorScreenPos(ImVec2(x0, y0 + h));
-    return h;
+    // The last control already advances the cursor with the normal item spacing.
+    return ImGui::GetItemRectMax().y - y0 + gs.ItemSpacing.y;
 }
 
 // ---- linked selection ---------------------------------------------------------------------

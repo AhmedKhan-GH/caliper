@@ -159,20 +159,15 @@ float text_tracked_width(ImFont* font, float size, const char* text,
 void label(const char* text);
 void label(const char* text, ImU32 colour);
 
-// Key button ("recognition over recall" without a hint beside the control,
-// Bloomberg function keys): one target holding the key and the action it runs,
-// "⌘K Command", "esc Home", so the key is learnt from the button that does the
-// same thing. The key in mono at the small size, then the action in the UI
-// face; a null or empty `action` leaves the key alone (an ↑ ↓ pair). Square
-// corners, 1 px outline, metric::key_button tall, sitting on the line's text
-// baseline like word_button. States: rest = rule outline, secondary key,
-// parchment action, no fill; hover = plate_hover fill, the key in the key role
-// (accent()); keyboard focus = a square outline 3 px outside the plate in the
-// focus role, as on primary_button; pressed = parchment fill with deep ink;
-// disabled (`enabled` false, or inside BeginDisabled) = plate fill and faint ink,
-// and `disabled_reason` in a tooltip on hover. Returns true when clicked.
+// An outlined action button with a name on its plate and a shortcut in its
+// tooltip. An empty action draws key as an icon, as used for the arrow buttons.
+// The detail can explain a disabled action. Returns true when clicked.
 bool key_button(const char* key, const char* action, bool enabled = true,
-                const char* disabled_reason = nullptr);
+                const char* detail = nullptr);
+float key_button_width(const char* label, bool icon = false);
+
+// Show the shortcut and an optional message for the last item.
+void item_help(const char* shortcut, const char* detail = nullptr);
 
 // A full-width strip at the top of a pane. The title uses parchment, and the
 // optional subtitle and shortcut use secondary ink. Focus uses a teal surface
@@ -183,12 +178,12 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
 
 // Primary action: the square plate, the house's button for a pane's one
 // main action. size.x == 0 fits the label plus 2 × 12 px padding; height is
-// 24 px unless size.y is given. The optional key appears before the label.
+// 24 px unless size.y is given. The optional shortcut appears in a tooltip.
 // The fill uses gold at rest, light gold on hover and parchment when pressed.
 // Deep ink appears on each fill. Keyboard focus uses an outer teal outline.
 // A disabled button uses plate and faint ink. Returns true when clicked.
 bool primary_button(const char* label, ImVec2 size = ImVec2(0, 0),
-                    const char* key = nullptr);
+                    const char* shortcut = nullptr);
 
 // A primary action with the height and baseline of a key button. It uses the
 // same colors as primary_button. Returns true when clicked.
@@ -238,15 +233,16 @@ bool table_row_selectable(const char* id, bool selected,
 ImU32 row_text(bool selected, ImU32 rest = col::parchment);
 
 // Fixed strips. Each is a viewport side bar (ImGui::BeginViewportSideBar)
-// across the main viewport: the command bar at the top, h metric::command_bar
-// (ground, rule under); the status bar at the bottom, h metric::status_bar
+// across the main viewport: the command bar at the top (ground, rule under)
+// can reserve extra button rows. The status bar at the bottom, h metric::status_bar
 // (deep, rule above); the tray bar, h `height` (ground, rule above), which
 // takes its place above the status bar when it is begun after it. A side bar
 // reserves its height from the viewport's work area, so a dock space laid out
 // from the work area (ui/work_area.h) never runs under it; draw the bars
 // before the dock space each frame. Between begin/end the caller lays out
 // inline content.
-void command_bar_begin();
+float command_bar_width();
+void command_bar_begin(int extra_rows = 0);
 void command_bar_end();
 void status_bar_begin();
 void status_bar_end();

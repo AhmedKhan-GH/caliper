@@ -70,12 +70,13 @@ TEST_CASE("widget layout: a comfortable panel holds the row, the reply, the diff
     const WidgetLayout L = layout_widget_surface(in, m, measure());
     check_inside(L, in);
     CHECK_FALSE(L.content_hidden);
-    CHECK(L.keys);
     CHECK_FALSE(L.status.empty());
     CHECK_FALSE(L.reply.empty());
     CHECK(L.diff_shown == 3);
     CHECK_FALSE(L.diff_folded);
     REQUIRE(L.buttons.size() == 4);
+    CHECK(L.buttons[0].w == 2.0f * m.button_pad + measure()("Accept", WidgetFont::label));
+    CHECK(L.buttons[1].w == 2.0f * m.button_pad + measure()("Reject", WidgetFont::label));
     REQUIRE(L.row_buttons.size() == 1);
     CHECK(L.row_buttons[0].right() <= L.prompt.right());
     // Diff sits at the action row's right end, the other three from the left.
@@ -100,7 +101,7 @@ TEST_CASE("widget layout: a comfortable panel holds the row, the reply, the diff
     CHECK(F.diff_folded);
 }
 
-TEST_CASE("widget layout: a small panel collapses the reply, then the diff, then the status and the keys") {
+TEST_CASE("widget layout: a small panel collapses the reply, then the diff, then the status") {
     const auto m = WidgetLayoutMetrics::for_text_scale(1.0f);
     // Short: the reply goes first, then the diff lines past the first.
     WidgetLayoutInput in = preview_input({100, 50, 260, 200}, 4);
@@ -111,12 +112,16 @@ TEST_CASE("widget layout: a small panel collapses the reply, then the diff, then
     CHECK(L.diff_folded);
     CHECK_FALSE(L.content_hidden);
     CHECK(in.panel.h - in.strip - L.band >= m.min_content);
-    // Narrow: the model label goes, then the keys of the buttons.
+    // Narrow: the model label goes and the named buttons share the action row.
     CHECK(L.status.empty());
-    CHECK_FALSE(L.keys);
     CHECK(L.input.w >= m.min_input);
     REQUIRE(L.buttons.size() == 4);
-    for (const auto& b : L.buttons) CHECK(b.right() <= L.actions.right() + 0.5f);
+    CHECK(L.buttons[0].w <= 2.0f * m.button_pad + measure()("Accept", WidgetFont::label));
+    CHECK(L.buttons[1].w <= 2.0f * m.button_pad + measure()("Reject", WidgetFont::label));
+    for (const auto& b : L.buttons) {
+        CHECK_FALSE(b.empty());
+        CHECK(b.right() <= L.actions.right() + 0.5f);
+    }
 
     // At the minimum width everything still has a place.
     in = preview_input({0, 0, m.min_width, 240}, 1);

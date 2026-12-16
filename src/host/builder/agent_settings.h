@@ -329,7 +329,7 @@ AgentSettingsLayout layout_agent_settings(const AgentSettingsLayoutInput& in, co
 
 struct FirstLaunchLayoutInput {
     WidgetRect area;
-    std::string close_label;              // "Done" or "esc Later"
+    std::string close_label;              // "Done" or "Later"
     std::string subtitle;
     std::string cli_title;
     std::string cli_summary;
