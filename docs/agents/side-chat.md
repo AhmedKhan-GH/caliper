@@ -4,7 +4,7 @@ The side chat is a pane in Caliper App where your own agent works with you over 
 
 ## Side Chat Access
 
-Click **Chat** in the page bar of a blueprint or live page. Press ⌘L on macOS or Ctrl+L elsewhere to open or close the pane. The button shows a bronze outline while the chat stays open. The chat occupies the right column of the window. It takes 28 % of the window width and at least 300 points, and the minimum grows with the text scale. The page bar, run bar, status bar, jobs tray, and approval cards keep their places, and the page fills the space beside the column.
+Click **Chat** in the page bar of a blueprint or live page to open or close the pane. When the control moves into the overflow, click **Actions** first. The button shows a bronze outline while the chat stays open. The chat occupies the right column of the window. It takes 28 % of the window width and at least 300 points, and the minimum grows with the text scale. The page bar, run bar, status bar, jobs tray, and approval cards keep their places, and the page fills the space beside the column.
 
 The chat stays open when the page changes. For each un-staged `blueprint.new`, `blueprint.open`, and `instrument.open` from the chat agent, the app shows the blueprint page. When the agent stages a draft with `staged: true`, the app holds it offscreen until `blueprint.check` passes and reveals the verified instrument. Thus you see the verified blueprint beside the same conversation. A library instrument page is the exception, because an agent never closes it. There the blueprint opens in the session, the page stays, and Activity says how to switch to it ([Caliper CLI](../reference/cli.md)).
 

@@ -107,9 +107,9 @@ Because Jupyter delivers widget traits between cell executions, `emb_w.selection
 
 ## Detachment
 
-Click **Detach** on the Caliper App live page or in Caliper Viewer. In Caliper App, you can also press ⌘D or Ctrl+D. Detachment drops views, releases shared-memory slot claims, clears the heartbeat, or closes the stream socket. The training script stops snapshots at once and continues training.
+Click **Detach** on the Caliper App live page or in Caliper Viewer. Detachment drops views, releases shared-memory slot claims, clears the heartbeat, or closes the stream socket. The training script stops snapshots at once and continues training.
 
-In Caliper App, **Home** or Esc leaves the live page and keeps the session attached. Click **Live Page** or press F5 to return. Attaching another session detaches the current one. Series views keep prior values across detach and reattach, but values logged while no viewer attaches are not recorded on shared-memory sessions.
+In Caliper App, click **Home** to leave the live page and keep the session attached. Click **Live Page** or press F5 to return. Attaching another session detaches the current one. Series views keep prior values across detach and reattach, but values logged while no viewer attaches are not recorded on shared-memory sessions.
 
 ## Troubleshooting
 

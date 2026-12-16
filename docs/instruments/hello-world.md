@@ -181,17 +181,17 @@ To install the instrument for regular use, run `"$CALIPER" install build/instrum
 
 ## App Visibility
 
-Hello World appears in the **Instruments** section of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** beside the list shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Press Esc or click **Home** to return to the landing screen.
+Hello World appears in the **Instruments** section of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** beside the list shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Click **Home** to return to the landing screen.
 
 ## Landing Screen
 
-Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click **Home** to show the landing screen.
+Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, click **Home** to show the landing screen.
 
 The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right. The status bar does not show your own actions: opening an instrument, going Home, and the commands that you give in the interface. The Event Log window lists them.
 
 Click the left of the status bar, which shows the newest event or the words Event Log, to open the **Event Log** window. The window shows each event with its time, its name, its object, and its detail, newest first. Click the event again, or press Esc in the window, to close it. The app keeps the newest 500 events in memory and stores none of them.
 
-The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below them are four sections. Click a section, or press `⌘1` to `⌘4`, to show it in the content area.
+The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below them are four sections. Click a section to show it in the content area.
 
 | Section | Contents |
 |---|---|
@@ -216,16 +216,14 @@ The list is the file `recent-projects.json` in the app-data folder, with the pat
 
 ### Command Bar and Keys
 
-The button and section tooltips show their shortcuts. The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
+Button tooltips show available shortcuts. The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
 
 | Key | Action |
 |---|---|
-| `⌘K` | Focus the command bar. |
-| `⌘1`–`⌘4` | Show Projects, Demos, Instruments, or Sessions. |
+| `⌘K` or `⌘F` | Focus the command bar. |
 | `↑` / `↓` | Move the selection in the list of the section that shows. |
-| `Esc` | Clear the filter, or return Home when no popup or text field uses it. |
+| `Esc` | Clear the filter or cancel the active popup. |
 | `Enter` | Open the selected project or demo, or launch the selected instrument. A double-click does the same. |
-| `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the app. |
 | `F2` | Open a project folder. |
 | `F4` | Show the live sessions and streams. Press Enter to attach. |
 | `F5` | Open the live page of the attached session. |
@@ -244,7 +242,7 @@ A script that calls `caliper.show()` in Caliper Py opens a live session on macOS
 | **State** | `running`, `starting`, `closing`, `viewed by <pid>`, `protocol v<N>`, `stream`, or `attached` |
 | **Views** | Names of views the script published |
 
-Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale session files from killed scripts on the next listing. Attachment opens the live page while the script runs. Click **Detach** or press ⌘D to detach while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
+Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale session files from killed scripts on the next listing. Attachment opens the live page while the script runs. Click **Detach** to detach while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
 
 ### Jobs and Window Layout
 

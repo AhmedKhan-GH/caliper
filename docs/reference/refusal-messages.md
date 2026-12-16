@@ -30,7 +30,7 @@ After an instrument passes negotiation, the **loader** finds the binary, calls `
 - **Failed**: The instrument is broken, but Caliper App works normally. Causes are a bad manifest, a missing or unloadable binary, a descriptor that contradicts its manifest, or a lifecycle hook that returned an honest "no". The instrument can launch again after the cause is fixed.
 - **Quarantined**: The instrument faulted, its process exited, or a job that it submitted faulted. A native fault is a signal (SIGSEGV, SIGBUS, SIGFPE or SIGILL, including a stack overflow) or a C++ exception that escapes an entry point. The loader never calls the faulted instance again.
 
-On macOS, the instrument host reports the fault and exits. The Inspector offers **Restart** after the app reaps the process and both service workers finish. Press ⌘R to do the same. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
+On macOS, the instrument host reports the fault and exits. The Inspector offers **Restart** after the app reaps the process and both service workers finish. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
 
 What happens next in an in-process host depends on the kind of fault:
 

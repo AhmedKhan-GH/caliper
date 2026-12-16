@@ -4,7 +4,7 @@ The Node Editor shows the open Version 4 blueprint (`caliper_blueprint = 4`) as 
 
 ## Feature Gate
 
-The Node Editor stays off by default in the Beta release. Set `CALIPER_NODE_EDITOR=1` before you start Caliper App to turn the feature on ([Folders and Environment](../reference/folders-and-environment.md)). When `CALIPER_NODE_EDITOR` is unset or `0`, Build mode shows only the Canvas view and keeps all default shortcuts unchanged.
+The Node Editor stays off by default in the Beta release. Set `CALIPER_NODE_EDITOR=1` before you start Caliper App to turn the feature on ([Folders and Environment](../reference/folders-and-environment.md)). When `CALIPER_NODE_EDITOR` is unset or `0`, Build mode shows the Canvas view.
 
 ## Graph View Access
 
@@ -12,10 +12,10 @@ Open the Graph view from any open blueprint inside a workspace:
 
 1. Start Caliper App with `CALIPER_NODE_EDITOR=1`.
 2. Open a blueprint instrument in the workspace.
-3. Press `⌘B` (`Ctrl+B` off macOS) to open Build mode.
-4. Click **Graph** in the strip above the canvas, or press `⌘G` (`Ctrl+G` off macOS).
+3. Click **Build** to open Build mode.
+4. Click **Graph** in the strip above the canvas.
 
-Click **Canvas** or press `⌘G` again to return to the Canvas view. The left Sources and Primitives columns, the right Properties column, the Side Chat, and the Blueprint Text strip stay open beside the graph. Click a panel, source, or catalog node to sync focus with the Properties column.
+Click **Canvas** to return to the Canvas view. The left Sources and Primitives columns, the right Properties column, the Side Chat, and the Blueprint Text strip stay open beside the graph. Click a panel, source, or catalog node to sync focus with the Properties column.
 
 ## Graph Nodes and Pins
 
@@ -85,8 +85,6 @@ When you connect or rewire pins while a model runs, the session reconciles its p
 
 | Key | Action |
 |---|---|
-| `⌘B` | Turn Build mode on or off |
-| `⌘G` | Switch between Canvas and Graph in Build mode |
 | `⌘Z`, `⇧⌘Z` | Undo and redo in the shared workspace history |
 | `⌘S` | Save the open instrument or prompt Save as Copy |
 | `Delete`, `Backspace` | Disconnect selected wires or remove selected blueprint nodes |
