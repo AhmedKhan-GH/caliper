@@ -607,8 +607,9 @@ class WatchEvalService:
                     coming.extend(views)
                 start = monotonic_ns() if _load_log.enabled else None
                 result, publication = self._evaluate(item.params, step_num, section=item.section)
-                if (start is not None and "expand" in item.params
-                        and item.params.get("reply") == protocol.EVAL_REPLY_FULL):
+                full_occlusion = ("expand" in item.params
+                                  and item.params.get("reply") == protocol.EVAL_REPLY_FULL)
+                if start is not None and full_occlusion:
                     _load_log.record("pen.checkpoint", result["eval_id"], start, result["step"])
                 if not protocol.bounded(result):
                     raise Refused(
@@ -622,7 +623,9 @@ class WatchEvalService:
                     if used > _programs.PUBLISHED_BYTES_MAX:
                         raise Refused(INTERPRET_RESULT_LIMIT, "The retained evaluation replies exceed the publication budget.")
                     owned = proposed
-                publication = (*publication, result["step"])
+                # The ring uses the run counter for a None override. Use the wire value for absence.
+                stamp = STAMP_ABSENT if result["step"] is None else result["step"]
+                publication = (*publication, stamp, full_occlusion)
                 publications.append(publication)
                 status, payload, err = "ok", result, None
             except BaseException as exc:
@@ -670,15 +673,15 @@ class WatchEvalService:
         """Publish the tensors of the evaluations of one checkpoint, remember their views for later
         subscribers, and show them as one immediate batch with each ``cached`` snapshot that no evaluation shows.
 
-        ``publications`` holds one ``(show_items, pub_tensors, reply, step)`` for each evaluation. Returns the
-        error of each publication that failed, by its ``id``; a publication whose tensors fail is not shown."""
+        Each publication holds ``(show_items, pub_tensors, reply, stamp, full_occlusion)``. Returns the errors
+        by publication ``id``. A publication whose tensors fail is not shown."""
         from . import _programs, _publish
         model = self._model
         attached_model = _programs._STATE.get("model")
         failed: dict = {}
         published = []
         for publication in publications:
-            _, pub_tensors, _, _ = publication
+            _, pub_tensors, _, _, _ = publication
             safe_pub = {
                 name: tensor
                 for name, tensor in pub_tensors.items()
@@ -698,7 +701,8 @@ class WatchEvalService:
                 continue
             published.append(publication)
         publications = published
-        show_items = [(*item, None) for items, _, _, _ in publications for item in items]
+        show_items = [(*item, stamp if full_occlusion else None)
+                      for items, _, _, stamp, full_occlusion in publications for item in items]
         shown = {name for name, _, _, _ in show_items}
         cached = [item for item in cached if item[0] not in shown]
 
@@ -711,9 +715,7 @@ class WatchEvalService:
                     current_subs.update(ring.snapshot_subscriptions(view_names))
             with self._lock:
                 if not self._closed:
-                    for items, _, reply, step in publications:
-                        # None is the ring's default override, so use the wire value for absence.
-                        stamp = STAMP_ABSENT if step is None else step
+                    for items, _, reply, stamp, _ in publications:
                         stamped_items = [(*item, stamp) for item in items]
                         if reply:
                             for item in stamped_items:
@@ -725,7 +727,7 @@ class WatchEvalService:
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
-        self._mark_reply_views([name for items, _, reply, _ in publications if reply for name, _, _ in items
+        self._mark_reply_views([name for items, _, reply, _, _ in publications if reply for name, _, _ in items
                                 if name not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:

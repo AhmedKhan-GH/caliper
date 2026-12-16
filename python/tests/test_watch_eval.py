@@ -2017,6 +2017,98 @@ def test_full_occlusion_sender_negotiation_and_refusal(eval_env, monkeypatch, se
         unregister_service(other_service, controls=eval_env)
 
 
+@pytest.mark.parametrize("sender", [
+    "python",
+    pytest.param("native", marks=pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")),
+])
+@pytest.mark.parametrize(("state", "expected_step"), [(C.RUN_NONE, None), (C.RUN_RUNNING, 14)])
+def test_full_occlusion_first_publication_keeps_the_evaluated_step(
+    eval_env, monkeypatch, sender, state, expected_step,
+):
+    from websockets.asyncio.client import connect
+
+    monkeypatch.setenv(CALIPER_NETIO, "1" if sender == "native" else "0")
+    server = caliper.serve(port=0)
+    handle = caliper.watch(_RecordingClassifier(4, 3), activations=False, groups=False)
+    service = eval_env.eval_service
+    with eval_env.lock:
+        eval_env.state = state
+        eval_env.n = 21
+    view = "eval.own1.stroke"
+    eval_id = "b" * 32
+    ink = torch.zeros((1, 1, 2, 2))
+    request = _scores_request(ink, reply="full", key="stroke", eval_id=eval_id,
+                              expand={"occlude": {"size": 1, "stride": 1, "fill": 0}})
+
+    async def receive(ws, kind, matches=lambda _: True):
+        while True:
+            msg = w.decode(await ws.recv())
+            assert not isinstance(msg, w.Error), msg
+            if isinstance(msg, kind) and matches(msg):
+                return msg
+            if isinstance(msg, w.Ping):
+                await ws.send(w.encode(w.Pong(msg.nonce)))
+
+    async def subscribe(ws, sub):
+        await ws.send(w.encode(w.Subscribe(sub, view, sub)))
+        reply = await receive(ws, w.ViewReply)
+        assert (reply.sub, reply.view, reply.request_id, reply.error) == (sub, view, sub, None)
+        with eval_env.cond:
+            eval_env.cond.wait_for(lambda: service.pending)
+
+    def check_snapshot(snapshot, sub):
+        assert (snapshot.view, snapshot.sub) == (view, sub)
+        assert snapshot.stamp is not None
+        assert snapshot.stamp.array()[0] == (w.STAMP_ABSENT if expected_step is None else expected_step)
+        data = snapshot.data.array().flatten()
+        header = json.loads(bytes(data[1:1 + int(data[0])].astype(np.uint8)))
+        assert (header["id"], header["step"]) == (eval_id, -1 if expected_step is None else expected_step)
+        assert "occlusion" in dict(header["views"])
+
+    async def go():
+        async with connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                           open_timeout=None, close_timeout=None) as ws:
+            caps = EVAL_CAPS + [w.CAP_EVAL_FULL_OCCLUDE, w.CAP_TIMELINES]
+            await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
+            welcome = await receive(ws, w.Welcome)
+            assert w.CAP_EVAL_FULL_OCCLUDE in welcome.capabilities
+            await receive(ws, w.Views, lambda msg: msg.session is not None)
+
+            # An ordinary result offers the lane before the first combined result exists.
+            _serve(service, _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32), 21)
+            await receive(ws, w.Views, lambda msg: any(entry["name"] == view for entry in msg.views))
+            await subscribe(ws, 1)
+            await ws.send(w.encode(w.Control(3, "interpret", interpretation=request)))
+            queued = await receive(ws, w.ControlReply)
+            assert (queued.request_id, queued.status) == (3, "queued"), queued
+            assert service.step(14) == 1
+
+            first = reply = None
+            while first is None or reply is None:
+                msg = await receive(ws, (w.Snapshot, w.ControlReply))
+                if isinstance(msg, w.Snapshot):
+                    first = msg
+                else:
+                    reply = msg
+                    assert (reply.request_id, reply.status) == (3, "ok"), reply
+                    assert (reply.result["eval_id"], reply.result["step"]) == (eval_id, expected_step)
+            check_snapshot(first, 1)
+
+            with eval_env.lock:
+                eval_env.n = 37
+            await subscribe(ws, 2)
+            assert service.step(37) == 0
+            replay = await receive(ws, w.Snapshot, lambda msg: msg.sub == 2)
+            check_snapshot(replay, 2)
+            assert replay.seq > first.seq
+            np.testing.assert_array_equal(replay.data.array(), first.data.array())
+
+    try:
+        asyncio.run(go())
+    finally:
+        handle.remove()
+
+
 def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
     from caliper import _programs
 
