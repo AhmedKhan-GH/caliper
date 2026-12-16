@@ -16,13 +16,31 @@ In a packaged install, Caliper App locates Caliper AI automatically in its priva
 
 ## Settings Access
 
-Settings open over the current page from any of three places:
+On builds with Builder, Settings open over the current page from any of three places:
 
 - The **⌘, Agent** button at the right of the command bar on the landing screen
 - The shortcut **⌘,** (Ctrl+, on Windows) on any page
 - **Setup** in the ⌘K prompt when no provider is set up, and **Model** after the model declined a request
 
-Escape or **esc Close** closes the popup. The app stores your choices in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
+Escape or **esc Close** closes the popup. The app stores your provider settings in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
+
+In Settings, click the percentage next to **Interface Size** and select 83%, 91%, 100%, 110%, or 120%. The app saves the size in `settings.json` in the [App-Data Folder](../reference/folders-and-environment.md#app-data-folder).
+
+![Settings with the Interface Size menu open](../assets/desktop/settings-size.png)
+
+Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it. Select **Reset** or press **⌘0** to return to 100%. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
+
+You can edit `settings.json` by hand or from a script. To set the size to 110%, save this JSON object.
+
+```json
+{"interface_size": 110}
+```
+
+Use an integer from the five percentages above. Omit `interface_size` or use `{}` for the default size of 100%. The app reloads the file while it runs. If it cannot read or use the file, it applies the default size and shows an error in Settings. Correct the file or its permissions to apply your choice.
+
+Builds without Builder, including the default Windows build, show file errors in the Home status bar and Event Log. Use the zoom shortcuts or edit `settings.json` to change the size on these builds.
+
+If the new file is absent at startup, the app can copy a valid size from `desktop-zoom.json` once. It keeps the old file as a backup.
 
 ## Provider Choice
 

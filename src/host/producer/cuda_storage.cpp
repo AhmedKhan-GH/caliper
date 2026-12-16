@@ -1,4 +1,5 @@
 #include "producer/cuda_storage.h"
+#include "renderer/cuda_driver.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -10,7 +11,6 @@
 #include <utility>
 
 #if defined(__linux__)
-#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -50,102 +50,31 @@ uint32_t element_bytes(uint32_t dtype) {
     }
 }
 
-// The CUDA driver ABI uses these types on Linux. No CUDA SDK is needed to build.
-using CudaResult = int;
-using CudaDevice = int;
-using CudaContext = void*;
-using CudaPointer = unsigned long long;
-struct CudaUuid { char bytes[16]; };
+namespace cu = caliper_host::cudadrv;
 
-struct Driver {
-    CudaResult (*init)(unsigned int) = nullptr;
-    CudaResult (*device_get)(CudaDevice*, int) = nullptr;
-    CudaResult (*device_attribute)(int*, int, CudaDevice) = nullptr;
-    CudaResult (*device_uuid)(CudaUuid*, CudaDevice) = nullptr;
-    CudaResult (*primary_retain)(CudaContext*, CudaDevice) = nullptr;
-    CudaResult (*primary_release)(CudaDevice) = nullptr;
-    CudaResult (*context_push)(CudaContext) = nullptr;
-    CudaResult (*context_pop)(CudaContext*) = nullptr;
-    CudaResult (*synchronize)() = nullptr;
-    CudaResult (*host_register)(void*, size_t, unsigned int) = nullptr;
-    CudaResult (*host_unregister)(void*) = nullptr;
-    CudaResult (*host_pointer)(CudaPointer*, void*, unsigned int) = nullptr;
-    CudaResult (*copy_htod)(CudaPointer, const void*, size_t) = nullptr;
-    CudaResult (*copy_dtoh)(void*, CudaPointer, size_t) = nullptr;
-    CudaResult (*error_name)(CudaResult, const char**) = nullptr;
-};
-
-const Driver* load_driver() {
-#if defined(__linux__)
-    void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!library) return nullptr;
-    static Driver driver;
-    struct Entry { void** destination; const char* name; };
-    const Entry entries[] = {
-        {reinterpret_cast<void**>(&driver.init), "cuInit"},
-        {reinterpret_cast<void**>(&driver.device_get), "cuDeviceGet"},
-        {reinterpret_cast<void**>(&driver.device_attribute), "cuDeviceGetAttribute"},
-        {reinterpret_cast<void**>(&driver.primary_retain), "cuDevicePrimaryCtxRetain"},
-        {reinterpret_cast<void**>(&driver.primary_release), "cuDevicePrimaryCtxRelease_v2"},
-        {reinterpret_cast<void**>(&driver.context_push), "cuCtxPushCurrent_v2"},
-        {reinterpret_cast<void**>(&driver.context_pop), "cuCtxPopCurrent_v2"},
-        {reinterpret_cast<void**>(&driver.synchronize), "cuCtxSynchronize"},
-        {reinterpret_cast<void**>(&driver.host_register), "cuMemHostRegister_v2"},
-        {reinterpret_cast<void**>(&driver.host_unregister), "cuMemHostUnregister"},
-        {reinterpret_cast<void**>(&driver.host_pointer), "cuMemHostGetDevicePointer_v2"},
-        {reinterpret_cast<void**>(&driver.copy_htod), "cuMemcpyHtoD_v2"},
-        {reinterpret_cast<void**>(&driver.copy_dtoh), "cuMemcpyDtoH_v2"},
-        {reinterpret_cast<void**>(&driver.error_name), "cuGetErrorName"},
-    };
-    for (const auto& entry : entries) {
-        *entry.destination = dlsym(library, entry.name);
-        if (!*entry.destination) {
-            dlclose(library);
-            return nullptr;
-        }
-    }
-    auto* uuid_slot = reinterpret_cast<void**>(&driver.device_uuid);
-    *uuid_slot = dlsym(library, "cuDeviceGetUuid_v2");
-    if (!*uuid_slot) *uuid_slot = dlsym(library, "cuDeviceGetUuid");
-    if (!*uuid_slot || driver.init(0) != 0) {
-        dlclose(library);
-        return nullptr;
-    }
-    // Function pointers stay valid through late output capsule releases.
-    return &driver;
-#else
-    return nullptr;
-#endif
-}
-
-const Driver* cuda_driver() {
-    static const Driver* driver = load_driver();
-    return driver;
-}
-
-bool cuda_ok(const Driver& driver, CudaResult result, const char* operation, std::string* error) {
-    if (!result) return true;
+bool cuda_ok(const cu::HostApi& driver, cu::CUresult result, const char* operation, std::string* error) {
+    if (result == cu::CUDA_SUCCESS) return true;
     const char* name = nullptr;
-    driver.error_name(result, &name);
+    driver.cuGetErrorName(result, &name);
     return fail(error, std::string(operation) + " failed with " +
                        (name ? name : std::to_string(result)) + ".");
 }
 
 class CurrentContext {
 public:
-    CurrentContext(const Driver& driver, CudaContext context, std::string* error) : driver_(driver) {
-        active_ = cuda_ok(driver_, driver_.context_push(context), "cuCtxPushCurrent", error);
+    CurrentContext(const cu::HostApi& driver, cu::CUcontext context, std::string* error) : driver_(driver) {
+        active_ = cuda_ok(driver_, driver_.cuCtxPushCurrent(context), "cuCtxPushCurrent", error);
     }
     ~CurrentContext() {
         if (active_) {
-            CudaContext previous = nullptr;
-            driver_.context_pop(&previous);
+            cu::CUcontext previous = nullptr;
+            driver_.cuCtxPopCurrent(&previous);
         }
     }
     explicit operator bool() const { return active_; }
 
 private:
-    const Driver& driver_;
+    const cu::HostApi& driver_;
     bool active_ = false;
 };
 
@@ -154,7 +83,8 @@ private:
 bool validate_cuda_view(const CudaAllocationInfo& allocation, const CudaTensorView& view,
                         uint64_t binding_alignment, CudaViewRange* range, std::string* error) {
     if (range) *range = {};
-    if (!range || !allocation.host_base || !allocation.cuda_base || !allocation.allocation_bytes ||
+    if (!range || (bool(allocation.host_base) == bool(allocation.segment)) ||
+        !allocation.cuda_base || !allocation.allocation_bytes ||
         !allocation.generation || allocation.device_ordinal < 0)
         return fail(error, "The CUDA allocation descriptor is invalid.");
     if (view.device_ordinal != allocation.device_ordinal)
@@ -184,7 +114,8 @@ bool validate_cuda_view(const CudaAllocationInfo& allocation, const CudaTensorVi
     uint64_t address = 0, allocation_end = 0, host_end = 0;
     if (!add(view.cuda_data, view.byte_offset, &address) ||
         !add(allocation.cuda_base, allocation.allocation_bytes, &allocation_end) ||
-        !add(uint64_t(reinterpret_cast<uintptr_t>(allocation.host_base)), allocation.allocation_bytes, &host_end) ||
+        (allocation.host_base &&
+         !add(uint64_t(reinterpret_cast<uintptr_t>(allocation.host_base)), allocation.allocation_bytes, &host_end)) ||
         address < allocation.cuda_base || address >= allocation_end)
         return fail(error, "The tensor address is outside the owned allocation.");
     (void)host_end;
@@ -207,13 +138,18 @@ bool validate_cuda_view(const CudaAllocationInfo& allocation, const CudaTensorVi
 }
 
 struct CudaStorage::Impl {
-    const Driver* driver = nullptr;
-    CudaDevice device = 0;
-    CudaContext context = nullptr;
+    const cu::HostApi* driver = nullptr;
+    cu::CUdevice device = 0;
+    cu::CUcontext context = nullptr;
     int ordinal = -1;
     std::array<uint8_t, 16> uuid{};
     std::thread::id thread = std::this_thread::get_id();
-    std::map<uint64_t, std::weak_ptr<CudaAllocation>> allocations;
+    struct AllocationRecord {
+        std::weak_ptr<CudaAllocation> owner;
+        uint64_t bytes = 0;
+        uint64_t generation = 0;
+    };
+    std::map<uint64_t, AllocationRecord> allocations;
     uint64_t next_generation = 1;
     mutable std::mutex retired_mutex;
     CudaAllocation* retired = nullptr;
@@ -228,7 +164,7 @@ CudaStorage::CudaStorage(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 CudaStorage::~CudaStorage() {
     // A live or queued allocation retains this object. Only an empty owner reaches destruction.
-    if (impl_->context) impl_->driver->primary_release(impl_->device);
+    if (impl_->context) impl_->driver->cuDevicePrimaryCtxRelease(impl_->device);
 }
 
 std::shared_ptr<CudaStorage> CudaStorage::create(int device_ordinal, std::string* error) {
@@ -236,30 +172,30 @@ std::shared_ptr<CudaStorage> CudaStorage::create(int device_ordinal, std::string
         fail(error, "The CUDA device ordinal is invalid.");
         return {};
     }
-    const auto* driver = cuda_driver();
-    if (!driver) {
+    const cu::HostApi& driver = cu::host_api();
+    if (!driver.ok) {
         fail(error, "The CUDA driver does not provide the required host memory functions.");
         return {};
     }
     auto impl = std::make_unique<Impl>();
-    impl->driver = driver;
+    impl->driver = &driver;
     impl->ordinal = device_ordinal;
-    if (!cuda_ok(*driver, driver->device_get(&impl->device, device_ordinal), "cuDeviceGet", error)) return {};
+    if (!cuda_ok(driver, driver.cuDeviceGet(&impl->device, device_ordinal), "cuDeviceGet", error)) return {};
     // The first three attributes are the Linux shared physical pool contract.
     const int attributes[] = {18, 88, 100, 19, 41, 99};
     for (const int attribute : attributes) {
         int value = 0;
-        if (!cuda_ok(*driver, driver->device_attribute(&value, attribute, impl->device),
+        if (!cuda_ok(driver, driver.cuDeviceGetAttribute(&value, attribute, impl->device),
                      "cuDeviceGetAttribute", error)) return {};
         if (value != 1) {
             fail(error, "The CUDA device does not support the registered host memory contract.");
             return {};
         }
     }
-    CudaUuid uuid{};
-    if (!cuda_ok(*driver, driver->device_uuid(&uuid, impl->device), "cuDeviceGetUuid", error)) return {};
+    cu::CUuuid uuid{};
+    if (!cuda_ok(driver, driver.cuDeviceGetUuid(&uuid, impl->device), "cuDeviceGetUuid", error)) return {};
     std::memcpy(impl->uuid.data(), uuid.bytes, impl->uuid.size());
-    if (!cuda_ok(*driver, driver->primary_retain(&impl->context, impl->device),
+    if (!cuda_ok(driver, driver.cuDevicePrimaryCtxRetain(&impl->context, impl->device),
                  "cuDevicePrimaryCtxRetain", error)) return {};
     return std::shared_ptr<CudaStorage>(new CudaStorage(std::move(impl)));
 }
@@ -271,6 +207,24 @@ bool CudaStorage::check_thread(std::string* error) const {
     if (std::this_thread::get_id() != impl_->thread)
         return fail(error, "The CUDA storage call must use its owner thread.");
     if (impl_->closed) return fail(error, "The CUDA storage owner is closed.");
+    return true;
+}
+
+bool CudaStorage::range_available(uint64_t cuda_base, uint64_t bytes, std::string* error) const {
+    uint64_t end = 0;
+    if (!cuda_base || !bytes || bytes > std::numeric_limits<size_t>::max() ||
+        !add(cuda_base, bytes, &end))
+        return fail(error, "The CUDA allocation range is invalid.");
+    auto next = impl_->allocations.lower_bound(cuda_base);
+    if (next != impl_->allocations.end() && next->first < end)
+        return fail(error, "The CUDA allocation overlaps an existing allocation owner.");
+    if (next != impl_->allocations.begin()) {
+        auto previous = next;
+        --previous;
+        uint64_t previous_end = 0;
+        if (!add(previous->first, previous->second.bytes, &previous_end) || previous_end > cuda_base)
+            return fail(error, "The CUDA allocation overlaps an existing allocation owner.");
+    }
     return true;
 }
 
@@ -307,13 +261,14 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
     CurrentContext current(*impl_->driver, impl_->context, error);
     if (!current) return {};
     // CU_MEMHOSTREGISTER_DEVICEMAP supplies the CUDA alias of these owned pages.
-    if (!cuda_ok(*impl_->driver, impl_->driver->host_register(host, size_t(allocation_bytes), 2),
+    if (!cuda_ok(*impl_->driver,
+                 impl_->driver->cuMemHostRegister(host, size_t(allocation_bytes), cu::kMemHostRegisterDeviceMap),
                  "cuMemHostRegister", error)) {
         return {};
     }
     allocation->registered_ = true;
-    CudaPointer pointer = 0;
-    if (!cuda_ok(*impl_->driver, impl_->driver->host_pointer(&pointer, host, 0),
+    cu::CUdeviceptr pointer = 0;
+    if (!cuda_ok(*impl_->driver, impl_->driver->cuMemHostGetDevicePointer(&pointer, host, 0),
                  "cuMemHostGetDevicePointer", error)) return {};
     uint64_t end = 0;
     if (!pointer || !add(uint64_t(pointer), allocation_bytes, &end)) {
@@ -321,10 +276,9 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
         return {};
     }
     allocation->info_.cuda_base = uint64_t(pointer);
-    if (!impl_->allocations.emplace(uint64_t(pointer), allocation).second) {
-        fail(error, "The CUDA alias overlaps an existing allocation owner.");
-        return {};
-    }
+    if (!range_available(uint64_t(pointer), allocation_bytes, error)) return {};
+    impl_->allocations.emplace(uint64_t(pointer),
+                               Impl::AllocationRecord{allocation, allocation_bytes, allocation->info_.generation});
     return allocation;
 #else
     (void)logical_bytes;
@@ -332,6 +286,27 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
     fail(error, "Registered producer storage requires Linux.");
     return {};
 #endif
+}
+
+std::shared_ptr<CudaAllocation> CudaStorage::register_segment(uint64_t cuda_base, uint64_t bytes,
+                                                          std::shared_ptr<CudaPoolSegment> segment,
+                                                          std::string* error) {
+    if (!check_thread(error) || !collect(error)) return {};
+    if (!segment) {
+        fail(error, "The CUDA pool segment owner is null.");
+        return {};
+    }
+    if (!range_available(cuda_base, bytes, error)) return {};
+    if (!impl_->next_generation) {
+        fail(error, "The CUDA allocation generation exceeds its range.");
+        return {};
+    }
+    CudaAllocationInfo info{nullptr, cuda_base, bytes, impl_->next_generation++, impl_->ordinal,
+                            impl_->uuid, std::move(segment)};
+    auto allocation = std::shared_ptr<CudaAllocation>(new CudaAllocation(std::move(info), shared_from_this()),
+        [](CudaAllocation* value) { value->storage_->retire(value); });
+    impl_->allocations.emplace(cuda_base, Impl::AllocationRecord{allocation, bytes, allocation->info_.generation});
+    return allocation;
 }
 
 bool CudaStorage::resolve(const CudaTensorView& view, std::shared_ptr<void> retained_capsule,
@@ -347,7 +322,7 @@ bool CudaStorage::resolve(const CudaTensorView& view, std::shared_ptr<void> reta
     if (found == impl_->allocations.begin())
         return fail(error, "The CUDA allocation has no registered producer owner.");
     --found;
-    auto owner = found->second.lock();
+    auto owner = found->second.owner.lock();
     if (!owner) return fail(error, "The CUDA allocation has no live producer owner.");
     CudaViewRange range;
     if (!validate_cuda_view(owner->info(), view, binding_alignment, &range, error)) return false;
@@ -359,7 +334,7 @@ bool CudaStorage::resolve(const CudaTensorView& view, std::shared_ptr<void> reta
 bool CudaStorage::synchronize(std::string* error) {
     if (!check_thread(error)) return false;
     CurrentContext current(*impl_->driver, impl_->context, error);
-    return current && cuda_ok(*impl_->driver, impl_->driver->synchronize(), "cuCtxSynchronize", error);
+    return current && cuda_ok(*impl_->driver, impl_->driver->cuCtxSynchronize(), "cuCtxSynchronize", error);
 }
 
 void CudaStorage::retire(CudaAllocation* allocation) noexcept {
@@ -380,17 +355,19 @@ bool CudaStorage::collect(std::string* error) {
     }
     if (!retired) return true;
     CurrentContext current(*impl_->driver, impl_->context, error);
-    bool drained = current && cuda_ok(*impl_->driver, impl_->driver->synchronize(), "cuCtxSynchronize", error);
+    bool drained = current && cuda_ok(*impl_->driver, impl_->driver->cuCtxSynchronize(), "cuCtxSynchronize", error);
     while (drained && retired) {
-        if (retired->registered_ && !cuda_ok(*impl_->driver, impl_->driver->host_unregister(retired->info_.host_base),
+        if (retired->registered_ && !cuda_ok(*impl_->driver, impl_->driver->cuMemHostUnregister(retired->info_.host_base),
                      "cuMemHostUnregister", error)) {
             drained = false;
             break;
         }
         auto* next = retired->retired_next_;
         auto found = impl_->allocations.find(retired->info_.cuda_base);
-        if (found != impl_->allocations.end() && found->second.expired()) impl_->allocations.erase(found);
-        std::free(retired->info_.host_base);
+        if (found != impl_->allocations.end() && found->second.generation == retired->info_.generation &&
+            found->second.owner.expired())
+            impl_->allocations.erase(found);
+        if (!retired->info_.segment) std::free(retired->info_.host_base);
         {
             std::lock_guard<std::mutex> lock(impl_->retired_mutex);
             impl_->retired_bytes -= retired->info_.allocation_bytes;
@@ -414,7 +391,7 @@ bool CudaStorage::close(std::string* error) {
     // A final deleter can run between the weak reference expiry and its queue insertion.
     // Registry entries leave only after collection frees their pages.
     if (!impl_->allocations.empty()) return fail(error, "CUDA storage still has allocation owners or pending releases.");
-    if (!cuda_ok(*impl_->driver, impl_->driver->primary_release(impl_->device),
+    if (!cuda_ok(*impl_->driver, impl_->driver->cuDevicePrimaryCtxRelease(impl_->device),
                  "cuDevicePrimaryCtxRelease", error)) return false;
     impl_->context = nullptr;
     impl_->closed = true;
@@ -429,7 +406,7 @@ uint64_t CudaStorage::pending_bytes() const {
 size_t CudaStorage::live_allocations() const {
     size_t count = 0;
     for (const auto& allocation : impl_->allocations)
-        if (!allocation.second.expired()) ++count;
+        if (!allocation.second.owner.expired()) ++count;
     return count;
 }
 
@@ -449,7 +426,7 @@ bool CudaStorage::copy_from_host(const std::shared_ptr<CudaAllocation>& allocati
     if (!bytes) return true;
     CurrentContext current(*impl_->driver, impl_->context, error);
     return current && cuda_ok(*impl_->driver,
-        impl_->driver->copy_htod(CudaPointer(allocation->info_.cuda_base + offset), source, size_t(bytes)),
+        impl_->driver->cuMemcpyHtoD(cu::CUdeviceptr(allocation->info_.cuda_base + offset), source, size_t(bytes)),
         "cuMemcpyHtoD", error);
 }
 
@@ -460,7 +437,7 @@ bool CudaStorage::copy_to_host(const std::shared_ptr<CudaAllocation>& allocation
     if (!bytes) return true;
     CurrentContext current(*impl_->driver, impl_->context, error);
     return current && cuda_ok(*impl_->driver,
-        impl_->driver->copy_dtoh(destination, CudaPointer(allocation->info_.cuda_base + offset), size_t(bytes)),
+        impl_->driver->cuMemcpyDtoH(destination, cu::CUdeviceptr(allocation->info_.cuda_base + offset), size_t(bytes)),
         "cuMemcpyDtoH", error);
 }
 

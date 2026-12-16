@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import copy
 import hmac
 import itertools
 import json
@@ -46,9 +47,9 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
@@ -61,8 +62,11 @@ from ._env_gen import (
 )
 from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
-from ._net_ring import Group, NetRing, canonical
+from ._net_ring import Group, NetRing, Pending, Retained, ViewState, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
+
+if TYPE_CHECKING:
+    from ._audio import _AudioPending
 
 __all__ = ["serve", "current_server", "NetServer", "NetTransport", "Link"]
 
@@ -182,7 +186,7 @@ class SnapData:
     data: Any                 # numpy
     aux: Any                  # numpy or None
     stats: list
-    red: Any                  # the Reduced (colormap, flags, range, axes, points fields)
+    red: Any                  # reduction metadata (colormap, flags, range, axes, points fields)
     stamp_steps: tuple | None = None   # (run step or None, wall ns) for the "timelines" stamp
     cadence: dict | None = None        # the shared cadence of its pass, for "programs" peers
     sample_rate: int | None = None     # 3.2 draft, capability "audio": PCM sample rate in Hz
@@ -786,10 +790,9 @@ class _Producer:
             if s_busy or st.q:
                 self.ring._wake()
             return
-        latest_audio = None
         with self.ring.lock:
             v = self.ring.views.get(s.view)
-            if v is None or v.id != s.view_id:
+            if self.ring.closed or v is None or v.id != s.view_id:
                 return
             key = canonical(s.resolved)
             g = v.groups.get(key)
@@ -799,16 +802,19 @@ class _Producer:
             g.update_rate()
             s.group = g
             if s.kind == _wire.Kind.AUDIO:
-                latest_audio = getattr(v, "latest", None)
+                latest = v.latest
+                snap = self._copy_snapshot(latest.pending(v, g)) if latest is not None else None
+            else:
+                saved = v.retained.get(key)
+                if saved is not None and saved.source_epoch is not v.source_epoch(s.resolved.get("source")):
+                    del v.retained[key]
+                    saved = None
+                snap = saved.payload if saved is not None else None
+            self._open_snapshot_sub(link, s, g, snap)
         self.ring.changed()
-        if latest_audio is not None:
-            from ._audio import _AudioReduced
-            red = _AudioReduced(latest_audio.stats, sample_rate=latest_audio.sample_rate)
-            snap = SnapData(
-                s.view, s.view_id, latest_audio.seq, latest_audio.stamp_ns, s.kind,
-                s.resolved, latest_audio.data.copy(), None, list(latest_audio.stats_list),
-                red, latest_audio.stamp_steps, None, sample_rate=latest_audio.sample_rate,
-            )
+
+    def _open_snapshot_sub(self, link: Link, s: Sub, group: Group, snap) -> None:
+        if snap is not None:
             link.offer_snapshot(s.sub, snap)
 
     def leave(self, link: Link, s: Sub) -> None:
@@ -932,31 +938,61 @@ class _Producer:
             self.history(st).append(floats, stamp, stamps or None)
         return got, busy
 
-    def deliver(self, p) -> None:
-        """A completed snapshot: copy it out of pinned memory and offer it to
-        every subscriber of its group."""
+    def _snapshot_view(self, p: Pending | _AudioPending) -> ViewState | None:
+        """The current owner of a completed stage, with the ring lock held."""
+        v = self.ring.views.get(p.view)
+        if self.ring.closed or v is None or v.id != p.view_id:
+            return None
+        if p.kind == _wire.Kind.AUDIO:
+            return v                 # audio already coalesces pending clips and keeps its own latest value
+        epoch = v.source_epoch(p.group.resolved.get("source"))
+        if epoch is None or epoch is not p.source_epoch:
+            return None
+        current = v.retained.get(p.group.key)
+        return v if current is None or p.seq > current.seq else None
+
+    def deliver(self, p: Pending | _AudioPending) -> None:
+        """Keep the latest completed host snapshot, even if its group went away."""
+        try:
+            with self.ring.lock:
+                if self._snapshot_view(p) is None:
+                    return
+            snap = self._copy_snapshot(p)
+        finally:
+            p.stage.busy = False
+        with self.ring.lock:
+            v = self._snapshot_view(p)
+            if v is None:
+                return
+            key = p.group.key
+            if p.kind == _wire.Kind.AUDIO or not p.retain:
+                self._publish_snapshot(p.group, snap)
+            else:
+                v.retained[key] = Retained(p.seq, p.source_epoch, snap)
+                self._publish_snapshot(v.groups.get(key), snap)
+        self.counters["published"] += 1
+
+    def _copy_snapshot(self, p: Pending | _AudioPending) -> SnapData:
         stage, red = p.stage, p.red
-        data = stage.data.numpy().copy() if hasattr(stage.data, "numpy") else stage.data.copy()
-        if stage.aux is not None:
-            aux = stage.aux.numpy().copy() if hasattr(stage.aux, "numpy") else stage.aux.copy()
-        else:
-            aux = None
+        if p.kind == _wire.Kind.AUDIO:
+            # Caliper.audio already owns the host PCM buffer and never reuses it.
+            return SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
+                            stage.data, None, p.stats_list, red, p.stamp_steps, sample_rate=p.sample_rate)
+        data = stage.data.numpy().copy()
+        aux = stage.aux.numpy().copy() if stage.aux is not None else None
         if red.stats is None:
             stats = host_stats(p.kind, data, aux)
-        elif red.stats_count:
-            st_raw = stage.stats[:red.stats_count]
-            stats = st_raw.numpy().tolist() if hasattr(st_raw, "numpy") else st_raw.tolist()
         else:
-            stats = []
-        stage.busy = False
-        self.counters["published"] += 1
-        snap = SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
-                        data, aux, stats, red, p.stamp_steps, p.cadence,
-                        sample_rate=getattr(p, "sample_rate", None))
-        with self.ring.lock:
-            subs = list(p.group.subs)
-        for link, sub in subs:
-            link.offer_snapshot(sub, snap)
+            stats = stage.stats[:red.stats_count].numpy().tolist() if red.stats_count else []
+        metadata = replace(red, data=None, aux=None, stats=None,
+                           axes=copy.deepcopy(red.axes), tile=copy.deepcopy(red.tile))
+        return SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
+                        data, aux, stats, metadata, p.stamp_steps, p.cadence)
+
+    def _publish_snapshot(self, group: Group | None, snap) -> None:
+        if group is not None:
+            for link, sub in group.subs:
+                link.offer_snapshot(sub, snap)
 
 
 def host_stats(kind: int, data, aux) -> list:
@@ -1722,11 +1758,13 @@ def serve(port: int = 0, control: bool = True) -> NetServer:
         if p is not None and not p.closed and not getattr(p, "listening", True):
             p.listen(port, control=control)   # connect() came first: one producer, now listening too
             s = p
+            scope = p._stream_scope
         else:
+            scope = _stream_scope()
             s = _make_server(port, control)
             _add_route(s)
         caliper._server = s
-        sf = StreamFile(s)
+        sf = StreamFile(s, scope)
         s._stream_file = sf
         s.producer.stream_file = sf
         sf.write()
@@ -1781,26 +1819,72 @@ def app_data_dir() -> str:
     return folder
 
 
-STREAM_FILE_VERSION = 1
+_LINUX_STREAMS = sys.platform == "linux"
+STREAM_FILE_VERSION = 2 if _LINUX_STREAMS else 1
+_stream_process = object()
+
+if _LINUX_STREAMS:
+    import fcntl
+
+    # The fork handlers and each open and close use the same lock. A child
+    # must not keep an open description that can keep a dead stream listed.
+    _stream_fds: set[int] = set()
+    _stream_fds_lock = threading.Lock()
+
+    def _stream_after_fork() -> None:
+        global _stream_process
+        for fd in _stream_fds:
+            os.close(fd)
+        _stream_fds.clear()
+        _stream_process = object()
+        _stream_fds_lock.release()
+
+    os.register_at_fork(before=_stream_fds_lock.acquire,
+                        after_in_parent=_stream_fds_lock.release,
+                        after_in_child=_stream_after_fork)
+
+    def _open_stream_fd(path, flags, mode=0o777, *, dir_fd=None) -> int:
+        with _stream_fds_lock:
+            fd = os.open(path, flags | os.O_CLOEXEC | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+            _stream_fds.add(fd)
+            return fd
+
+    def _close_stream_fd(fd: int) -> None:
+        with _stream_fds_lock:
+            _stream_fds.remove(fd)
+            os.close(fd)
+
+
+def _stream_scope() -> tuple[str, int] | None:
+    """Capture the boot and network namespace before the listener thread starts."""
+    if not _LINUX_STREAMS:
+        return None
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as boot_file:
+            boot = boot_file.read().strip()
+        net_ns = os.stat("/proc/thread-self/ns/net").st_ino
+    except (OSError, UnicodeError):
+        return None
+    return (boot, net_ns) if boot and net_ns else None
 
 
 class StreamFile:
-    """``<app data>/streams/<pid>.json`` while serve()'s server listens: what
-    the Caliper app's session list (F4 Attach to process) reads to list this
-    stream beside the shared-memory sessions and attach to it without the
-    link being pasted. It holds the server's stream URL with its token, the
-    same token as the link serve() prints, so it is written with mode 0600 in
-    a folder of mode 0700 (the owner only, as the hub file and the API file
-    are), and the app lists it only for the same user on the same machine
-    (``host``), with a live ``pid`` and a stream URL on 127.0.0.1. It is
-    rewritten when the view list changes (the pump thread), and removed when
-    the server closes; a killed script's file is removed by the app's next
-    listing. Writing it is best effort: a failure leaves serve() working, and
-    the link still attaches."""
+    """Owner-only discovery record for a listening server on this host.
 
-    def __init__(self, server):
+    The record carries the loopback URL and its token. The pump replaces it
+    atomically when views change, and close removes it. On Linux the record
+    holds an owner lock, and its name includes the server's session ID. A
+    failure to publish leaves the server and its link working.
+    """
+
+    def __init__(self, server, scope: tuple[str, int] | None):
         self.server = server
-        self.path = os.path.join(app_data_dir(), "streams", f"{os.getpid()}.json")
+        self._scope = scope
+        self._pid = os.getpid()
+        self._process = _stream_process
+        file_id = server.identity["id"] if _LINUX_STREAMS else str(self._pid)
+        self.path = os.path.join(app_data_dir(), "streams", f"{file_id}.json")
+        self._fd: int | None = None
         self._lock = threading.Lock()
         self._views: tuple | None = None
         self._closed = False
@@ -1812,56 +1896,123 @@ class StreamFile:
 
     def text(self, views: tuple) -> str:
         s = self.server
-        info = {"version": STREAM_FILE_VERSION, "pid": os.getpid(), "host": _host_name(),
+        info = {"version": STREAM_FILE_VERSION, "pid": self._pid, "host": _host_name(),
                 "session": s.identity["id"], "script": s.identity["script"],
                 "start_unix_ms": s.identity["start_unix_ms"], "port": s.port,
                 "stream_url": s.stream_url, "control": bool(s.control), "views": list(views)}
+        if self._scope is not None:
+            info["boot_id"], info["net_ns"] = self._scope
         return json.dumps(info, indent=2, sort_keys=True) + "\n"
 
+    def _in_owner(self) -> bool:
+        # A child can inherit a held instance mutex. Check before taking it.
+        return self._process is _stream_process and self._pid == os.getpid()
+
     def write(self, views: tuple | None = None) -> bool:
-        """(Re)writes the file atomically; True when it was written."""
+        """Replace the record atomically. Return True after publication."""
+        if not self._in_owner():
+            return False
         with self._lock:
             if self._closed or not self.server.stream_url:
+                return False
+            if _LINUX_STREAMS and self._scope is None:
+                _log.debug("cannot identify the Linux stream network namespace")
                 return False
             if views is None:
                 views = self._names()
             body = self.text(views).encode("utf-8")
             folder = os.path.dirname(self.path)
-            tmp = f"{self.path}.tmp.{os.getpid()}"
             try:
                 os.makedirs(folder, mode=0o700, exist_ok=True)
-                # The token goes only into a folder of this user's that no one
-                # else can enter: a shared or pre-made folder could hold a
-                # link at the file's name that leads elsewhere.
                 why = _private_folder(folder)
                 if why:
                     self._refuse(folder, why)
                     return False
-                try:
-                    os.unlink(tmp)                    # a leftover of this pid's; only this user writes here
-                except FileNotFoundError:
-                    pass
-                # Made new, never through a link, with its mode set at creation.
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-                fd = os.open(tmp, flags, 0o600)
-                try:
-                    os.write(fd, body)
-                finally:
-                    os.close(fd)
-                os.replace(tmp, self.path)
+                if _LINUX_STREAMS:
+                    if not self._write_linux(folder, body):
+                        return False
+                else:
+                    self._write_legacy(body)
             except OSError as e:
                 _log.debug("cannot write the stream file %s: %s", self.path, e)
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
                 return False
             self._views = views
             return True
 
+    def _write_legacy(self, body: bytes) -> None:
+        tmp = f"{self.path}.tmp.{self._pid}"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(body)
+            os.replace(tmp, self.path)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _matches_record(directory: int, name: str, fd: int) -> bool:
+        try:
+            named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return os.path.samestat(named, os.fstat(fd))
+
+    def _write_linux(self, folder: str, body: bytes) -> bool:
+        directory = _open_stream_fd(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            why = _private_folder(folder, fd=directory)
+            if why:
+                self._refuse(folder, why)
+                return False
+            name = os.path.basename(self.path)
+            stem = os.path.splitext(name)[0]
+            # Version 1 readers remove names that contain .json.tmp. by PID.
+            tmp = f"{stem}.tmp.v2.{secrets.token_hex(8)}"
+            fd = _open_stream_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                # Discovery tests only complete records. Take the lock before
+                # writing any bytes, and hold both locks during replacement.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with os.fdopen(fd, "wb", closefd=False) as output:
+                    output.write(body)
+                previous = self._fd
+                if previous is None:
+                    # Link without replacement. A different producer can have
+                    # the same PID and a colliding session ID.
+                    try:
+                        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                    except FileExistsError:
+                        name = f"{stem}-{secrets.token_hex(8)}.json"
+                        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                        self.path = os.path.join(folder, name)
+                else:
+                    if not self._matches_record(directory, name, previous):
+                        return False
+                    os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                self._fd = fd
+                if previous is not None:
+                    _close_stream_fd(previous)
+                return True
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=directory)
+                except OSError:
+                    pass
+                if self._fd != fd:
+                    _close_stream_fd(fd)
+        finally:
+            _close_stream_fd(directory)
+
     def _refuse(self, folder: str, why: str) -> None:
-        """Says once, on the script's standard error and without the token, why
-        the Caliper app will not list this stream."""
+        """Report a publication failure once, without the token."""
         if getattr(self, "_refused", False):
             return
         self._refused = True
@@ -1869,30 +2020,50 @@ class StreamFile:
               f"stream; attach with its link instead: {folder} {why}", file=sys.stderr, flush=True)
 
     def views(self, names) -> None:
-        """The view list changed (the pump thread): rewrite when the names did."""
+        """Replace the record when view names change."""
         names = tuple(names)
         if names != self._views:
             self.write(names)
 
     def remove(self) -> None:
-        """Removes the file and writes no more (idempotent)."""
+        """Remove the record and stop all updates."""
+        if not self._in_owner():
+            return
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             try:
-                os.unlink(self.path)
+                if _LINUX_STREAMS:
+                    self._remove_linux()
+                else:
+                    os.unlink(self.path)
             except OSError:
                 pass
 
+    def _remove_linux(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+        try:
+            folder, name = os.path.split(self.path)
+            directory = _open_stream_fd(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                if self._matches_record(directory, name, fd):
+                    os.unlink(name, dir_fd=directory)
+            finally:
+                _close_stream_fd(directory)
+        finally:
+            _close_stream_fd(fd)
+            self._fd = None
 
-def _private_folder(folder: str) -> str:
-    """'' when `folder` is a folder of this user's that no one else may read or
-    write (POSIX); otherwise why it is not."""
+
+def _private_folder(folder: str, *, fd: int | None = None) -> str:
+    """Return why a POSIX folder is unsuitable for a private record."""
     if os.name == "nt":
         return ""
     import stat
-    st = os.lstat(folder)
+    st = os.fstat(fd) if fd is not None else os.lstat(folder)
     if not stat.S_ISDIR(st.st_mode):
         return "is not a folder"
     if st.st_uid != os.getuid():
@@ -1966,7 +2137,10 @@ def connect(url: str | None = None):
         p = _producer if _producer is not None and not _producer.closed else None
         if p is None:
             from ._net_native import NativeServer
+            scope = _stream_scope()
             p = NativeServer(None)
+            # A later serve() opens the listener on this sender's thread.
+            p._stream_scope = scope
             _add_route(p)
         elif not hasattr(p, "connect_hub"):
             raise RuntimeError("caliper.connect() needs the native sender, and caliper.serve() runs "

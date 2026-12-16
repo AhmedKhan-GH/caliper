@@ -459,6 +459,12 @@ TEST_CASE("app session: deferred managed streams preserve blueprint navigation")
     CHECK(request.link == "explicit stream");
     CHECK_FALSE(request.keeps_page(true, false));
     CHECK_FALSE(request.keeps_page(false, true));
+
+    // The demo workspace can finish its switch before the save prompt opens the tab.
+    const StreamAttachRequest demo{"external stream", StreamAttachIntent::Demo};
+    CHECK(demo.keeps_page(false, false));
+    CHECK(demo.keeps_page(false, true));
+    CHECK(demo.keeps_page(true, false));
 }
 
 TEST_CASE("app session: a long loader runs on the job system and never holds a frame") {

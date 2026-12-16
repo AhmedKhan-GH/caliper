@@ -163,6 +163,8 @@ def macos_vm_pressure_level() -> PressureLevel:
 # Keep the start time across delayed observations above the limit.
 _PSI_FULL_LIMIT = 60.0
 _PSI_FULL_DURATION = 30.0
+# The kernel computes avg10 as a moving average with a 10-second period.
+_PSI_AVERAGE_WINDOW = 10.0
 # Use the existing native Caliper poll interval for the in-process sampler.
 _PSI_POLL_INTERVAL = 0.5
 
@@ -289,24 +291,39 @@ class LinuxPressureTracker:
         self._lock = threading.Lock()
         self._full_since: float | None = None
         self._last_full: float | None = None
+        self._last_full_total: int | None = None
         self._prev_some_total: int | None = None
         self._prev_events: dict[str, int] = {}
         self._events_source = ""
 
-    def _update_full(self, full_avg10: float) -> bool:
+    def _update_full(self, full: dict[str, float | int]) -> bool:
         now = self._clock()
         last = self._last_full
         if (
-            full_avg10 <= _PSI_FULL_LIMIT
+            full.get("avg10", 0.0) <= _PSI_FULL_LIMIT
             or not math.isfinite(now)
             or now < 0.0
             or (last is not None and now < last)
         ):
             self._full_since = self._last_full = None
+            self._last_full_total = None
             return False
+        total = full.get("total")
+        total = total if isinstance(total, int) else None
+        # As in the native probe, use cumulative stall time to check a gap
+        # longer than the avg10 period, even if the poller missed a sample.
+        if last is not None and now - last > _PSI_AVERAGE_WINDOW:
+            previous = self._last_full_total
+            sustained = (
+                total is not None and previous is not None and total >= previous
+                and (total - previous) / 1e6 > (now - last) * _PSI_FULL_LIMIT / 100.0
+            )
+            if not sustained:
+                self._full_since = None
         if self._full_since is None:
             self._full_since = now
         self._last_full = now
+        self._last_full_total = total
         return now - self._full_since >= _PSI_FULL_DURATION
 
     def _poll_full(self) -> None:
@@ -317,7 +334,7 @@ class LinuxPressureTracker:
             with self._lock:
                 if self._full_since is not None:
                     metrics = parse_linux_psi_metrics(self._psi_reader())
-                    self._update_full(metrics.get("full", {}).get("avg10", 0.0))
+                    self._update_full(metrics.get("full", {}))
                 if self._full_since is None:
                     self._polling = False
                     return
@@ -329,7 +346,7 @@ class LinuxPressureTracker:
     ) -> PressureLevel:
         with self._lock:
             metrics = parse_linux_psi_metrics(self._psi_reader() if psi_text is None else psi_text)
-            critical_psi = self._update_full(metrics.get("full", {}).get("avg10", 0.0))
+            critical_psi = self._update_full(metrics.get("full", {}))
             if self._poll_live and self._full_since is not None and not self._polling:
                 worker = threading.Thread(target=self._poll_full, daemon=True)
                 self._polling = True

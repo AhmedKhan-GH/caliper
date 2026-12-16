@@ -87,6 +87,7 @@ public:
     std::string close_on_hello;         // a refusal before WELCOME
     bool drop_on_hello = false;
     bool malformed_upgrade = false;
+    bool answer_pings = true;
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -100,6 +101,7 @@ public:
     std::vector<uint16_t> closes;             // close codes of ended connections
     std::vector<std::string> byes;            // BYE reasons the viewer sent
     std::vector<uint32_t> pongs;              // nonces of the viewer's PONGs
+    std::vector<uint32_t> pings;
     uint64_t seq = 0;
 
     // ---- 3.1 ------------------------------------------------------------------
@@ -505,7 +507,8 @@ private:
         } else if (auto* un = std::get_if<wire::Unsubscribe>(&m)) {
             unsubscribed.push_back(un->sub);   // sub_of keeps it: what is in flight still goes
         } else if (auto* p = std::get_if<wire::Ping>(&m)) {
-            send(wire::Pong{p->nonce});
+            pings.push_back(p->nonce);
+            if (answer_pings) send(wire::Pong{p->nonce});
         } else if (auto* po = std::get_if<wire::Pong>(&m)) {
             pongs.push_back(po->nonce);
         } else if (auto* vr = std::get_if<wire::ViewRequest>(&m)) {
@@ -1077,7 +1080,7 @@ TEST_CASE("live/net: a scene view refused for good unsubscribes instead of queue
 namespace {
 using SceneQ = caliper_live::SceneQueue;
 bool qpush(SceneQ& q, caliper_live::SceneItem it) { return caliper_live::scene_queue_push(q, std::move(it)); }
-std::deque<caliper_live::SceneItem>& qitems(SceneQ& q) { return q.items; }
+const std::deque<caliper_live::SceneItem>& qitems(const SceneQ& q) { return q.items(); }
 bool qwaits(const SceneQ& q) { return q.resync; }
 
 caliper_live::SceneItem sq_update(const std::string& path, const char* part, bool is_static = false) {
@@ -1189,6 +1192,11 @@ TEST_CASE("live/scene queue: a clear drops the queued updates it removes and the
     // A static recursive clear of the root removes everything queued, the earlier clear included.
     qpush(k, sq_clear("", true, true));
     CHECK(sq_log(k) == std::vector<std::string>{"clear <root>"});
+    // A recursive clear reaches a descendant whose parent has no queued update.
+    qpush(k, sq_update("arm/joint", CALIPER_NET_PART_POINTS));
+    qpush(k, sq_update("arms/joint", CALIPER_NET_PART_POINTS));
+    qpush(k, sq_clear("arm", true));
+    CHECK(sq_log(k) == std::vector<std::string>{"clear <root>", "arms/joint:points", "clear arm"});
 }
 
 // A sender that clears ever new paths while the display is paused: past kSceneQueueMax messages
@@ -2382,6 +2390,85 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
     }
     CHECK_FALSE(log.has(p.token));
     CHECK_FALSE(log.has("?token="));
+}
+
+TEST_CASE("live/net: round-trip time uses matching replies on the current connection") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(64, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+    FakeProducer p;
+    p.answer_pings = false;
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] {
+        return p.call([](FakeProducer& f) { return !f.pings.empty() && f.sub_of.count("loss") != 0; });
+    }));
+    CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
+
+    const uint32_t first = p.call([](FakeProducer& f) {
+        const uint32_t nonce = f.pings.back();
+        f.send(wire::Pong{nonce + 1});
+        const float value = 1.0f;
+        f.series.push_back(value);
+        wire::Series series;
+        series.sub = f.sub_of.at("loss");
+        series.view = "loss";
+        series.total = 1;
+        series.stamp_ns = 1000;   // A producer clock with a different origin.
+        series.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
+        f.send(series);
+        return nonce;
+    });
+    REQUIRE(poll_until(core, [&] { return view_status(core, "loss").updates == 1; }));
+    CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
+    CHECK(view_info(core, "loss").updates == 1);
+    CHECK(view_info(core, "loss").stamp_ns == 0);
+    CHECK(view_info(core, "loss").latency_ms == 0.0);
+    CHECK(view_status(core, "loss").latency_ms_last == 0.0);
+    const auto st = status(core);
+    CHECK(st.latency_samples == 0);
+    CHECK(st.latency_ms_median == 0.0);
+    CHECK(st.latency_ms_p95 == 0.0);
+    CHECK(st.latency_ms_max == 0.0);
+    CHECK(caliper_core_live_window_latencies(core, nullptr, nullptr, 0) == 0);
+
+    const auto delay = std::chrono::milliseconds(20);
+    std::this_thread::sleep_for(delay);
+    p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
+    REQUIRE(wait_until([&] { return caliper_live_rtt_ms(core).has_value(); }));
+    const auto sample = caliper_live_rtt_ms(core);
+    REQUIRE(sample.has_value());
+    CHECK(*sample >= delay.count());
+    p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
+    REQUIRE(viewer_caught_up(p));
+    CHECK(caliper_live_rtt_ms(core) == sample);
+
+    // Keep the receive side active for a full probe interval.
+    auto send_at = std::chrono::steady_clock::now();
+    REQUIRE(wait_until([&] {
+        if (std::chrono::steady_clock::now() < send_at) return false;
+        send_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        return p.call([](FakeProducer& f) {
+            f.append({2.0f});
+            return f.pings.size() >= 2;
+        });
+    }, CALIPER_NET_PING_INTERVAL_MS + CALIPER_NET_HANDSHAKE_TIMEOUT_MS));
+    const uint32_t previous = p.call([](FakeProducer& f) {
+        f.close(CALIPER_NET_CLOSE_GOING_AWAY);
+        return f.pings.back();
+    });
+    REQUIRE(wait_until([&] {
+        return p.call([&](FakeProducer& f) { return f.hellos == 2 && f.pings.back() != previous; });
+    }));
+    CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
+    p.call([&](FakeProducer& f) { f.send(wire::Pong{previous}); });
+    REQUIRE(viewer_caught_up(p));
+    CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
+    p.call([](FakeProducer& f) { f.send(wire::Pong{f.pings.back()}); });
+    REQUIRE(wait_until([&] { return caliper_live_rtt_ms(core).has_value(); }));
+    caliper_core_live_detach(core);
+    CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
 }
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {

@@ -15,6 +15,11 @@ template <class V>
 void camera_press_input(CameraPress<typename V::State>& press, V& view, int button, bool released) {
     ImGuiContext& context = *ImGui::GetCurrentContext();
     ImGuiIO& io = context.IO;
+    // The desktop remaps held click origins before ImGui consumes motion.
+    // Use the same origin for this frame, including motion on release.
+    const ImVec2 origin = io.MouseClickedPos[button];
+    if (press.down && (io.MouseDown[button] || io.MouseReleased[button]) && ImGui::IsMousePosValid(&origin))
+        press.set_origin(origin.x, origin.y);
     camera_press_frame(press, view, ImGui::IsMousePosValid(), io.MousePos.x, io.MousePos.y, released);
     if (!press.down || !ImGui::IsItemActive() || !io.MouseDown[button] || io.WantSetMousePos)
         return;
