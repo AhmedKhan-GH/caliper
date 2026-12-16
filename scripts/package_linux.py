@@ -61,7 +61,9 @@ def stage_package(args: argparse.Namespace, stage: Path) -> None:
     assets = wheel_web_assets(args.wheel)
     bin_dir = stage / "bin"
     runtime = stage / "share" / "caliper"
+    # The app starts each instrument in caliper-instrument-host from its own folder.
     for src, dst in ((args.app, bin_dir / "caliper"),
+                     (args.app.parent / "caliper-instrument-host", bin_dir / "caliper-instrument-host"),
                      (args.mcp, bin_dir / "caliper-mcp"),
                      (args.uv, runtime / "bin" / "uv")):
         require_aarch64_elf(src)
