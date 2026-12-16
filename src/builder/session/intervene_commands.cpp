@@ -486,6 +486,20 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
     return {};
 }
 
+static std::shared_ptr<EvaluationSource> evaluation_source(DataSources* sources) {
+    return sources ? std::dynamic_pointer_cast<EvaluationSource>(sources->get(CatalogKind::live)) : nullptr;
+}
+
+EvaluationRoute evaluation_route(DataSources* sources, const std::string& lane) {
+    const auto source = evaluation_source(sources);
+    return source ? source->route(lane) : EvaluationRoute{};
+}
+
+std::shared_ptr<EvaluationWatch> watch_evaluation(DataSources* sources, const CommandInvocation& invocation) {
+    const auto source = evaluation_source(sources);
+    return source ? source->watch(invocation) : nullptr;
+}
+
 CommandOutput interpretation_command(const CommandContext& context, RunControl* control,
                                      const CommandSourceContext* source_ctx) {
     const auto& name = context.invocation.name;
@@ -894,6 +908,18 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         return fail_with_recorded(
             fail(caliper_codes::kCommandInvalidArgs, "The interpretation request must contain valid UTF-8."),
             recorded_args);
+    }
+    // The session supplies a source context even for inline values. Recheck
+    // the original registration after resolution, just before dispatch.
+    if (source_ctx && !request && name == "run.eval" && params.contains("expand") && params["reply"] == "full") {
+        const auto source = evaluation_source(source_ctx->sources);
+        const auto& lane = params.at("key").get_ref<const std::string&>();
+        if (!source || !source->route(lane).supported)
+            return fail_with_recorded(fail(caliper_codes::kProgramResourcesUnavailable, kLiveEvaluationUnsupported),
+                                      recorded_args);
+        if (!source->admits(context.invocation, lane))
+            return fail_with_recorded(fail(caliper_codes::kInterpretRefused, "The evaluation is no longer active."),
+                                      recorded_args);
     }
     auto output = (binary_payload.bytes && !binary_payload.bytes->empty())
         ? control->interpret_with_binary(name, params, request, binary_payload)

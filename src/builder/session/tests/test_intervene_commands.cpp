@@ -644,6 +644,27 @@ TEST_CASE("interpretation: full occlusion requires an owned single-image request
     CHECK(run.interpretations.size() == 1);
 }
 
+TEST_CASE("interpretation: an inline full occlusion needs a live registration at execution") {
+    FakeRun run = training();
+    CommandDescriptor descriptor;
+    CommandInvocation invocation;
+    invocation.name = "run.eval";
+    invocation.evaluation_owner = "stroke";
+    invocation.evaluation_id = std::string(32, 'a');
+    invocation.args = {{"shape", {1, 1, 28, 28}}, {"reply", "full"}, {"tag", 1},
+                       {"expand", {{"occlude", {{"size", 3}, {"stride", 1}, {"fill", 0}}}}}};
+    invocation.buffers["values"] = std::make_shared<std::vector<std::uint8_t>>(784 * sizeof(float));
+    const CommandContext context{invocation, descriptor};
+    DataSources sources;
+    CommandSourceContext scope;
+    scope.sources = &sources;
+    CHECK_FALSE(watch_evaluation(&sources, invocation));
+    const auto result = interpretation_command(context, &run, &scope);
+    CHECK(result.error.code == "program.resources_unavailable");
+    CHECK(result.error.message == "This model cannot show live stroke evidence. Your drawing is still here.");
+    CHECK(run.interpretations.empty());
+}
+
 TEST_CASE("interpretation: source slots use the caller panel and reject ambiguity") {
     auto opened = Session::open(fresh_dir("eval_panel_slots") + "/workspace");
     REQUIRE(opened.error.ok());
