@@ -264,9 +264,10 @@ public:
                 if (!scene || !v->scene_drawn_updates) return;
                 scene_where_[view] = {scene->serial(), v->scene_drawn_updates};
             }
-            char buf[160];
-            std::snprintf(buf, sizeof buf, "where %s area %.2f %.2f %.2f %.2f scale %.3f", view.c_str(), v->geo_area[0],
-                          v->geo_area[1], v->geo_area[2], v->geo_area[3], io.DisplayFramebufferScale.x);
+            char buf[200];
+            std::snprintf(buf, sizeof buf, "where %s area %.2f %.2f %.2f %.2f scale %.3f display %.2f %.2f",
+                          view.c_str(), v->geo_area[0], v->geo_area[1], v->geo_area[2], v->geo_area[3],
+                          io.DisplayFramebufferScale.x, io.DisplaySize.x, io.DisplaySize.y);
             next(std::string(buf) + (v->geo_text.empty() ? "" : " " + v->geo_text));
             return;
         }
