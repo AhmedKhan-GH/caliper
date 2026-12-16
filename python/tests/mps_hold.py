@@ -1,9 +1,9 @@
 """Test-only Metal event gate for calls that must not wait for MPS work."""
 import ctypes
-from pathlib import Path
 import subprocess
 import tempfile
 import threading
+from pathlib import Path
 
 import pytest
 import torch
@@ -15,13 +15,13 @@ def mps_hold():
     torch_dir = Path(torch.__file__).resolve().parent
     with tempfile.TemporaryDirectory(prefix="caliper-test-mps-hold-") as build:
         library = Path(build) / "mps_hold.dylib"
-        command = ["xcrun", "clang++", "-std=c++17", "-dynamiclib", "-fobjc-arc", "-fblocks",
+        command = ["xcrun", "clang++", "-std=c++20", "-dynamiclib", "-fobjc-arc", "-fblocks",
                    str(Path(__file__).with_suffix(".mm")), "-o", str(library),
                    "-I", str(torch_dir / "include"), "-L", str(torch_dir / "lib"),
                    "-ltorch_cpu", "-lc10", "-Wl,-rpath," + str(torch_dir / "lib"),
                    "-framework", "Foundation", "-framework", "Metal",
                    "-framework", "MetalPerformanceShaders", "-framework", "MetalPerformanceShadersGraph"]
-        compiled = subprocess.run(command, capture_output=True, text=True)
+        compiled = subprocess.run(command, check=False, capture_output=True, text=True)
         assert compiled.returncode == 0, compiled.stdout + compiled.stderr
         native = ctypes.CDLL(str(library))  # CDLL releases the GIL for native waits.
         create = native.caliper_test_mps_hold_create
@@ -49,7 +49,7 @@ def mps_hold():
                     ready.set()
                     outcome["result"] = call()
                     assert not marker.query(), "the call returned after the MPS gate opened"
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001 - the controller raises it after cleanup
                     outcome["error"] = exc
                 finally:
                     ready.set()
