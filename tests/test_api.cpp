@@ -217,7 +217,7 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
 // subscription. Pumped from the test thread.
 struct TinyProducer {
     caliper_net::Client c;
-    bool open = false, welcomed = false;
+    bool open = false, welcomed = false, closed = false;
     int subscribes = 0;
     std::map<uint32_t, Json> subs;   // sub -> resolved data view
     uint64_t seq = 0;
@@ -242,6 +242,7 @@ struct TinyProducer {
                 h.session = wire::Identity{"tiny-producer", "tiny.py", 7, 1}.to_json();
                 send(h);
             }
+            if (e.type == T::Closed) closed = true;
             if (e.type != T::Message) continue;
             wire::Message m;
             if (!wire::decode(e.data.data(), e.data.size(), &m).ok()) continue;
@@ -1589,14 +1590,11 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                     {"shot", "--instruments", instruments, "--launch", "ai.caliperapp.hello-world", "--size", "640x400",
                      "--frames", "36000", "--out", out_png, "--api", "--api-port", "0", "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
-           p.text.find("shot cannot draw offscreen") == std::string::npos &&
-           std::chrono::steady_clock::now() < deadline && p.pid > 0) {
+           p.text.find("shot cannot draw offscreen") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     if (p.text.find("shot cannot draw offscreen") != std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
@@ -1712,24 +1710,27 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     if (const char* viewer = std::getenv("CALIPER_TEST_VIEWER_EXE"); viewer && *viewer) {
         TinyProducer prod;
         REQUIRE(prod.connect("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person));
-        const auto ready = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
-        while (!prod.welcomed && std::chrono::steady_clock::now() < ready) prod.pump(10);
+        while (!prod.welcomed && !prod.closed) prod.pump(10);
         REQUIRE(prod.welcomed);
+        // The viewer writes the heat view to its dump folder at each new update. After the first
+        // one, SIGTERM ends it gracefully, and it prints what it received.
+        const std::string dump = t.str("viewer-dump");
+        fs::create_directories(dump);
         Proc v;
         REQUIRE(v.start(viewer, {"--headless", "--url", "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person,
-                                 "--exit-after", "3", "--stats", "--data-dir", t.str("viewer-data")}, {}));
-        int code = -1;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);   // hang guard
-        while (std::chrono::steady_clock::now() < until) {
+                                 "--stats", "--data-dir", t.str("viewer-data"), "--dump-dir", dump}, {}));
+        const std::string heat = dump + "/heat.json";
+        while (!fs::exists(heat) && !v.exited() && !prod.closed) {
             prod.pump(5);
             v.read_some(0);
-            if (::waitpid(v.pid, &v.status, WNOHANG) == v.pid) {
-                v.pid = -1;
-                v.read_some(50);
-                code = WIFEXITED(v.status) ? WEXITSTATUS(v.status) : -1;
-                break;
-            }
         }
+        REQUIRE_MESSAGE(fs::exists(heat), v.text);
+        REQUIRE(v.stop());
+        while (!v.exited() && !prod.closed) {   // the producer serves the viewer until it ends
+            prod.pump(5);
+            v.read_some(0);
+        }
+        const int code = v.wait();
         CHECK_MESSAGE(code == 0, v.text);
         CHECK_MESSAGE(v.text.find("received session=tiny-producer ") != std::string::npos, v.text);
         const size_t at = v.text.find("received view=heat kind=heatmap updates=");
@@ -1741,7 +1742,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
             Proc b;
             REQUIRE(b.start(viewer, {"--headless", "--url", bad + person, "--exit-after", "3",
                                      "--data-dir", t.str("viewer-data")}, {}));
-            const int bad_code = b.wait(30000);   // hang guard
+            const int bad_code = b.wait();
             CHECK_MESSAGE(bad_code == 2, b.text);
             CHECK_MESSAGE(b.text.find(person) == std::string::npos, b.text);
             CHECK_MESSAGE(b.text.find(bad.substr(0, bad.find('?'))) != std::string::npos, b.text);
@@ -1758,9 +1759,8 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
 
     // SIGTERM ends the frames; the shot writes its image of the instrument it
     // shows and leaves neither the API file nor a listening socket.
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK(p.wait(15000) == 0);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK(p.wait() == 0);
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
     const std::string expected_shot_id = "ai.caliperapp.mnist";
 #else
@@ -1782,7 +1782,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                      "--frames", "36000", "--out", t.str("refused.png"), "--api", "--api-port", "0",
                      "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data}));
-    CHECK(q.wait(60000) == 1);   // hang guard
+    CHECK(q.wait() == 1);
     CHECK_MESSAGE(q.text.find("chmod 600") != std::string::npos, q.text);
     CHECK(q.text.find(person) == std::string::npos);
     CHECK_FALSE(fs::exists(api_file));
@@ -1825,13 +1825,10 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
                           "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_THROWING_WHERE=frame"}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
-    while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
-           p.pid > 0) {
+    while (p.text.find("[api] Caliper API on ") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
@@ -1954,14 +1951,13 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE(status);
     REQUIRE(status->as_string() == "PENDING");
     REQUIRE(reaches(throwing, "ACTIVE"));
-    REQUIRE_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
+    REQUIRE_MESSAGE(p.read_until("The rebuilt instrument drew its first frame."), p.text);
 #endif
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
     // API file goes, nothing listens, no layout was written.
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK_FALSE(fs::exists(api_file));
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
     CHECK(open_socket(port) == (api_sock)-1);
@@ -2004,14 +2000,11 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
                  "CALIPER_WINDOW_SIZE=640x400"});
     fs::current_path(here);
     REQUIRE(started);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
-           p.text.find("[api] not started") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
-           p.pid > 0) {
+           p.text.find("[api] not started") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
@@ -2032,9 +2025,8 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
     const uint16_t port = (uint16_t)port64;
     CHECK(http(port, "GET", "/v0/info", bearer(person)).status == 200);   // the file's token is the session token
 
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find(person) == std::string::npos);   // never in its standard output or error
 }
 #endif

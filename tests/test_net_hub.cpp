@@ -2224,21 +2224,19 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     double lr = 0.001;
     size_t controls_seen = 0, events_seen = 0;
     float fill = 0.0f;
-    auto last_snap = std::chrono::steady_clock::now();
-    const auto deadline = last_snap + std::chrono::seconds(90);   // hang guard
-    while (std::chrono::steady_clock::now() < deadline) {
+    auto last_snap = std::chrono::steady_clock::now();   // paces the fake producer's data, not a limit
+    // Ends at the end of the UI script, at a renderer other than Metal, or at the exit of the app.
+    for (;;) {
         w.once();
         app.read_some(2);
         if (app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos)
             break;
+        if (app.eof) break;
         // A renderer other than Metal (its whole line read): the run is skipped.
         if (const size_t r = app.text.find("[renderer] "); r != std::string::npos &&
             app.text.find('\n', r) != std::string::npos && app.text.find("[renderer] metal") == std::string::npos)
             break;
-        if (::waitpid(app.pid, &app.status, WNOHANG) == app.pid) {
-            app.pid = -1;
-            break;
-        }
+        if (app.exited()) break;
         if (std::chrono::steady_clock::now() - last_snap > std::chrono::milliseconds(50)) {
             p->snapshot(fill += 0.01f);
             p->append({fill});
@@ -2289,9 +2287,9 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
         }
     }
     out.ran = app.text.find("[renderer] metal") != std::string::npos;
-    if (app.pid > 0) {
-        ::kill(app.pid, SIGTERM);
-        const int code = app.wait(20000);   // hang guard
+    if (!app.exited()) {
+        app.stop();
+        const int code = app.wait();
         CHECK_MESSAGE(code == 0, "exit " << code << ", signal " << (WIFSIGNALED(app.status) ? WTERMSIG(app.status) : 0)
                                          << "\n" << app.text);
     }
