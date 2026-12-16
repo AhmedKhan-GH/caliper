@@ -60,6 +60,7 @@ struct UiVm::Impl {
     };
 #ifdef __EMSCRIPTEN__
     double deadline_ms = 0;
+    double late_slice_ms = 0;
     bool resume_instruction = false;
     int prepare_ref = LUA_NOREF;
     int export_ref = LUA_NOREF;

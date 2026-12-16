@@ -1,5 +1,6 @@
 // The command gateway over the builder session (session_gateway.h).
 #include "api/session_gateway.h"
+#include "api/snapshot_encoder.h"
 
 #include "../../caliper_codes.gen.h"
 
@@ -92,7 +93,7 @@ public:
         try {
             RequestInvocation r = request_invocation(std::move(request));
             if (!r.refused.empty()) return ready_command(std::move(r.refused));
-            return session_command(session_, std::move(r.invocation), r.options);
+            return session_command(session_, std::move(r.invocation), r.options, &encoder_);
         } catch (...) {
             return ready_command(refused(request.id, caliper_codes::kCommandHandlerFailed,
                                          "The command could not be handed to the command layer.", ""));
@@ -112,6 +113,8 @@ private:
     caliper_builder::Session& session_;
     const std::string table_;
     const std::string agent_table_;
+    // page.snapshot's writer; its thread ends with the gateway.
+    SnapshotEncoder encoder_;
 
     // The table without the commands agents may not run (`agents: false`).
     static std::string agent_table() {
@@ -128,7 +131,11 @@ private:
 
 std::unique_ptr<PendingCommand> session_command(caliper_builder::Session& session,
                                                 caliper_builder::CommandInvocation invocation,
-                                                caliper_builder::SubmitOptions options) {
+                                                caliper_builder::SubmitOptions options, SnapshotEncoder* encoder) {
+    if (encoder && invocation.name == "page.snapshot") {
+        std::string slot = snapshot_slot(invocation);
+        return encoder->pending(session.queue().submit(std::move(invocation), options), std::move(slot));
+    }
     if (invocation.name != "events.wait") return queued_command(session.queue().submit(std::move(invocation), options));
     // A long poll (design/instruments.md, Long Poll): the server holds the
     // request until its PendingCommand is ready, and a thread of its own waits

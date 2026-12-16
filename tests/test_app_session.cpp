@@ -185,7 +185,6 @@ struct FrameLoop {
     std::atomic<bool> capture_armed{false};
     std::atomic<int> capture_requests{0};
     std::mutex m;
-    std::vector<double> frame_ms;
     std::vector<std::array<std::string, 3>> activity;
     std::ostringstream err;   // read only after finish()
 
@@ -213,13 +212,7 @@ struct FrameLoop {
             session.start(o, h);
             started = true;
             while (!stop) {
-                const auto t0 = std::chrono::steady_clock::now();
                 session.frame();
-                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                {
-                    std::lock_guard<std::mutex> lock(m);
-                    frame_ms.push_back(ms);
-                }
                 if (capture_armed.exchange(false)) session.capture_ready(4, 2, std::vector<uint8_t>(32, 7));
                 ++frames;
                 std::this_thread::sleep_for(2ms);
@@ -229,8 +222,19 @@ struct FrameLoop {
         while (!started) std::this_thread::sleep_for(1ms);
     }
 
+    // Waits until the open ends: the session is adopted, the open failed, or it was closed.
+    // wait_open asks for the open first, so the state has left idle before the loop reads it.
+    cb::Session* open_wait() {
+        cb::Session* s = session.wait_open(std::chrono::milliseconds(1));
+        while (!s && session.open_error().empty() && session.opening())
+            s = session.wait_open(std::chrono::milliseconds(1));
+        // The open can end between wait_open and the reads of the state. The last
+        // call reads the end state without a wait.
+        return s ? s : session.wait_open(std::chrono::milliseconds(0));
+    }
+
     cb::Session& open() {
-        cb::Session* s = session.wait_open(20s);
+        cb::Session* s = open_wait();
         REQUIRE_MESSAGE(s != nullptr, session.open_error());
         return *s;
     }
@@ -258,7 +262,7 @@ AppSession::Options options(const std::string& workspace, bool chosen = true) {
 
 cb::CommandResult call(cb::Session& s, cb::CommandInvocation i) {
     auto f = s.queue().submit(std::move(i));
-    REQUIRE(f.wait_for(20s) == std::future_status::ready);
+    f.wait();
     return f.get();
 }
 
@@ -425,7 +429,7 @@ TEST_CASE("app session: commands from another thread run on the frame thread, in
     std::vector<std::future<cb::CommandResult>> futures;
     for (int n = 0; n < 20; ++n) futures.push_back(s.queue().submit(inv("toy.slow", {{"n", n}})));
     for (auto& f : futures) {
-        REQUIRE(f.wait_for(20s) == std::future_status::ready);
+        f.wait();
         CHECK(f.get().ok);
     }
     loop.finish();
@@ -476,11 +480,21 @@ TEST_CASE("app session: a long loader runs on the job system and never holds a f
     std::atomic<bool> loader_running{false};
     std::thread::id loader_thread, mark_thread;
     std::atomic<bool> mark_ran_during_loader{false};
-    const auto loader_time = 600ms;
+    std::atomic<bool> release{false};   // the test thread has read the worker state
+    std::atomic<uint64_t> frames_at_start{0};
     REQUIRE(s.registry().bind("loader.run", [&](const cb::CommandContext& ctx) {
                              loader_running = true;
                              loader_thread = std::this_thread::get_id();
-                             std::this_thread::sleep_for(loader_time);
+                             // On the frame thread this would never end, so it fails at once.
+                             if (loader_thread == loop.frame_id) {
+                                 loader_running = false;
+                                 return cb::CommandOutput::fail(cb::Error("test.loader_on_frame_thread", "the loader ran on the frame thread"));
+                             }
+                             // The loader holds until two frames passed while it runs and the
+                             // test read the worker state. A frame thread that waited for the
+                             // loader would stop the test here.
+                             frames_at_start = loop.frames.load();
+                             while (loop.frames < frames_at_start + 2 || !release) std::this_thread::sleep_for(1ms);
                              loader_running = false;
                              return cb::CommandOutput::ok({{"id", ctx.invocation.args.at("id")}, {"outputs", json::array()},
                                                            {"elapsed_ms", 600}});
@@ -494,31 +508,28 @@ TEST_CASE("app session: a long loader runs on the job system and never holds a f
     auto ran = s.queue().submit(inv("loader.run", {{"id", "slow"}}));
     auto mark = s.queue().submit(inv("toy.mark"));
     // The worker starts at the next frame; while it runs, frames keep coming.
-    const auto until = std::chrono::steady_clock::now() + 5s;
-    while (!loader_running && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(1ms);
-    REQUIRE(loader_running);
+    while (!loader_running) {
+        REQUIRE_MESSAGE(ran.wait_for(0s) != std::future_status::ready, "the loader command ended without a start");
+        std::this_thread::sleep_for(1ms);
+    }
     CHECK(loop.session.worker_busy());
     bool labelled = false;
     for (const auto& v : loop.jobs.views()) labelled = labelled || (v.running && v.label == "loader.run slow");
     CHECK(labelled);
-    uint64_t frames_before;
-    {
-        std::lock_guard<std::mutex> lock(loop.m);
-        frames_before = loop.frames.load();
-    }
-    REQUIRE(ran.wait_for(10s) == std::future_status::ready);
+    release = true;
+    ran.wait();
     const cb::CommandResult r = ran.get();
     CHECK(r.ok);
-    const uint64_t frames_during = loop.frames.load() - frames_before;
-    REQUIRE(mark.wait_for(10s) == std::future_status::ready);
+    const uint64_t frames_during = loop.frames.load() - frames_at_start;
+    mark.wait();
     CHECK(mark.get().ok);
     loop.finish();
 
     CHECK(loader_thread != loop.frame_id);
     CHECK(mark_thread == loop.frame_id);
     CHECK_FALSE(mark_ran_during_loader);   // the later command waited, in order
-    // A frame thread that waited for the loader could finish at most one frame
-    // while the loader runs.
+    // The loader ends only after two frames. A frame thread that waited for the
+    // loader would thus stop this test before it gets here.
     CHECK(frames_during >= 2);
 }
 
@@ -529,7 +540,7 @@ TEST_CASE("app session: critical pressure refuses a workspace open and lets the 
     loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kCritical);
     loop.run(options(workspace));
 
-    CHECK(loop.session.wait_open(2s) == nullptr);
+    CHECK(loop.open_wait() == nullptr);
     CHECK_FALSE(loop.session.opening());
     CHECK(loop.session.open_error().find("critical system memory pressure") != std::string::npos);
     CHECK_FALSE(fs::exists(workspace));
@@ -555,14 +566,14 @@ TEST_CASE("app session: critical pressure refuses queue workers and leaves the s
     auto save = s.queue().submit(std::move(save_call));
     auto list = s.queue().submit(inv("piece.list"));
     auto read = s.queue().submit(inv("blueprint.get"));
-    REQUIRE(save.wait_for(2s) == std::future_status::ready);
+    save.wait();
     const auto refused_save = save.get();
     CHECK(refused_save.id == "save-under-pressure");
     CHECK(refused_save.error.code == "command.failed");
     CHECK(refused_save.error.message.find("critical system memory pressure") != std::string::npos);
-    REQUIRE(list.wait_for(2s) == std::future_status::ready);
+    list.wait();
     CHECK(list.get().error.code == "command.failed");
-    REQUIRE(read.wait_for(2s) == std::future_status::ready);
+    read.wait();
     CHECK(read.get().ok);
     CHECK_FALSE(loop.session.worker_busy());
     CHECK_FALSE(fs::exists(fs::path(workspace) / "instruments" / "unsaved"));
@@ -591,16 +602,17 @@ TEST_CASE("app session: a refused worker settles the approval and the original s
     save_call.id = "approved-save-under-pressure";
     auto save = s.queue().submit(std::move(save_call));
     std::string approval;
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (approval.empty() && std::chrono::steady_clock::now() < deadline) {
+    while (approval.empty()) {
+        // An answered save means no approval card can come.
+        REQUIRE_MESSAGE(save.wait_for(0s) != std::future_status::ready, "the save ended without an approval card");
         for (const auto& pending : s.registry().pending_approvals()) approval = pending.approval;
         std::this_thread::sleep_for(2ms);
     }
     REQUIRE_FALSE(approval.empty());
     loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kCritical);
     auto decide = s.queue().approve(approval);
-    REQUIRE(decide.wait_for(2s) == std::future_status::ready);
-    REQUIRE(save.wait_for(2s) == std::future_status::ready);
+    decide.wait();
+    save.wait();
     const auto decision = decide.get();
     CHECK(decision.id == "approved-save-under-pressure");
     CHECK(decision.error.code == "command.failed");
@@ -617,7 +629,8 @@ TEST_CASE("app session: a refused worker settles the approval and the original s
 TEST_CASE("app session: shutdown answers waiting commands and closes the journal and the database") {
     TempDir t("shutdown");
     const std::string ws = t.str("ws");
-    std::future<cb::CommandResult> slow, a, b, c;
+    std::future<cb::CommandResult> slow, b, c;
+    std::shared_future<cb::CommandResult> a;
     std::string err;
     {
         FrameLoop loop;
@@ -625,16 +638,23 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
         cb::Session& s = loop.open();
         CHECK(call(s, inv("blueprint.new", {{"title", "Kept"}})).ok);
         std::atomic<bool> running{false};
+        std::atomic<bool> a_queued{false};
         REQUIRE(s.registry().bind("loader.run", [&](const cb::CommandContext&) {
                                  running = true;
-                                 std::this_thread::sleep_for(400ms);
+                                 // The shutdown answers a before it waits for this loader.
+                                 while (!a_queued) std::this_thread::sleep_for(1ms);
+                                 a.wait();
                                  return cb::CommandOutput::ok({{"id", "x"}, {"outputs", json::array()}, {"elapsed_ms", 400}});
                              }).ok());
         slow = s.queue().submit(inv("loader.run", {{"id", "x"}}));
-        a = s.queue().submit(inv("blueprint.get"));
+        a = s.queue().submit(inv("blueprint.get")).share();
+        a_queued = true;
         b = s.queue().submit(inv("panel.create", {{"id", "late"}, {"primitive", "text"}, {"options", {{"text", "t"}}}}));
         c = s.queue().submit(inv("history.undo"));
-        while (!running) std::this_thread::sleep_for(1ms);
+        while (!running) {
+            REQUIRE_MESSAGE(slow.wait_for(0s) != std::future_status::ready, "the loader ended without a start");
+            std::this_thread::sleep_for(1ms);
+        }
         loop.finish();   // closes the session on the frame thread while the loader runs
         err = loop.err.str();
     }
@@ -763,8 +783,7 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     REQUIRE(call(s, inv("blueprint.get")).ok);   // a read: no line
     REQUIRE(call(s, inv("history.undo")).ok);
     // The lines reach the Activity pane at the frame after the command.
-    const auto until = std::chrono::steady_clock::now() + 5s;
-    while (loop.lines().size() < 5 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
+    while (loop.lines().size() < 5) std::this_thread::sleep_for(2ms);
     loop.finish();
     const auto lines = loop.lines();
     REQUIRE(lines.size() == 5);
@@ -802,9 +821,7 @@ TEST_CASE("app session: the journal line of a command from the ui origin goes to
     REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
     REQUIRE(call(s, inv("panel.create", note, cb::CommandOrigin::api)).ok);
     CHECK(call(s, inv("panel.create", note)).error.code == "panel.exists");   // the person's own, failed
-    const auto until = std::chrono::steady_clock::now() + 5s;
-    while ((own_lines().empty() || loop.lines().size() < 3) && std::chrono::steady_clock::now() < until)
-        std::this_thread::sleep_for(2ms);
+    while (own_lines().empty() || loop.lines().size() < 3) std::this_thread::sleep_for(2ms);
     loop.finish();
     const auto mine = own_lines();
     REQUIRE(mine.size() == 1);
@@ -821,7 +838,12 @@ TEST_CASE("app session: the default workspace opens only on demand, a chosen one
     {
         FrameLoop loop;
         loop.run(options(t.str("default-ws"), false));
-        while (loop.frames < 30) std::this_thread::sleep_for(1ms);
+        // A frame that ran with no call shows that nothing opens by itself.
+        const uint64_t f0 = loop.frames.load();
+        while (loop.frames < f0 + 2) std::this_thread::sleep_for(1ms);
+        // An open sets its state at once, so these checks also see an open that its worker has yet to run.
+        CHECK_FALSE(loop.session.opening());
+        CHECK(loop.session.open_error().empty());
         CHECK_FALSE(fs::exists(t.str("default-ws")));   // nothing is created until something needs it
         CHECK(loop.session.session() == nullptr);
         loop.open();
@@ -839,8 +861,8 @@ TEST_CASE("app session: the default workspace opens only on demand, a chosen one
     CHECK(session->session() == nullptr);
     CHECK_FALSE(fs::exists(t.str("chosen")));
     auto adopt = [&] {
-        const auto until = std::chrono::steady_clock::now() + 20s;
-        while (!session->session() && std::chrono::steady_clock::now() < until) {
+        while (!session->session()) {
+            REQUIRE_MESSAGE(session->open_error().empty(), session->open_error());
             session->frame();
             std::this_thread::sleep_for(2ms);
         }
@@ -866,12 +888,11 @@ TEST_CASE("app session: a workspace that cannot be opened leaves the app running
     write_text(t.str("file"), "not a folder");
     FrameLoop loop;
     loop.run(options(t.str("file")));
-    CHECK(loop.session.wait_open(20s) == nullptr);
+    CHECK(loop.open_wait() == nullptr);
     CHECK_FALSE(loop.session.open_error().empty());
-    const auto until = std::chrono::steady_clock::now() + 5s;
-    while (loop.lines().empty() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
+    while (loop.lines().empty()) std::this_thread::sleep_for(2ms);
     const uint64_t frames = loop.frames;
-    while (loop.frames == frames && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
+    while (loop.frames == frames) std::this_thread::sleep_for(2ms);
     CHECK(loop.frames > frames);   // the frames go on
     loop.finish();
     const auto lines = loop.lines();
@@ -902,8 +923,7 @@ TEST_CASE("app session: the command script runs through the queue and writes eac
     o.results = t.str("results.jsonl");
     loop.run(o);
     CHECK(loop.session.script_running());
-    const auto until = std::chrono::steady_clock::now() + 20s;
-    while (loop.session.script_running() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
+    while (loop.session.script_running()) std::this_thread::sleep_for(2ms);
     CHECK_FALSE(loop.session.script_running());
     loop.finish();
 
@@ -948,8 +968,9 @@ TEST_CASE("app session: an agent's blueprint edit is held with its diff in the p
             cb::CommandOrigin::mcp));
     std::string id;
     json pending;
-    const auto until = std::chrono::steady_clock::now() + 10s;
-    while (id.empty() && std::chrono::steady_clock::now() < until) {
+    while (id.empty()) {
+        // An answered edit means no approval card can come.
+        REQUIRE_MESSAGE(held.wait_for(0s) != std::future_status::ready, "the edit ended without an approval card");
         for (const auto& p : s.registry().pending_approvals()) {
             id = p.approval;
             pending = cb::pending_approval_to_json(p);
@@ -957,7 +978,9 @@ TEST_CASE("app session: an agent's blueprint edit is held with its diff in the p
         std::this_thread::sleep_for(2ms);
     }
     REQUIRE_FALSE(id.empty());
-    CHECK(held.wait_for(50ms) == std::future_status::timeout);
+    // The queue runs in order, so this answer shows the held edit is parked.
+    REQUIRE(call(s, inv("blueprint.get")).ok);
+    CHECK(held.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     INFO(pending.dump());
     CHECK(pending["invocation"]["name"] == "panel.create");
     REQUIRE(pending["review"].is_object());
@@ -968,7 +991,8 @@ TEST_CASE("app session: an agent's blueprint edit is held with its diff in the p
     // GET /v0/approvals/{id} gives the same review, read from the pending
     // approvals of the last frame.
     json looked = json::object();
-    while (looked.value("state", "") != "pending" && std::chrono::steady_clock::now() < until) {
+    while (looked.value("state", "") != "pending") {
+        REQUIRE_MESSAGE(held.wait_for(0s) != std::future_status::ready, "the edit ended before its card showed");
         looked = json::parse(gateway->approval_json(id));
         std::this_thread::sleep_for(2ms);
     }
@@ -979,7 +1003,7 @@ TEST_CASE("app session: an agent's blueprint edit is held with its diff in the p
 
     // Approved, it runs as it was shown.
     REQUIRE(s.queue().approve(id).get().ok);
-    REQUIRE(held.wait_for(10s) == std::future_status::ready);
+    held.wait();
     CHECK(held.get().ok);
     CHECK(s.open_blueprint()->blueprint.panels.size() == 1);
     CHECK(json::parse(gateway->approval_json(id))["state"] == "decided");
@@ -996,27 +1020,22 @@ TEST_CASE("app session: the blueprint page shows for every instrument.open and f
     FrameLoop loop;
     loop.run(options(t.str("ws")));
     cb::Session& s = loop.open();
-    auto opened = [&](uint64_t want) {
-        const auto until = std::chrono::steady_clock::now() + 5s;
-        while (loop.session.blueprints_opened() != want && std::chrono::steady_clock::now() < until)
-            std::this_thread::sleep_for(2ms);
-        return loop.session.blueprints_opened();
-    };
+    // The command counts the page before its answer comes, so the count is final after call().
     REQUIRE(call(s, inv("blueprint.new", {{"title", "Mine"}})).ok);   // ui
-    CHECK(opened(0) == 0);
+    CHECK(loop.session.blueprints_opened() == 0);
     REQUIRE(call(s, inv("instrument.save")).ok);
     REQUIRE(call(s, inv("blueprint.new", {{"title", "Theirs"}}, cb::CommandOrigin::agent)).ok);
-    CHECK(opened(1) == 1);
+    CHECK(loop.session.blueprints_opened() == 1);
     REQUIRE(call(s, inv("instrument.save")).ok);
     REQUIRE(call(s, inv("blueprint.open", {{"path", "instruments/mine/mine.blueprint.toml"}}, cb::CommandOrigin::mcp)).ok);
-    CHECK(opened(2) == 2);
+    CHECK(loop.session.blueprints_opened() == 2);
     REQUIRE(call(s, inv("blueprint.new", {{"title", "Program"}}, cb::CommandOrigin::api)).ok);
-    CHECK(opened(2) == 2);
+    CHECK(loop.session.blueprints_opened() == 2);
     CHECK_FALSE(call(s, inv("blueprint.new", {{"id", "Bad Id"}}, cb::CommandOrigin::agent)).ok);
-    CHECK(opened(2) == 2);
+    CHECK(loop.session.blueprints_opened() == 2);
     REQUIRE(call(s, inv("instrument.save")).ok);
     REQUIRE(call(s, inv("instrument.open", {{"id", "theirs"}})).ok);   // ui
-    CHECK(opened(3) == 3);
+    CHECK(loop.session.blueprints_opened() == 3);
 }
 
 TEST_CASE("app session: staged blueprint stays offscreen until blueprint.check passes cleanly") {
@@ -1880,7 +1899,10 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
     const auto gateway = loop.session.command_gateway();
     REQUIRE(gateway);
     CHECK(json::parse(gateway->table_json())["commands"].size() > 30);
-    while (loop.frames < 10) std::this_thread::sleep_for(1ms);
+    // A frame that ran after the table call shows that the table opens nothing.
+    const uint64_t f0 = loop.frames.load();
+    while (loop.frames < f0 + 2) std::this_thread::sleep_for(1ms);
+    CHECK_FALSE(loop.session.opening());
     CHECK_FALSE(fs::exists(t.str("default-ws")));   // the table needs no workspace
 
     caliper_api::CommandRequest r;
@@ -1889,9 +1911,7 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
     r.args = R"({"title": "Demo"})";
     r.origin = "api";
     std::unique_ptr<caliper_api::PendingCommand> p = gateway->submit(r);
-    const auto until = std::chrono::steady_clock::now() + 20s;
-    while (!p->ready() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
-    REQUIRE(p->ready());
+    while (!p->ready()) std::this_thread::sleep_for(2ms);
     const json env = json::parse(p->envelope());
     CHECK(env["id"] == "api-1");
     CHECK(env["ok"] == true);
@@ -2005,7 +2025,6 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     const int port = api["port"].get<int>();
     const std::string token = api["token"].get<std::string>();
     json instrument_rows = json::array();
-    const auto active_deadline = std::chrono::steady_clock::now() + caliper_test::scaled_wait(20s);  // hang guard
     bool active = false;
     do {
         cb::mcp::HttpRequest request;
@@ -2014,20 +2033,25 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
         request.body = "{}";
         request.headers = {{"Authorization", "Bearer " + token}, {"Content-Type", "application/json"}};
         cb::mcp::HttpLimits limits;
-        limits.total_timeout_ms = 10000;  // hang guard for one exchange
         const auto response = cb::mcp::loopback_http_request("127.0.0.1", port, request, limits);
         REQUIRE_MESSAGE(response.ok(), response.error.message);
         REQUIRE(response.status == 200);
         const json reply = json::parse(response.body);
         REQUIRE(reply["ok"] == true);
         instrument_rows = reply["result"]["instruments"];
-        active = std::any_of(instrument_rows.begin(), instrument_rows.end(), [](const auto& entry) {
-            return entry["id"] == "ai.caliperapp.hello-world" && entry["status"] == "ACTIVE";
-        });
-        if (!active) p.read_some(20);
-    } while (!active && std::chrono::steady_clock::now() < active_deadline);
-    CAPTURE(instrument_rows.dump());
-    CHECK(active);
+        std::string status = "absent";
+        for (const auto& entry : instrument_rows)
+            if (entry["id"] == "ai.caliperapp.hello-world") status = entry["status"].get<std::string>();
+        active = status == "ACTIVE";
+        if (!active) {
+            CAPTURE(instrument_rows.dump());
+            // The script launched the instrument, so only PENDING can still become ACTIVE.
+            REQUIRE_MESSAGE(status == "PENDING", "ai.caliperapp.hello-world is " << status);
+            // The app is gone, so the status cannot change any more.
+            REQUIRE_MESSAGE(!(p.eof || p.exited()), p.text);
+            p.read_some(20);
+        }
+    } while (!active);
 
     // SIGTERM closes the hidden window as a click would; the session closes
     // its journal and its database before the process ends.
@@ -2390,21 +2414,24 @@ TEST_CASE("app session: the session holds the app's run control, and the run com
     // An mcp client's request waits for the person's card, then runs.
     auto held = s.queue().submit(inv("run.set_param", {{"name", "lr"}, {"value", 0.03}}, cb::CommandOrigin::mcp));
     std::string id;
-    const auto until = std::chrono::steady_clock::now() + 10s;
-    while (id.empty() && std::chrono::steady_clock::now() < until) {
+    while (id.empty()) {
+        // An answered request means no approval card can come.
+        REQUIRE_MESSAGE(held.wait_for(0s) != std::future_status::ready, "the request ended without an approval card");
         for (const auto& p : s.registry().pending_approvals())
             if (p.invocation.name == "run.set_param") id = p.approval;
         std::this_thread::sleep_for(2ms);
     }
     REQUIRE_FALSE(id.empty());
-    CHECK(held.wait_for(50ms) == std::future_status::timeout);
+    // The queue runs in order, so this answer shows the held request is parked.
+    REQUIRE(call(s, inv("run.state")).ok);
+    CHECK(held.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     {
         std::lock_guard<std::mutex> lock(link.m);
         REQUIRE(link.sent.size() == 1);
         CHECK(link.sent[0].value == "0.02");
     }
     REQUIRE(s.queue().approve(id).get().ok);
-    REQUIRE(held.wait_for(10s) == std::future_status::ready);
+    held.wait();
     CHECK(held.get().ok);
     std::lock_guard<std::mutex> lock(link.m);
     REQUIRE(link.sent.size() == 2);

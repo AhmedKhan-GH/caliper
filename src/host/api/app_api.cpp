@@ -40,8 +40,8 @@ bool api_wanted(const CommandLine& cl) {
 
 namespace {
 
-// The folder of the WebAssembly views that the blueprint page loads for the
-// programs of its scene panels (api_server.h, kBlueprintAssets): CALIPER_WEB_DIR
+// The folder of the WebAssembly files that draw the instrument page
+// (api_server.h, kBlueprintAssets): CALIPER_WEB_DIR
 // when set, else web/ in the app bundle's Resources or beside the executable,
 // else, for a build folder inside the source tree (as the CMake presets make
 // it), the Python package's _web folder of that tree, where

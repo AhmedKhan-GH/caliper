@@ -78,6 +78,18 @@ struct RunEntry {
 // A RunEntry in the command table's form.
 nlohmann::json run_entry_json(const RunEntry& entry);
 
+// The state of the run that an instrument page waits for, as its loading surfaces show it
+// (src/host/pages/project_loading.h): the attached run's `state`, or when that is empty or "none", the
+// state of the session's run `run` in the runner's list, else of the entry that the app shows, else of
+// the only entry when no run is named and none is attached.
+inline std::string run_load_state(std::string state, bool attached, const std::string& run,
+                                  const std::vector<RunEntry>& entries) {
+    if (!state.empty() && state != "none") return state;
+    for (const RunEntry& entry : entries)
+        if (entry.id == run || entry.attached || (entries.size() == 1 && !attached && run.empty())) return entry.state;
+    return state;
+}
+
 // Whether `id` is a valid run id: 1 to 40 bytes of a-z, 0-9 and '-'.
 bool valid_run_id(const std::string& id);
 

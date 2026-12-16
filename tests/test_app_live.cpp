@@ -50,6 +50,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -88,8 +89,6 @@ Http http(uint16_t port, const std::string& method, const std::string& target, c
     Http out;
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
-    timeval tv{60, 0};
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -1567,15 +1566,19 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     // The live sources reach the catalog with their shapes, and with a rate
     // once a few snapshots have arrived.
     std::map<std::string, json> live;
-    const auto until = std::chrono::steady_clock::now() + 30s;
-    while (std::chrono::steady_clock::now() < until) {
+    // The wait ends when the app or the producer ended, because no snapshot can come then.
+    for (;;) {
         live = live_entries(port, token);
         if (live.count("live:attn") && live.count("live:attn.entropy") && live["live:attn"]["rate_hz"].is_number() &&
             live["live:attn"]["rate_hz"].get<double>() > 0.0)
             break;
-        std::this_thread::sleep_for(200ms);
+        if (app.eof || app.exited() || producer.eof || producer.exited()) break;
+        app.read_some(50);
+        producer.read_some(0);
     }
     INFO(json(live).dump());
+    INFO(app.text);
+    INFO(producer.text);
     REQUIRE(live.count("live:attn") == 1);
     REQUIRE(live.count("live:attn.entropy") == 1);
     REQUIRE(live.count("live:entropy.l0") == 1);
@@ -1623,12 +1626,25 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
 
     // While it trains: two captures and two renders of the heatmap a moment
     // apart differ, and the source's newest snapshot moves on.
-    std::this_thread::sleep_for(1500ms);
+    // The first snapshot has arrived when the source has an update time. The wait ends with a
+    // failure when the app or the producer ended.
+    const auto updated_at = [&] {
+        return ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"].value("updated_at", std::string());
+    };
+    const auto wait_updated = [&](const std::function<bool(const std::string&)>& wanted) {
+        for (;;) {
+            if (wanted(updated_at())) return true;
+            if (app.eof || app.exited() || producer.eof || producer.exited()) return false;
+            app.read_some(50);
+            producer.read_some(0);
+        }
+    };
+    REQUIRE_MESSAGE(wait_updated([](const std::string& u) { return !u.empty(); }), (app.text + producer.text));
     const Image a = decode(ok(port, token, "capture.frame"));
     const Image heads_a = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
-    const std::string updated_a = ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"]
-                                      .value("updated_at", std::string());
-    std::this_thread::sleep_for(3000ms);
+    const std::string updated_a = updated_at();
+    // The stream moved on when the update time differs from the first capture's.
+    REQUIRE_MESSAGE(wait_updated([&](const std::string& u) { return u != updated_a; }), (app.text + producer.text));
     const Image b = decode(ok(port, token, "capture.frame"));
     const Image heads_b = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
     const std::string updated_b = ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"]

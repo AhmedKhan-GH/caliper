@@ -264,18 +264,18 @@ features:
     title: MSAA
     status: planned
     scope: supporting
-    summary: M21 (World-Model Playground) adds multisample anti-aliasing to smooth the edges of the scene view's drawing.
+    summary: Multisample anti-aliasing smooths the edges of shapes in the scene view.
     depends_on: [REN-09]
-    docs: docs/roadmap/milestones.md#later-milestones
+    docs: docs/roadmap/milestones.md#scene-rendering
     issue: null
 
   - id: REN-30
     title: Thick Lines and Ribbons
     status: planned
     scope: core
-    summary: M21 (World-Model Playground) draws thick lines and ribbons with a width in pixels in the scene view, natively and over WebGPU.
+    summary: The native and WebGPU renderers draw thick lines and ribbons with widths in pixels in the scene view.
     depends_on: [REN-11]
-    docs: docs/roadmap/milestones.md#later-milestones
+    docs: docs/roadmap/milestones.md#scene-rendering
     issue: null
 
   - id: REN-31

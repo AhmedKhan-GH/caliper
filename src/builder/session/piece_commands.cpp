@@ -70,17 +70,6 @@ std::optional<blueprint::PieceFrom> from_arg(const json& args) {
 }
 
 
-// The first error of a decode, as an error of the command.
-Error first_error(const std::vector<blueprint::Diagnostic>& ds, const char* code, const std::string& base) {
-    for (const blueprint::Diagnostic& d : ds) {
-        if (!d.is_error()) continue;
-        std::string message = d.message;
-        if (d.line > 0) message += " (line " + std::to_string(d.line) + ", column " + std::to_string(d.column) + ")";
-        return fail(code ? code : d.code, message, d.path.empty() ? base : base + "." + d.path);
-    }
-    return {};
-}
-
 // ---- base64 of a sample's data (RFC 4648, with padding)
 
 bool base64_decode(std::string_view in, std::string* out) {
@@ -240,9 +229,7 @@ std::vector<std::string> workspace_names(const fs::path& root) {
     return out;
 }
 
-std::string workspace_path(const std::string& name, std::uint32_t version) {
-    return std::string(kPiecesFolder) + "/" + name + "/" + std::to_string(version);
-}
+std::string workspace_path(const std::string& name, std::uint32_t version) { return workspace_piece_path(name, version); }
 
 // One saved version of the workspace, with its hash checked against a hash
 // that its manifest gives.
@@ -275,41 +262,11 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
         f.error = e.code == cp::kPieceNotFound ? fail(cp::kPieceBadManifest, "The piece's folder has no piece.toml.") : e;
         return f;
     }
-    blueprint::PieceParse parsed = blueprint::piece_from_toml(manifest);
-    if (Error e = first_error(parsed.diagnostics, cp::kPieceBadManifest, "piece.toml")) {
-        f.error = e;
-        return f;
-    }
-    f.piece = std::move(parsed.piece);
-    if (f.piece.name != name || f.piece.version != version) {
-        f.error = fail(cp::kPieceBadManifest, "The manifest names " + f.piece.name + " version " +
-                                                  std::to_string(f.piece.version) + ", and its folder is " +
-                                                  workspace_path(name, version) + ".");
-        return f;
-    }
-    for (const char* file : blueprint::kPieceFiles) {
-        std::string text;
-        const std::size_t max_bytes =
-            (std::string_view(file) == "ui.luau") ? blueprint::piece_limits::kUiFileBytes
-                                                  : blueprint::piece_limits::kFileBytes;
-        Error e = read_inside(root, folder / file, max_bytes, &text);
-        if (e.code == cp::kPieceNotFound) continue;
-        if (e) {
-            f.error = e;
-            return f;
-        }
-        f.piece.files[file] = std::move(text);
-    }
-    const std::string hash = cp::piece_hash(f.piece);
-    if (!f.piece.hash.empty() && f.piece.hash != hash) {
-        f.error = fail(cp::kPieceHashMismatch, "The piece.toml of " + workspace_path(name, version) +
-                                                   " gives a hash that differs from its files' hash " + hash +
-                                                   "; a saved version never changes.");
-        return f;
-    }
-    f.piece.hash = hash;
-    f.path = workspace_path(name, version);
-    return f;
+    return workspace_piece_from_files(name, version, manifest, [&](const char* file, std::string* text) {
+        const std::size_t max_bytes = (std::string_view(file) == "ui.luau") ? blueprint::piece_limits::kUiFileBytes
+                                                                            : blueprint::piece_limits::kFileBytes;
+        return read_inside(root, folder / file, max_bytes, text);
+    });
 }
 
 fs::path fresh_piece_staging(const fs::path& dir, std::uint32_t version) {
@@ -866,6 +823,23 @@ FoundPiece WorkspaceFolderPieces::find(std::string_view name_view, std::optional
     return read_workspace_piece(root, name, v);
 }
 
+SnapshotPiece workspace_snapshot_piece(const std::string& workspace, const std::string& name, std::uint32_t version) {
+    SnapshotPiece p;
+    p.name = name;
+    p.version = version;
+    FoundPiece f = WorkspaceFolderPieces(workspace).find(name, version);
+    fs::path root;
+    if (!f.error) f.error = pieces_root(workspace, false, &root);
+    if (!f.error) f.error = read_inside(root, root / name / std::to_string(version) / "piece.toml", kManifestBytes, &p.manifest);
+    if (f.error) {
+        p.error = f.error;
+        p.manifest.clear();
+        return p;
+    }
+    p.files = std::move(f.piece.files);
+    return p;
+}
+
 FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                       blueprint::PieceFrom from, std::string_view name, std::optional<std::uint32_t> version) {
     return find_piece(library, WorkspaceFolderPieces(workspace), blueprint, from, name, version);
@@ -879,6 +853,27 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin) {
     return resolve_blueprint_pin(library, WorkspaceFolderPieces(workspace), blueprint, pin);
+}
+
+FoundPiece resolve_viewer_piece(const PieceLibrary& library, const std::string& workspace,
+                                const blueprint::Blueprint& blueprint, const blueprint::Program& program) {
+    if (!program.piece)
+        return {fail(caliper_codes::kBlueprintMissingKey, "The program has no piece pin.", "piece"), {},
+                blueprint::PieceFrom::library, {}};
+
+    FoundPiece found = resolve_blueprint_pin(library, workspace, blueprint, *program.piece);
+    if (!found.error) {
+        std::string_view hash = found.piece.hash;
+        if (hash.compare(0, 7, "sha256:") == 0) hash.remove_prefix(7);
+        const cp::Verdict review = cp::check_provenance(blueprint.provenance, blueprint::program_target(program), hash);
+        if (review.ok()) return found;
+        found.error = fail(review.code, review.message, review.where);
+    }
+    // The panel selects its first UI program before review. A refusal must not
+    // give a later UI program access to resources for that panel.
+    FoundPiece refused{std::move(found.error), {}, program.piece->from, {}};
+    if (found.piece.ui) refused.piece.ui.emplace();
+    return refused;
 }
 
 namespace {

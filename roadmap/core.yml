@@ -466,16 +466,18 @@ features:
 
   - id: COR-55
     title: Browser Session Control
-    status: planned
+    status: built
     scope: core
     summary: M28 lets the browser window that a person opens from Caliper App do all that the app window can do for the same session, with the same approval rules and one shared instrument. Run start, stop, and fork from either window belong to M23. Approved by the founder on 6 December 2026.
     depends_on: []
     docs: docs/roadmap/milestones.md#later-milestones
+    branches: [feat/m28-p2-browser-display, feat/m28-browser-runtime]
+    in_progress: true
     issue: null
 
   - id: COR-56
     title: UI Pieces Off the UI Thread
-    status: planned
+    status: shipped
     scope: core
     summary: M29 gives each live UI piece a private context. Caliper App runs each piece on a separate thread. Caliper Web runs each piece in slices on the page's main thread. Both provide Stop and Restart. The founder approved M29 on 6 December 2026.
     depends_on: []

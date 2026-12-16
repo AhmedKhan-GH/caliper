@@ -1497,9 +1497,10 @@ def drive(args) -> dict:
     transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
     alog_fh = open(app_log, "w", encoding="utf-8")
     try:
+        # The app prints the API credentials to stdout. The UI driver reads diagnostics from stderr.
         app = subprocess.Popen(
             [app_exe, "--hidden", "--api", "--api-port", "0"],
-            env=app_env, stdout=alog_fh, stderr=subprocess.STDOUT, text=True,
+            env=app_env, stdout=subprocess.DEVNULL, stderr=alog_fh, text=True,
         )
         procs.append(app)
 

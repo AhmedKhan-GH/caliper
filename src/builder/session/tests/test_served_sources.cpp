@@ -7,6 +7,7 @@
 #include <caliper_builder/catalog/memory_provider.h>
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/session/evaluation_scope.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/session.h>
 
@@ -334,6 +335,73 @@ TEST_CASE("a frame keeps each read of a source without a set of copies, on its o
     REQUIRE_MESSAGE(third.error.ok(), third.error.message);
     CHECK(third.tensor.element(0) == next[0]);
     CHECK(f.live->reads == 3);
+}
+
+TEST_CASE("page.snapshot keeps one publication for all panels of an open or saved instrument") {
+    struct ChangingFeed : FakeSource {
+        enum class Update { before, after, none } update = Update::after;
+        void tick() {
+            put_table("feed:sys.clock", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
+                      json{{1, 100, 0.0}});
+        }
+        void publish(double value) {
+            put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
+                      json{{1, 100, value}});
+        }
+        ServedData read(const std::string& id, const ServedRequest& request) override {
+            if (id != "feed:sys.cpu.util") return FakeSource::read(id, request);
+            if (update == Update::before) publish(generation(id) + 1);
+            ServedData result = FakeSource::read(id, request);
+            if (update == Update::after) publish(result.generation + 1);
+            return result;
+        }
+    };
+    Fixture f("page-publication");
+    auto clock = std::make_shared<InMemoryCatalogProvider>();
+    REQUIRE(clock->put(feed_entry("sys.clock")).ok());
+    REQUIRE(f.s->catalog().add_provider("clock", clock).ok());
+    ok(*f.s, "source.add", {{"id", "clock"}, {"catalog", "feed:sys.clock"}});
+    ok(*f.s, "panel.create", {{"id", "second"}, {"primitive", "ui"},
+                              {"bind", {{"clock", "clock.t_ns"}, {"value", "cpu.value"}}}});
+    ok(*f.s, "instrument.save", {{"id", "cpu"}});
+    REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
+    auto feed = std::make_shared<ChangingFeed>();
+    feed->tick();
+    feed->publish(1);
+    REQUIRE(f.s->data_sources().set(CatalogKind::feed, feed));
+
+    using Update = ChangingFeed::Update;
+    const auto check = [&](bool open, Update update) {
+        feed->update = update;
+        const auto before = feed->generation("feed:sys.cpu.util");
+        const auto result = page_snapshot_from_json(ok(*f.s, "page.snapshot", {{"instrument", "cpu"}}));
+        REQUIRE_MESSAGE(result.ok(), result.why);
+        CHECK(result.snapshot.open_in_app == open);
+        REQUIRE(result.snapshot.frame);
+        const auto& panels = result.snapshot.frame->panels;
+        REQUIRE(panels.size() == 3);
+        for (const auto& panel : {panels[1], panels[2]}) {
+            REQUIRE(panel->slots.size() == 2);
+            CHECK(panel->slots[1].binding == "cpu.value");
+            CHECK(panel->slots[1].values == json{before + (update == Update::before)});
+        }
+        CHECK(feed->generation("feed:sys.cpu.util") == before + (update != Update::none));
+        CHECK_FALSE(f.s->data_sources().frame_open());
+        if (update != Update::after) {
+            const auto reads = feed->reads;
+            const json same = ok(*f.s, "page.snapshot", {{"instrument", "cpu"}, {"known_frame", result.snapshot.frame_version}});
+            CHECK_FALSE(same.contains("frame"));
+            CHECK(feed->reads == reads);
+        }
+    };
+    check(true, Update::after);
+    check(true, Update::none);
+    // Only the second panel misses the cache. The shared feed advances during its read.
+    feed->tick();
+    check(true, Update::before);
+    ok(*f.s, "blueprint.new", {{"title", "Other"}});
+    check(false, Update::after);
+    check(false, Update::before);
 }
 
 TEST_CASE("a served table gives columns like a catalog table") {

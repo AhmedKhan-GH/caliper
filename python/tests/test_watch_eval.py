@@ -1134,6 +1134,7 @@ def test_unmodified_mnist_subprocess_paused_eval():
             "--device", "cpu",
             # The pace holds the only step until the pause of the viewer ends the hold, and the
             # script waits for the viewer without a limit. Thus the run cannot end before the pause.
+            # The viewer pauses only inside the hold (see below). Thus the hold ends at the pause.
             "--pace", "1e9",
             "--wait", "inf",
         ],
@@ -1175,7 +1176,19 @@ def test_unmodified_mnist_subprocess_paused_eval():
         async def go():
             async with Viewer(types.SimpleNamespace(stream_url=stream_url), EVAL_CAPS) as v:
                 assert w.CAP_INTERPRETATION in v.welcome.capabilities
-                await v.state(lambda m: m.run["state"] == "running")
+                running = await v.state(lambda m: m.run["state"] == "running")
+
+                # A pause that arrives before the pause check of the checkpoint holds the run there.
+                # The hold then starts after the resume, and the pace holds the step without an end.
+                # A new value of lr applies at the next service of the run. The checkpoint serves the
+                # run once, before its pause check. Thus the second of two new values applies inside
+                # the hold, and the hold ends at the pause that follows it.
+                lr = next(p for p in running.params if p["name"] == "lr")["value"]
+                for value in (lr / 2, lr / 4):
+                    assert (await v.control("set", name="lr", value=value)).status == "ok"
+                    await v.state(lambda m, x=value: any(
+                        p["name"] == "lr" and p["value"] == x and "pending" not in p
+                        for p in m.params))
 
                 pause_reply = await v.control("pause")
                 assert pause_reply.status == "ok"

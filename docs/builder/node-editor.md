@@ -4,18 +4,17 @@ The Node Editor shows the open Version 4 blueprint (`caliper_blueprint = 4`) as 
 
 ## Feature Gate
 
-The Node Editor stays off by default in the Beta release. Set `CALIPER_NODE_EDITOR=1` before you start Caliper App to turn the feature on ([Folders and Environment](../reference/folders-and-environment.md)). When `CALIPER_NODE_EDITOR` is unset or `0`, Build mode shows the Canvas view.
+The Beta enables the Node Editor by default. Set `CALIPER_NODE_EDITOR=0` before you start Caliper App to hide the Graph view. With this setting, Build mode shows the Canvas view.
 
 ## Graph View Access
 
-Open the Graph view from any open blueprint inside a workspace:
+The first time you enter Build mode, the Canvas view opens.
 
-1. Start Caliper App with `CALIPER_NODE_EDITOR=1`.
-2. Open a blueprint instrument in the workspace.
-3. Click **Build** to open Build mode.
-4. Click **Graph** in the strip above the canvas.
+1. Open a blueprint instrument in the workspace.
+2. Click **Build** to open Build mode.
+3. Click **Graph** in the strip above the canvas.
 
-Click **Canvas** to return to the Canvas view. The left Sources and Primitives columns, the right Properties column, the Side Chat, and the Blueprint Text strip stay open beside the graph. Click a panel, source, or catalog node to sync focus with the Properties column.
+Click **Canvas** to return to the Canvas view. The Sources and Primitives columns stay on the left. The Properties column stays on the right. The Side Chat and Blueprint Text strip stay available. Click a panel, source, or catalog node to set the focus in the Properties column.
 
 ## Graph Nodes and Pins
 
@@ -47,7 +46,7 @@ Edit nodes, wires, and camera pan with direct controls:
 
 ## Node Positions and Auto Layout
 
-When you open a blueprint with no saved coordinates, the editor computes a deterministic Sugiyama layout in memory. The layout uses pure standard C++17. As a result, native Caliper App and Caliper Web produce identical graphs. Isolated state bands with more than six variables sit in a compact grid below the main flow. The algorithm uses four phases:
+When you open a blueprint with no saved coordinates, Caliper App computes a deterministic Sugiyama layout in memory. The layout uses standard C++17. Isolated state bands with more than six variables sit in a compact grid below the main flow. The algorithm uses four phases:
 
 - **Cycle removal:** Panel pick wires to upstream nodes act as feedback arcs, and states stay left of their panels. The layout reverses any other cycle arcs deterministically.
 - **Layer rank assignment:** Nodes follow left-to-right dataflow ranks with panels on the right edge. Edge-span reduction pulls upstream nodes toward their targets, and multi-rank wires use virtual dummy corridors.

@@ -279,7 +279,7 @@ public:
         std::string group_prefix;
         // Without a file revision, refresh pieces when the port version changes.
         std::function<uint64_t()> piece_files_revision;
-        // Override CALIPER_NODE_EDITOR feature gate (unset reads environment, default off).
+        // Override CALIPER_NODE_EDITOR. If neither supplies a value, enable the Node Editor.
         std::optional<bool> node_editor;
     };
     explicit BuilderPane(std::unique_ptr<BuilderPort> port, Options options = {});

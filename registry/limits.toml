@@ -397,7 +397,6 @@ copies = [
     { file = "python/caliper/_wire_frame.py", pattern = '^HANDSHAKE_TIMEOUT_MS = 10_000$' },
     { file = "web/src/protocol/messages.ts", pattern = 'handshakeTimeoutMs:\s*(?P<value>\d+),' },
     { file = "src/host/net/hub.h", pattern = 'int handshake_timeout_ms = (?P<value>\d+);' },
-    { file = "src/host/net/ws.h", pattern = 'int header_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.wire_ping_interval_ms]
@@ -622,43 +621,68 @@ copies = [
 ]
 
 [limit.command_server_head_timeout_ms]
+# nginx 1.28.0 default: "client_header_timeout 60s;". This covers the complete head.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
 summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request head."
 source = "Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions."
 status = "active"
 class = "wait"
-value = 5000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int head_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_body_timeout_ms]
-summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request body."
+# nginx 1.28.0 default: "client_body_timeout 60s;". Reset only after bytes arrive.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between HTTP body reads that transfer bytes in CommandServer."
 source = "Rejects stalled local HTTP request bodies with HTTP 408 in CommandServerOptions."
 status = "active"
 class = "wait"
-value = 10000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int body_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_write_timeout_ms]
-summary = "Maximum wait in milliseconds for CommandServer to write an HTTP response."
+# nginx 1.28.0 default: "send_timeout 60s;". Reset only after bytes leave.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between HTTP response writes that transfer bytes in CommandServer."
 source = "Stops a stalled local client from a long hold on a CommandServer worker slot."
 status = "active"
 class = "wait"
-value = 10000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int write_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_drain_timeout_ms]
+# nginx 1.28.0 default: "lingering_time 30s;". Progress cannot extend the total drain.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#lingering_time
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
 summary = "Maximum wait in milliseconds to drain unread request bytes before CommandServer closes."
 source = "Bounds error-response socket drain in src/builder/session/command_server.cpp."
 status = "active"
 class = "wait"
-value = 2000
+value = 30000
 copies = [
     { file = "src/builder/session/command_server.cpp", pattern = 'constexpr int kDrainMs = (?P<value>\d+);' },
+]
+
+[limit.command_server_drain_idle_timeout_ms]
+# nginx 1.28.0 default: "lingering_timeout 5s;". Reset only after unread bytes arrive.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#lingering_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between reads of unread request bytes before CommandServer closes."
+source = "Bounds each wait for unread input during the final CommandServer socket drain."
+status = "active"
+class = "wait"
+value = 5000
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = 'constexpr int kDrainIdleMs = (?P<value>\d+);' },
 ]
 
 [limit.events_wait_default_s]
@@ -681,52 +705,92 @@ copies = [
     { file = "src/builder/session/event_ring.cpp", pattern = 'constexpr double kMaxTimeoutS = (?P<value>\d+)\.0;' },
 ]
 
-[limit.ws_body_timeout_ms]
-summary = "Maximum wait in milliseconds for the WebSocket server to read an HTTP request body."
-source = "Matches the 10 s handshake timeout in src/host/net/ws.h."
+# nginx 1.28.0: "client_header_timeout 60s" bounds the complete request head.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+[limit.ws_header_timeout_ms]
+summary = "Maximum wait in milliseconds for a complete HTTP head on the shared HTTP and WebSocket listener."
+source = "nginx 1.28.0 client_header_timeout defaults to 60 s for the complete request head."
 status = "active"
 class = "wait"
-value = 10000
+value = 60000
+copies = [
+    { file = "src/host/net/ws.h", pattern = 'int header_timeout_ms = (?P<value>\d+);' },
+]
+
+# nginx 1.28.0: "client_body_timeout 60s" applies between successive reads.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+[limit.ws_body_timeout_ms]
+summary = "Idle interval in milliseconds between HTTP body reads on the shared listener."
+source = "nginx 1.28.0 client_body_timeout defaults to 60 s between reads, with HTTP 408 on expiry."
+status = "active"
+class = "wait"
+value = 60000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int body_timeout_ms = (?P<value>\d+);' },
 ]
 
-[limit.ws_close_timeout_ms]
-summary = "Maximum wait in milliseconds for a peer WebSocket close frame before socket drop."
-source = "Bounded RFC 6455 close handshake timeout in src/host/net/ws.h."
+# nginx 1.28.0: "send_timeout 60s" applies between successive writes.
+# The same idle interval bounds WebSocket output only after a socket blocks.
+# Local queue age does not start a timeout. Successful writes reset the interval.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+[limit.ws_write_timeout_ms]
+summary = "Idle interval in milliseconds for HTTP response writes and blocked WebSocket writes."
+source = "nginx 1.28.0 send_timeout defaults to 60 s between writes. Only socket backpressure starts the WebSocket interval."
 status = "active"
 class = "wait"
-value = 2000
+value = 60000
+copies = [
+    { file = "src/host/net/ws.h", pattern = 'int write_timeout_ms = (?P<value>\d+);' },
+]
+
+# websockets 15.0.1: "close_timeout=10" seconds, after local output drains.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
+[limit.ws_close_timeout_ms]
+summary = "Maximum wait in milliseconds for a peer WebSocket close frame before socket drop."
+source = "websockets 15.0.1 close_timeout defaults to 10 s. The interval starts after the local close frame leaves the queue."
+status = "active"
+class = "wait"
+value = 10000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int close_timeout_ms = (?P<value>\d+);' },
 ]
 
+# websockets 15.0.1: "close_timeout=10" seconds, for the peer exchange only.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
 [limit.ws_shutdown_timeout_ms]
-summary = "Maximum wait in milliseconds for ws::Server::shutdown to flush open connections on close."
-source = "Bounded server teardown wait in src/host/net/ws.h."
+summary = "Default peer close wait in milliseconds during WebSocket server shutdown."
+source = "websockets 15.0.1 close_timeout defaults to 10 s. Shutdown drains local output before the peer interval starts."
 status = "active"
 class = "wait"
-value = 1000
+value = 10000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int timeout_ms = (?P<value>\d+)\);' },
 ]
 
+# websockets 15.0.1: "open_timeout=10" seconds across connect and upgrade.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
 [limit.ws_connect_timeout_ms]
-summary = "Default TCP connect timeout in milliseconds for the C++ WebSocket client."
-source = "Bounded client connection timeout in caliper_net::Client::connect."
+summary = "Default opening timeout in milliseconds for the C++ WebSocket client, including TCP connect and HTTP upgrade."
+source = "websockets 15.0.1 open_timeout defaults to 10 s for the complete opening exchange."
 status = "active"
 class = "wait"
-value = 5000
+value = 10000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int connect_timeout_ms = (?P<value>\d+)\);' },
 ]
 
+# websockets 15.0.1: "close_timeout=10" seconds, after queued local output.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
 [limit.hub_shutdown_timeout_ms]
 summary = "Maximum wait in milliseconds for peers to answer close frames during hub shutdown."
-source = "Bounded teardown wait in HubOptions."
+source = "websockets 15.0.1 close_timeout defaults to 10 s. Hub shutdown drains local output before the peer interval starts."
 status = "active"
 class = "wait"
-value = 2000
+value = 10000
 copies = [
     { file = "src/host/net/hub.h", pattern = 'int shutdown_timeout_ms = (?P<value>\d+);' },
 ]
@@ -5509,14 +5573,13 @@ copies = [
 ]
 
 [limit.py_netio_close_flush_ms]
-summary = "Maximum wait in milliseconds for outbound close frames on native hub teardown."
-source = "Hang guard in `python/src/_netio.cpp` so the goodbye and close frames flush briefly on shutdown."
-status = "active"
+summary = "Former total close flush limit for the native producer hub link."
+source = "The sender drains local output without a queue-age limit. Only blocked socket writes and the peer close exchange have limits."
+status = "retired"
+replaced_by = "ws_close_timeout_ms"
 class = "wait"
 value = 1000
-copies = [
-    { file = "src/host/net/net_sender.cpp", pattern = 'caliper_net::monotonic_ms\(\) \+ (?P<value>\d+);' },
-]
+copies = []
 
 [limit.py_net_wait_connected_s]
 summary = "Default wait timeout in seconds for viewer attachment and hub connection helpers."
@@ -6501,26 +6564,6 @@ copies = [
     { file = "python/caliper/agent/loop.py", pattern = '^MAX_PANE_TEXT = (?P<value>\d+)$' },
 ]
 
-[limit.web_blueprint_resource_max_b64]
-summary = "Maximum base64 length accepted for one published blueprint resource in Caliper Web."
-source = "Matches the 256 MiB published texture bound (`8,192` by `8,192` four-byte texels) in `docs/reference/piece-format.md`."
-status = "active"
-class = "input_safety"
-value = "256 MiB raw"
-copies = [
-    { file = "web/src/blueprint/programs.ts", pattern = '^const MAX_RESOURCE_B64 = Math\.ceil\(\(256 \* 1024 \* 1024\) / 3\) \* 4;$' },
-]
-
-[limit.web_blueprint_source_max_hops]
-summary = "Maximum `from` chain hops walked when resolving source origins in Caliper Web."
-source = "Cycle guard in `web/src/blueprint/prepare.ts` matching the 64-source blueprint bound."
-status = "active"
-class = "input_safety"
-value = 64
-copies = [
-    { file = "web/src/blueprint/prepare.ts", pattern = 'for \(let hops = 0; hops < (?P<value>\d+); hops\+\+\)' },
-]
-
 # ---------------------------------------------------------------------------
 # Tuning Constants (Caliper Py, Caliper AI, Caliper JS)
 # ---------------------------------------------------------------------------
@@ -7190,16 +7233,6 @@ class = "tuning"
 value = 200
 copies = [
     { file = "web/src/docs-embed.ts", pattern = '^const HEALTH_POLL_MS = (?P<value>\d+);$' },
-]
-
-[limit.web_blueprint_page_progress_poll_ms]
-summary = "Refresh poll ceiling in milliseconds while a hosted run is active on the blueprint page."
-source = "Tightens blueprint refresh cadence during active runs in `web/src/blueprint/page.ts`."
-status = "active"
-class = "tuning"
-value = 250
-copies = [
-    { file = "web/src/blueprint/page.ts", pattern = 'Math\.min\(this\.period, (?P<value>\d+)\)' },
 ]
 
 [limit.demo_git_probe_timeout_ms]

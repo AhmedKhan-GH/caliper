@@ -1,6 +1,6 @@
-# Caliper's views in the browser
+# Caliper Browser Views
 
-This folder builds Caliper's own view layer (the live views, Dear ImGui and ImPlot) for the browser. It is compiled to WebAssembly with Emscripten and drawn by the WebGPU backend behind `HostRenderer` (`src/host/renderer/webgpu_renderer.*`), which draws the views' resources through the graphics layer of the renderer core and its WebGPU backend (`src/host/renderer/webgpu_backend.*`). It is a separate Emscripten project, not part of the native CMake build. These views are the only WebGPU drawing in a browser: the `<caliper-view>` element's own views, written in TypeScript, draw with Canvas 2D.
+This folder builds the Caliper view layer and blueprint runtime for the browser. Emscripten compiles them to WebAssembly. The `HostRenderer` WebGPU backend draws their resources through the renderer graphics layer. This Emscripten project is separate from the native CMake build. The instrument page uses the blueprint runtime on one WebGPU canvas. The `<caliper-view>` element can also use its TypeScript views with Canvas 2D.
 
 ## Layout
 
@@ -8,7 +8,8 @@ This folder builds Caliper's own view layer (the live views, Dear ImGui and ImPl
 |---|---|
 | `CMakeLists.txt` | The Emscripten project: the view-layer library `caliper_view_layer` and the module `caliper-views` |
 | `emscripten-version.txt` | The Emscripten release the module is built with, in CI and by `scripts/build_wasm.py` |
-| `src/main.cpp` | The page host: the canvas, the ImGui and ImPlot contexts, the renderer and a hosted core that draws the views |
+| `src/main.cpp` | The canvas, ImGui and ImPlot contexts, renderer, and hosted core |
+| `src/page_runtime.*` | The instrument page runtime and its session mirror |
 | `src/net_source.*` | The viewer side of Caliper Net wire protocol v3 on the browser's WebSocket, as a `caliper_live::Source` |
 | `src/source_poll.*` | The per-frame poll of a `Source` into the live views, in the order `live_core.cpp` uses for shared memory |
 | `src/web_input.*` | The canvas size, the device pixel ratio, pointer, wheel, keyboard and focus input, and the mouse cursor |
@@ -45,6 +46,9 @@ The module compiles the native app's view code unchanged, so the views in the br
 | `src/host/gfx/core.cpp`, `src/host/renderer/webgpu_backend.cpp` | Compiled: the graphics layer's core (validation, the uniform arena, frames, serials and readback) and its WebGPU backend on the standard `webgpu.h` |
 | `metal_renderer.mm`, `vulkan_renderer.cpp` | Not compiled. `src/host/renderer/webgpu_renderer.cpp` draws instead |
 | Dear ImGui, ImPlot, `imgui_impl_wgpu` | Compiled unchanged with ImPlot3D. The text editor is not compiled |
+| `src/host/blueprint_runtime/*.cpp` but `blueprint_session_source.cpp` and `blueprint_offscreen.cpp` | Compiled unchanged into `caliper_page_runtime`: the app's blueprint runtime, which draws the instrument page of `src/page_runtime.cpp` (feed `session`), with its layout, controls, transport, annotations and the mirror of the session (`blueprint_mirror.cpp`) |
+| The builder sources that the runtime calls (`values.cpp`, `history.cpp`, `resolve_served.cpp`, `panel_snapshot.cpp`, `page_snapshot.cpp`, `piece_library.cpp` and others) | Compiled unchanged into the same static library, so that the linker takes only what the runtime reaches |
+| `blueprint_session_source.cpp`, `blueprint_offscreen.cpp` | Not compiled: the runtime's only uses of the builder session and of the workspace folder, and the Metal canvas. `src/page_runtime.cpp` gives the module's own workspace pieces, which the page's snapshots carry |
 
 The module has no GLFW: the renderer draws on the canvas's WebGPU surface, and `src/web_input.cpp` feeds ImGui from the canvas's own listeners.
 
@@ -74,7 +78,7 @@ python scripts/fetch_wasm.py      # downloads CI's build; needs only the standar
 
 `fetch_wasm.py` takes CI's build of the checkout's commit, or of the newest earlier commit whose sources of the module are the same, and otherwise the asset `caliper-views.zip` of the latest release. GitHub hands out CI's builds only to signed-in clients, so the first source needs a token in `GITHUB_TOKEN` or `GH_TOKEN`, which the script sends only to the GitHub API; a release needs none. It checks the files before it copies them, and it says plainly when it is offline or when no build exists yet. A wheel built locally without the files warns, and one built in CI fails (`python/check_web_views.cmake`).
 
-Without the files, nothing breaks: the `<caliper-view>` element, the notebook widgets and the viewer page draw every view with the views written in TypeScript, and `caliper.serve()` prints one line, once, naming the two commands.
+Without these files, `<caliper-view>`, notebook widgets, and the stream viewer can use the TypeScript views. `caliper.serve()` prints one line with the two commands. The instrument page requires the WebAssembly files and WebGPU.
 
 ## Mounting the views on a page
 
@@ -122,7 +126,7 @@ The seam is the view layer's, so the native app can use it too: a host sets an e
 
 The loader creates the canvas inside `container` and hands that element to the module, so a container inside a shadow root works and nothing is looked up in the document. `preloadCaliperViews(assetBase)` starts the download and compilation early.
 
-Each mount is its own module instance with its own canvas, WebGPU device, heap and WebSocket. The compiled WebAssembly module is fetched and compiled once per page and shared by every mount. This was chosen over one instance drawing several canvases after measuring the two costs that matter, with three mounts made one after another on one page (`test/multi.mjs`). Start-up: each mount drew its first snapshot 33 to 43 ms after `mountCaliperViews` was called on the Mac's GPU, and 74 to 99 ms on SwiftShader, most of it the WebGPU device request and the connection; the second and third mounts were no slower than the first. Memory: an instance reserves a 16 MB heap, of which one view uses 1.2 to 1.9 MB. One instance with several canvases would need a surface, an ImGui context and a socket per canvas inside one module, which is not worth that saving.
+Each mount has its own module instance, canvas, WebGPU device, and heap. A stream mount also has its own WebSocket. The loader fetches and compiles the WebAssembly module once per page and shares it across mounts. This was chosen over one instance drawing several canvases after measuring the two costs that matter, with three stream mounts made one after another on one page (`test/multi.mjs`). Start-up: each mount drew its first snapshot 33 to 43 ms after `mountCaliperViews` was called on the Mac's GPU, and 74 to 99 ms on SwiftShader, most of it the WebGPU device request and the connection; the second and third mounts were no slower than the first. Memory: an instance reserves a 16 MB heap, of which one view uses 1.2 to 1.9 MB. One instance with several canvases would need a surface, an ImGui context and a socket per canvas inside one module, which is not worth that saving.
 
 ## Serving
 
@@ -172,15 +176,30 @@ A data view change that changes the payload's shape makes the heatmap a new text
 
 ## Size
 
-Release build, as `python/caliper/_web` ships it:
+The Spark measured the release files on 16 December 2026. Emscripten 6.0.13 built the module for `python/caliper/_web`.
 
 | File | Raw | gzip -9 | Brotli 11 |
 |---|---|---|---|
-| `caliper-views.wasm` | 1,647,981 B | 706,006 B | 565,087 B |
-| `caliper-views.js` | 34,335 B | 13,189 B | 11,497 B |
-| `caliper-views-loader.js` | 7,616 B | 2,962 B | 2,486 B |
+| `caliper-views.wasm` | 9,654,083 B | 3,508,562 B | 2,478,965 B |
+| `caliper-views.js` | 38,437 B | 14,431 B | 12,629 B |
+| `caliper-views-loader.js` | 22,851 B | 6,695 B | 5,756 B |
 
-A page therefore transfers about 579 KB of the module with Brotli, once per page however many views it mounts. Drawing through the graphics layer added 130,764 bytes to the module (47,712 with gzip, 34,940 with Brotli) over the build of the commit before it, which was 1,488,484 bytes: the layer's core, with its validation and handle tables, and its WebGPU backend, and the self-test the browser tests start. The copy counters of the live views and the scene messages of Caliper Net wire protocol 3.2 in the codec add the other 28,733 bytes. The breakdown below was measured before that. The module holds about 0.97 MB of code and a 407 KB data segment, of which the two embedded faces take 321 KB (Source Code Pro 210 KB, IBM Plex Sans Condensed 111 KB). Attributed by origin in a relink at `-O1` that keeps function names, where little is inlined across origins, the code is:
+With Brotli, the page downloads the module once and transfers about 2.5 MB. All views on that page use the same download.
+The earlier build without the instrument page and blueprint runtime was 8,188,709 bytes.
+The current module adds 1,465,374 bytes relative to that build, or 542,831 bytes with gzip and 368,060 bytes with Brotli.
+The difference includes other changes between the two builds.
+
+### Earlier View Measurements
+
+An earlier 1.65 MB build included the graphics layer, its WebGPU backend and the browser self-test.
+These changes added 130,764 bytes to the preceding 1,488,484-byte module, or 47,712 bytes with gzip and 34,940 bytes with Brotli.
+The view copy counters and the Caliper Net 3.2 scene messages added another 28,733 bytes.
+
+The table below describes the view layer before these additions.
+That module contained about 0.97 MB of code and a 407 KB data segment.
+Source Code Pro used 210 KB and IBM Plex Sans Condensed used 111 KB.
+A separate link at `-O1` kept function names and limited inlining between libraries.
+The table groups the code by source.
 
 | Origin | Share of code |
 |---|---|

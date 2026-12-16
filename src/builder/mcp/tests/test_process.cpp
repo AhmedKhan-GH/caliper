@@ -4,6 +4,7 @@
 // and the fake answers each with the smallest result its schema accepts.
 // POSIX only.
 #include "../codec.h"
+#include "../../commands/tests/agent_exposure.h"
 #include "fake_http.h"
 #include "mcp_child.h"
 #include "schema_sample.h"
@@ -17,6 +18,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -449,8 +451,8 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     CHECK(ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "sub");
 
     CHECK(child.call(2, "app_info", json::object(), false)["isError"] == false);
-    const std::size_t full = api.table()["commands"].size() - 7 + 1;  // not undo, redo, the card decision, chat.*; plus tool_schema
-    CHECK(child.request(3, "tools/list", json::object(), false)["result"]["tools"].size() == full);
+    const auto full = exposure_test::agent_tools();
+    CHECK(exposure_test::listed_names(child.request(3, "tools/list", json::object(), false)["result"]["tools"]) == full);
 
     // The app's token changes but the file still names the old one.
     api.rotate_token_only();
@@ -467,7 +469,12 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
 
     // A newer app with a smaller table: the tool list changes, and both eras hear of it.
     json smaller = command_table_to_json();
-    smaller["commands"].erase(smaller["commands"].size() - 1);
+    auto& commands = smaller["commands"];
+    const auto history_list = std::find_if(commands.begin(), commands.end(), [](const json& d) {
+        return d["name"] == "history.list";
+    });
+    REQUIRE(history_list != commands.end());
+    commands.erase(history_list);
     api.set_table(smaller);
     api.start();
     child.notes.clear();
@@ -484,7 +491,9 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     }
     CHECK(legacy_notes == 1);
     CHECK(modern_notes == 1);
-    CHECK(child.request(8, "tools/list", json::object(), false)["result"]["tools"].size() == full - 1);
+    auto reduced = full;
+    REQUIRE(reduced.erase("history_list") == 1);
+    CHECK(exposure_test::listed_names(child.request(8, "tools/list", json::object(), false)["result"]["tools"]) == reduced);
 
     // An app without a command layer: the built-in table, and a clear error.
     api.command_layer = false;
@@ -494,8 +503,7 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     const json none = error_of(child.call(9, command_tool_name(plain->name), plain->examples[0], false));
     CHECK(none["code"] == "mcp.no_command_layer");
     CHECK(none["message"].get<std::string>().find("no command layer yet") != std::string::npos);
-    CHECK(child.request(10, "tools/list", json::object(), false)["result"]["tools"].size() ==
-          command_table().size() - 7 + 1);  // the commands agents may run (not undo, redo, the card decision, chat.*) plus tool_schema
+    CHECK(exposure_test::listed_names(child.request(10, "tools/list", json::object(), false)["result"]["tools"]) == full);
 
     // The app exits and leaves its file, then the file goes.
     api.server->stop();
