@@ -282,6 +282,7 @@ def test_large_resources_arrive_before_the_update(server, monkeypatch):
     async def go():
         async with Viewer(server) as v:
             await v.subscribe(1, "big")
+            await v.state(1, 0)                  # the producer watches the scene before this state
             sc.mesh("m", pos[:3999], values=pos[:3999, 0], vmin=0.0, vmax=1.0)
             whole = await v.update("m", "mesh")
             assert whole.split is None and whole.program and whole.params["vmax"] == 1.0
