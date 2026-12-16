@@ -737,11 +737,8 @@ public:
                     deadline_ms_ = monotonic_ms() + (uint64_t)opt_.write_timeout_ms;
             }
             if (o.ends_message) --out_msgs_;
-            if (o.close_frame) {
-                close_written_ = true;
-                if (phase_ == Phase::Closing)
-                    deadline_ms_ = monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
-            }
+            if (o.close_frame && phase_ == Phase::Closing)
+                deadline_ms_ = monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
             out_.pop_front();
         }
         if (had && phase_ == Phase::Open) {
@@ -1261,11 +1258,10 @@ private:
             close_reason_ = reason;
             initiated_here_ = false;
         }
-        // Both close frames exchanged: write what is left and end TCP.
+        // The peer close arrived: finish local output and the reply, then end TCP.
         phase_ = Phase::Flush;
-        // An early peer close must not start a timer on our queued local output.
-        deadline_ms_ = initiated_here_ && !close_written_ ? 0
-            : monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
+        // The peer answered. The remaining local output uses only the blocked-write timer.
+        deadline_ms_ = 0;
         flush(ev);
     }
 
@@ -1312,7 +1308,6 @@ private:
 
     // close
     bool close_sent_ = false, close_received_ = false, initiated_here_ = false;
-    bool close_written_ = false;
     int peer_close_timeout_ms_;
     uint16_t close_code_ = 0;
     std::string close_reason_;

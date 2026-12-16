@@ -54,7 +54,9 @@ namespace {
 // ---- a blocking raw TCP peer ------------------------------------------------------
 
 struct Raw {
+    static constexpr int kReadSize = 65536;
     raw_sock fd = RAW_BAD;
+    Raw() = default;
     explicit Raw(uint16_t port) {
         fd = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in a{};
@@ -98,7 +100,7 @@ struct Raw {
         pollfd p{fd, POLLIN, 0};
         if (::poll(&p, 1, 0) <= 0) return {};
 #endif
-        char buf[65536];
+        char buf[kReadSize];
         const int r = (int)::recv(fd, buf, sizeof buf, 0);
         if (eof) *eof = r == 0;
         return r > 0 ? std::string(buf, (size_t)r) : std::string();
@@ -424,6 +426,133 @@ TEST_CASE("net/ws: close preserves queued messages in both directions") {
         }
     }
     CHECK(messages == sent);
+}
+
+TEST_CASE("net/ws: a peer close drains a partial local message before its reply in both directions") {
+    bool server_replies = true;
+    SUBCASE("server reply") {}
+    SUBCASE("client reply") { server_replies = false; }
+
+    // The peer already sent its close. Even a policy of no peer wait must drain the reply.
+    Options options;
+    options.close_timeout_ms = 0;
+    Server server(options);
+    Client client(options);
+    Pump pump(server_replies ? &server : nullptr,
+              server_replies ? std::vector<Client*>{} : std::vector<Client*>{&client});
+    auto peer = std::make_unique<Raw>();
+    ConnId conn = 0;
+    std::string err;
+    if (server_replies) {
+        REQUIRE(server.listen(0, &err));
+        peer = std::make_unique<Raw>(server.port());
+        REQUIRE(peer->fd != RAW_BAD);
+        peer->send_all(raw_upgrade(server.port()));
+        REQUIRE(pump.until([&] { return Pump::find(pump.sev, Type::Request) != nullptr; }));
+        conn = Pump::find(pump.sev, Type::Request)->conn;
+        REQUIRE(server.accept(conn));
+        std::string head;
+        REQUIRE(pump.until([&] {
+            head += peer->recv_some();
+            return head.find("\r\n\r\n") != std::string::npos;
+        }));
+        REQUIRE(Pump::find(pump.sev, Type::Open) != nullptr);
+    } else {
+        Raw listener;
+        listener.fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE(listener.fd != RAW_BAD);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof address;
+        REQUIRE(::bind(listener.fd, (sockaddr*)&address, sizeof address) == 0);
+        REQUIRE(::listen(listener.fd, 1) == 0);
+        REQUIRE(::getsockname(listener.fd, (sockaddr*)&address, &length) == 0);
+        REQUIRE(client.connect(url(ntohs(address.sin_port)), &err));
+        peer->fd = ::accept(listener.fd, nullptr, nullptr);
+        REQUIRE(peer->fd != RAW_BAD);
+        std::string head;
+        REQUIRE(pump.until([&] {
+            head += peer->recv_some();
+            return head.find("\r\n\r\n") != std::string::npos;
+        }));
+        const std::string field = "Sec-WebSocket-Key: ";
+        const size_t at = head.find(field);
+        REQUIRE(at != std::string::npos);
+        const size_t begin = at + field.size();
+        const size_t end = head.find("\r\n", begin);
+        REQUIRE(end != std::string::npos);
+        const std::string key = head.substr(begin, end - begin) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+        uint8_t digest[20];
+        sha1(key.data(), key.size(), digest);
+        peer->send_all("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       "Sec-WebSocket-Accept: " + base64_encode(digest, sizeof digest) + "\r\n\r\n");
+        REQUIRE(pump.until([&] { return Pump::find(pump.cev[0], Type::Open) != nullptr; }));
+    }
+
+    // Use the protocol's maximum message and a raw read buffer to expose a partial socket write.
+    const int receive_buffer = Raw::kReadSize;
+    REQUIRE(::setsockopt(peer->fd, SOL_SOCKET, SO_RCVBUF, (const char*)&receive_buffer,
+                         sizeof receive_buffer) == 0);
+    const auto payload = std::make_shared<const Bytes>(pattern(options.max_message_bytes, 17));
+    REQUIRE((server_replies ? server.send(conn, payload) : client.send(payload)));
+    pump.once(0);
+    std::string wire;
+    REQUIRE(pump.until([&] {
+        wire += peer->recv_some();
+        return !wire.empty();
+    }));
+    const size_t queued = server_replies ? server.queued_bytes(conn) : client.queued_bytes();
+    REQUIRE(queued > 0);
+    REQUIRE(queued < payload->size());
+
+    const std::string close_payload("\x03\xe8", 2);   // RFC 6455 normal close code 1000.
+    peer->send_all(server_replies ? client_frame(0x88, close_payload)
+                                 : std::string("\x88\x02", 2) + close_payload);
+    bool eof = false;
+    REQUIRE(pump.until([&] {
+        wire += peer->recv_some(&eof);
+        return eof;
+    }));
+    const auto& events = server_replies ? pump.sev : pump.cev[0];
+    const Event* closed = Pump::find(events, Type::Closed);
+    REQUIRE(closed != nullptr);
+    CHECK(closed->code == kCloseNormal);
+    CHECK_FALSE(closed->initiated_here);
+
+    // The partly written data frame must finish before the close reply on the wire.
+    size_t offset = 0;
+    const auto read_frame = [&](uint8_t opcode) {
+        REQUIRE(wire.size() - offset >= 2);
+        CHECK(uint8_t(wire[offset++]) == uint8_t(0x80 | opcode));
+        const uint8_t second = uint8_t(wire[offset++]);
+        const bool masked = (second & 0x80) != 0;
+        CHECK(masked == !server_replies);
+        uint64_t length = second & 0x7f;
+        if (length == 126) {
+            REQUIRE(wire.size() - offset >= 2);
+            length = uint64_t(uint8_t(wire[offset])) << 8 | uint8_t(wire[offset + 1]);
+            offset += 2;
+        } else if (length == 127) {
+            REQUIRE(wire.size() - offset >= 8);
+            length = 0;
+            for (int i = 0; i < 8; ++i) length = (length << 8) | uint8_t(wire[offset++]);
+        }
+        uint8_t mask[4] = {};
+        if (masked) {
+            REQUIRE(wire.size() - offset >= sizeof mask);
+            for (auto& byte : mask) byte = uint8_t(wire[offset++]);
+        }
+        REQUIRE(length <= wire.size() - offset);
+        Bytes result((size_t)length);
+        for (size_t i = 0; i < result.size(); ++i)
+            result[i] = uint8_t(wire[offset++]) ^ mask[i % sizeof mask];
+        return result;
+    };
+    CHECK(read_frame(0x2) == *payload);
+    const Bytes close_bytes(close_payload.begin(), close_payload.end());
+    CHECK(read_frame(0x8) == close_bytes);
+    CHECK(offset == wire.size());
 }
 
 TEST_CASE("net/ws: shutdown drains socket backpressure before the peer close") {
