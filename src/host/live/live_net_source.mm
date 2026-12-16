@@ -518,7 +518,6 @@ public:
                 if (err) *err = "The evaluation is no longer active.";
                 return 0;
             }
-            watch->reserve(id);
             std::lock_guard<std::mutex> g(mu_);
             if (o.connection != connection_ || !full_occlusion_locked() || reservations_.size() >= kMaxInterpretations) {
                 if (err) *err = !full_occlusion_locked() ? kUnsupportedOcclusion : "The evaluation cannot be sent.";
@@ -1430,6 +1429,10 @@ private:
     }
 
     void on_control_reply(const wire::ControlReply& r) {
+        if (!r.request_id && r.op == CALIPER_NET_OP_INTERPRET && supports_full_occlusion()) {
+            protocol_error("unidentified control reply");
+            return;
+        }
         ControlReply out;
         out.request_id = r.request_id;
         out.op = r.op;
@@ -1499,11 +1502,13 @@ private:
                                 if (issue) subscribe(view);
                                 break;
                             }
-                            issue = issue && watch->can_issue(o.connection);
                         }
                     }
                     const auto start = issue && watch && caliper_load::file ? caliper_load::now() : 0;
-                    if (issue && (o.encoded_control ? client_->send(std::move(o.encoded_control)) : send(o.control))) {
+                    const auto transmit = [&] {
+                        return o.encoded_control ? client_->send(std::move(o.encoded_control)) : send(o.control);
+                    };
+                    if (issue && (watch ? watch->issue(o.connection, o.control.request_id, transmit) : transmit())) {
                         if (start) caliper_load::record("pen.send", o.eval_id, start, caliper_load::now());
                         break;
                     }

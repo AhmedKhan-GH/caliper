@@ -3507,7 +3507,11 @@ struct EvaluationProbe final : caliper_live::EvaluationControl {
     std::atomic<int> terminal{0};
     bool active() const override { return live; }
     bool can_issue(uint64_t) const override { return live && terminal == 0; }
-    void reserve(uint32_t id) override { request = id; }
+    bool issue(uint64_t connection, uint32_t id, const std::function<bool()>& send) override {
+        if (!can_issue(connection) || !send()) return false;
+        request = id;
+        return true;
+    }
     void finish(bool success, const std::string&) override {
         int waiting = 0;
         terminal.compare_exchange_strong(waiting, success ? 1 : -1);

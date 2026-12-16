@@ -133,7 +133,19 @@ TEST_CASE("live evaluation: receipt and control have independent, scoped outcome
         CHECK(watch_evaluation(&sources, inv));
         return;
     }
-    control->reserve(42);
+    bool sent = false;
+    const auto send = [&] { sent = true; return true; };
+    CHECK_FALSE(control->issue(8, 42, send));
+    CHECK_FALSE(sent);
+    SUBCASE("retirement in the outbox prevents the socket handoff") {
+        w->retire();
+        CHECK_FALSE(control->issue(9, 42, send));
+        CHECK_FALSE(sent);
+        return;
+    }
+    REQUIRE(control->issue(9, 42, send));
+    CHECK(sent);
+    CHECK_FALSE(control->issue(9, 43, send));
     SUBCASE("only terminal success promises the first offer") {
         CHECK(w->read().error.empty());
         control->finish(true, {});

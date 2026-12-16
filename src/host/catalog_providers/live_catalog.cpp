@@ -306,13 +306,19 @@ struct Watch final : EvaluationWatch, caliper_live::EvaluationControl {
         std::lock_guard<std::mutex> lock(mutex);
         return !retired;
     }
+    bool waiting(std::uint64_t connection) const {  // caller holds mutex
+        return !retired && connection == outcome.connection && !outcome.request_id &&
+               outcome.error.empty() && !outcome.terminal;
+    }
     bool can_issue(std::uint64_t connection) const override {
         std::lock_guard<std::mutex> lock(mutex);
-        return !retired && connection == outcome.connection && outcome.error.empty() && !outcome.terminal;
+        return waiting(connection);
     }
-    void reserve(std::uint32_t request) override {
+    bool issue(std::uint64_t connection, std::uint32_t request, const std::function<bool()>& send) override {
         std::lock_guard<std::mutex> lock(mutex);
+        if (!waiting(connection) || !send()) return false;
         outcome.request_id = request;
+        return true;
     }
     void reject(const std::string& why) {  // caller holds mutex
         if (outcome.error.empty()) outcome.error = why;
@@ -383,6 +389,7 @@ struct LiveCatalog::Evaluations {
         }
         if (!connection || connection != e.connection) return;
         const auto it = offers.find(e.name);
+        if (it == offers.end() && offers.size() >= CALIPER_NET_MAX_VIEWS) return;
         if (e.kind != Delivery::Pending && (it == offers.end() || it->second.event.view != e.view ||
                                         it->second.event.sub != e.sub)) return;
         if (auto w = find(e.name)) w->bind(e);
@@ -393,8 +400,9 @@ struct LiveCatalog::Evaluations {
     EvaluationRoute route(const std::string& name) const {
         const auto it = offers.find(name);
         const bool absent = it == offers.end();
-        return {supported, supported && (absent || it->second.event.kind != Delivery::Refused),
-                connection, absent ? initial : it->second.revision};
+        const bool available = absent ? offers.size() < CALIPER_NET_MAX_VIEWS :
+                                        it->second.event.kind != Delivery::Refused;
+        return {supported, supported && available, connection, absent ? initial : it->second.revision};
     }
 };
 
@@ -435,7 +443,7 @@ void LiveCatalog::connect_evaluations(caliper_live::Retention& sink, const std::
         if (!match) return true;
         std::lock_guard<std::mutex> lock(watch->mutex);
         auto& out = watch->outcome;
-        if (watch->retired || !out.error.empty() || out.frame.valid()) return true;
+        if (watch->retired || !out.request_id || !out.error.empty() || out.frame.valid()) return true;
         out.seq = e.seq;
         out.received_ns = caliper_load::now();
         if (!e.snapshot || !frame.valid() || !h.paired || !h.step ||

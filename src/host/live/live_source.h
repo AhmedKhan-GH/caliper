@@ -148,7 +148,9 @@ struct EvaluationControl {
     virtual ~EvaluationControl() = default;
     virtual bool active() const = 0;
     virtual bool can_issue(uint64_t connection) const = 0;
-    virtual void reserve(uint32_t request) = 0;
+    // Commit only a nonblocking handoff to the socket queue. Retirement
+    // and this last check must be ordered against each other.
+    virtual bool issue(uint64_t connection, uint32_t request, const std::function<bool()>& send) = 0;
     virtual void finish(bool success, const std::string& message) = 0;
 };
 
