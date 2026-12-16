@@ -21,10 +21,45 @@ public:
     void clear();
     bool pressed();
     bool busy() const;
+    // A placement lives only across the current display pass. The worker
+    // receives a snapshot, never a reference to this decision or its callbacks.
+    struct Placement {
+        std::uint64_t current = 0;
+        std::function<void(UiFrameInput&, const UiFrameInput*)> controls;
+        std::function<void(const UiFrameInput&, UiPanelDrawOutput&)> intake;
+        bool draw_previous = false;
+        bool mark_previous = false;
+        bool publishing() const { return publish; }
+        bool pending() const;
+        bool active() const;
+        bool ready(std::uint64_t revision) const;
+        // Return the retained input only when the old body occupies this anchor.
+        const UiFrameInput* stage(std::uint64_t revision);
+        void commit(UiPanelDrawOutput& out, const UiFrameInput& now);
+        void discard();
+
+    private:
+        friend class UiLivePanel;
+        UiLivePanel* panel = nullptr;
+        std::uint64_t* frame_count = nullptr;
+        UiPieceReplay::Anchor anchor;
+        enum class Fallback { none, current, previous };
+        Fallback fallback = Fallback::none;
+        bool uploaded = false;
+        bool publish = false;
+        bool placed = false;
+    };
+
+    static void cancel_actions(UiPanelHost& host);
+    // Borrow the displayed input only for a frame that installed this replay.
+    static const UiFrameInput* linked_frame(const UiPanelHost& host, int frame);
+    static UiPanelDrawOutput draw_linked(UiPanelHost& host, ImVec2 min, ImVec2 max, const UiFrameInput& input,
+                                         const UiLookColors& look, Placement& placement,
+                                         UiLiveFrameBudget* display_budget = nullptr);
     bool ready_to_publish() const;
     bool kick(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look);
     UiPanelDrawOutput draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look,
-                           UiLiveFrameBudget* display_budget = nullptr);
+                           UiLiveFrameBudget* display_budget = nullptr, Placement* placement = nullptr);
 
     UiDiagnostic diagnostic;
     std::size_t current_memory_bytes = 0;
@@ -60,7 +95,10 @@ private:
     void finish_masks(bool commit);
     void dispatch(const UiPieceContextScope& parent, const ImGuiViewport& viewport, const ImRect& body_clip,
                   ImVec2 min, ImVec2 max, const UiLookColors& look, UiFrameInput input, bool retained);
-    void receive(ImGuiContext& display, UiPanelDrawOutput& out);
+    void receive(ImGuiContext& display, UiPanelDrawOutput& out, Placement* placement);
+    void discard();
+    void promote(ImVec2 min, const ImRect& surface, const UiFrameInput& now, UiPanelDrawOutput& out);
+    UiPiecePopup project(const UiPieceReplay& pixels, ImVec2 min, const ImRect& surface, bool publish);
     void control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPanelDrawOutput& out);
 
     UiPieceInput& input_;
@@ -74,6 +112,7 @@ private:
     UiClock::Clock::time_point start_;
     ImRect button_;
     int control_frame_ = -1;
+    int linked_frame_ = -1;
     int start_frame_ = -1;
     std::chrono::duration<double, std::milli> wait_left_{};
     std::uint64_t frames_ = 0;
@@ -83,6 +122,8 @@ private:
     std::function<bool()> uploads_;
     bool mask_open_ = false;
     bool retry_ = false;
+    bool queued_action_ = false;
+    bool drawing_action_ = false;
     UiStagedScan scan_;
     std::optional<PendingScan> pending_scan_;
 };

@@ -18,6 +18,7 @@
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "blueprint_runtime/stroke_evidence.h"
 #include "live/camera_drag.h"   // a right click on a camera's picture is a click as the camera decides it
 #include "live/live_scene.h"   // camera.get and camera.set read and move a panel's scene view
 #include "export_service.h"     // export_encode_png
@@ -243,11 +244,17 @@ struct BlueprintPage::Impl {
         std::future<cb::CommandResult> result;
         std::string evaluation_lane;
         cb::CommandInvocation poll;
+        stroke::Receipt receipt;
     };
     std::vector<PieceCommand> piece_commands;
-    void note_piece_commands(cb::Session& session) {
+    void note_piece_commands(cb::Session& session, bool linked = false) {
         for (auto it = piece_commands.begin(); it != piece_commands.end();) {
-            if (it->generation != runtime->blueprint_generation()) {
+            if (bool(it->receipt) != linked) {
+                ++it;
+                continue;
+            }
+            const auto state = stroke::Controller::command_state(*runtime, it->poll, it->receipt, it->generation);
+            if (state == stroke::CommandState::retired) {
                 it = piece_commands.erase(it);
                 continue;
             }
@@ -256,15 +263,13 @@ struct BlueprintPage::Impl {
                 continue;
             }
             const auto result = it->result.get();
-            if (!it->evaluation_lane.empty() && result.ok && result.result.value("pending", false)) {
-                // The queue's first result acknowledges the request. Poll its
-                // transport ID to show any later refusal in the panel notice.
-                it->poll.args = {{"request_id", result.result.at("request_id")}};
+            if (!it->evaluation_lane.empty() && stroke::advance_evaluation(it->poll, it->receipt, result)) {
                 it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
                 ++it;
                 continue;
             }
-            runtime->note_command_result(it->panel, it->name, result, it->generation);
+            if (state == stroke::CommandState::current)
+                runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);
         }
     }
@@ -1105,6 +1110,7 @@ struct BlueprintPage::Impl {
             load.strip(area, status ? &*status : nullptr, readout, hint);
             ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
+            if (ses && !from_file) note_piece_commands(*ses, true);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
@@ -1141,6 +1147,7 @@ struct BlueprintPage::Impl {
                         inv.client = "piece";
                         inv.source_panel = uc.panel_id;
                         PieceCommand pending;
+                        pending.receipt = std::move(uc.receipt);
                         pending.panel = uc.panel_id;
                         pending.name = inv.name;
                         pending.generation = runtime->blueprint_generation();
@@ -1165,8 +1172,11 @@ struct BlueprintPage::Impl {
                             pending.poll.evaluation_owner = inv.evaluation_owner;
                             pending.poll.evaluation_run = inv.evaluation_run;
                             pending.poll.evaluation_attachment = inv.evaluation_attachment;
+                            // A linked flight keeps its own terminal writer until it drains or retires.
                             piece_commands.erase(std::remove_if(piece_commands.begin(), piece_commands.end(),
-                                [&](const PieceCommand& old) { return old.evaluation_lane == pending.evaluation_lane; }),
+                                [&](const PieceCommand& old) {
+                                    return !old.receipt && old.evaluation_lane == pending.evaluation_lane;
+                                }),
                                 piece_commands.end());
                         }
                         pending.result = ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
