@@ -48,6 +48,8 @@ A `frame()` that already runs when its job faults finishes before the quarantine
 
 The load bar replaces the instrument view until cleanup ends. The app continues to draw and process window events and instrument service replies. Stop requests cancellation for the actual jobs. The original action completes before another action starts.
 
+Each pending instrument keeps its own Stop control until its process and app services finish. A close request during the wait returns to the normal save decision after the transition.
+
 The embed API and `caliper shot` also join workers before teardown. Their synchronous calls return after the join. A later instrument can submit jobs after the old instrument ends. The instrument child retains final job views until its service channel publishes them, and keeps the service channel and renderer through cleanup.
 
 **Finished workers.** The app joins the thread of a finished job on the next `submit` or the next frame. Thus a long session of short jobs does not accumulate threads. The job stays in the full list of the jobs tray (`+N more`) until you clear it. The strip of the tray counts the job as finished while the strip is open.

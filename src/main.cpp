@@ -30,6 +30,7 @@
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/desktop_settings.h"
+#include "host/app/window_close.h"
 #include "host/app/shot.h"
 #include "host/app/stream_attach.h"
 #include "host/host_services.h"
@@ -712,6 +713,10 @@ public:
         const double t0 = glfwGetTime();
 
         while (!glfwWindowShouldClose(window_) || recent_updates_pending()) {
+            window_close_.resume([this] {
+                glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                on_close_request();
+            });
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -1861,6 +1866,7 @@ public:
         waiting_for_jobs_ = true;
         bool stop_requested = false;
         std::set<uint64_t> reported;
+        std::map<std::string, std::string> process_stops;
         auto observe = [&](const std::vector<caliper_host::JobSystem::JobView>& views) {
             note_failed_jobs(views);
             for (const auto& view : views) {
@@ -1871,7 +1877,20 @@ public:
         };
         for (;;) {
             const bool closing = loader_->close_processes_for_quit();
-            if (!jobs.has_running_jobs() && !closing) break;
+            const bool jobs_running = jobs.has_running_jobs();
+            const auto processes = loader_->pending_processes();
+            for (auto stopped = process_stops.begin(); stopped != process_stops.end();) {
+                const bool pending = std::any_of(processes.begin(), processes.end(), [&](const auto* entry) {
+                    return entry->manifest.id == stopped->first;
+                });
+                if (pending) ++stopped;
+                else {
+                    landing_.log("instrument stopped", stopped->second, "Stopped.");
+                    stopped = process_stops.erase(stopped);
+                }
+            }
+            if (!jobs_running && !closing) break;
+            const char* notice = jobs_running ? "Waiting for background jobs to finish." : "Waiting for instrument cleanup.";
             auto views = jobs.views();
             observe(views);
             jobs_tray_.begin_frame(std::move(views), glfwGetTime());
@@ -1888,11 +1907,13 @@ public:
             }
             sternbild::status_bar_begin();
             draw_host_status_items(renderer_->name());
-            sternbild::status_item("Waiting for background jobs to finish.");
-            ImGui::SameLine();
-            if (ImGui::Button("Stop")) {
-                jobs.request_cancel_all();
-                stop_requested = true;
+            sternbild::status_item(notice);
+            if (jobs_running) {
+                ImGui::SameLine();
+                if (ImGui::Button("Stop")) {
+                    jobs.request_cancel_all();
+                    stop_requested = true;
+                }
             }
             if (stop_requested) sternbild::status_item("Stop requested.");
             sternbild::status_bar_end();
@@ -1903,8 +1924,20 @@ public:
             ImGui::Begin("##background-jobs-loading", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing);
-            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0},
-                               "Waiting for background jobs to finish.");
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, notice);
+            // A held initialize, frame or cleanup callback has no local job
+            // control. Keep its existing instrument Stop available until reap.
+            for (const auto* entry : processes) {
+                ImGui::PushID(entry);
+                ImGui::TextUnformatted(entry->manifest.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextUnformatted(process_stops.count(entry->manifest.id) ? "Stop requested." :
+                                       "Waiting for instrument cleanup.");
+                ImGui::SameLine();
+                if (ImGui::Button("Stop") && loader_->stop_process(entry->manifest.id))
+                    process_stops.emplace(entry->manifest.id, entry->manifest.name);
+                ImGui::PopID();
+            }
             ImGui::End();
             int width, height;
             glfwGetFramebufferSize(window_, &width, &height);
@@ -2748,12 +2781,15 @@ private:
     // hold_close). A hidden app's SIGTERM, CALIPER_EXIT_AFTER and the
     // driver's `quit` set the flag without a request and never ask.
     void on_close_request() {
-        if (waiting_for_jobs_ || quit_confirmed_) return;
-        if (save_prompt_.hold_close(*session_, [this] {
-                quit_confirmed_ = true;
-                glfwSetWindowShouldClose(window_, GLFW_TRUE);
-            }))
-            glfwSetWindowShouldClose(window_, GLFW_FALSE);
+        if (quit_confirmed_) return;
+        window_close_.request(waiting_for_jobs_,
+            [this](bool close) { glfwSetWindowShouldClose(window_, close ? GLFW_TRUE : GLFW_FALSE); },
+            [this] {
+                return save_prompt_.hold_close(*session_, [this] {
+                    quit_confirmed_ = true;
+                    glfwSetWindowShouldClose(window_, GLFW_TRUE);
+                });
+            });
     }
 
     // The workspace id of a blueprint-based instrument found in the workspace's
@@ -3932,6 +3968,7 @@ private:
                                                          caliper::app_data_path("data"));
     int active_instrument_ = -1;
     bool waiting_for_jobs_ = false;
+    caliper_host::WindowCloseRequest window_close_;
     int pending_home_ = -1;   // instrument idx awaiting post-render teardown (Home)
     double last_frame_time_ = 0.0;
     caliper_host::JobsTray jobs_tray_;      // every page; failures kept until cleared
