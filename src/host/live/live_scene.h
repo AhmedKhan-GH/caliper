@@ -283,6 +283,10 @@ public:
     // Picks up the GPU time of completed frames; call once per frame.
     void poll();
     bool has_target() const { return bool(color_); }
+    bool has_complete_picture() const { return picture_ && picture_complete_ && width_ && height_; }
+    bool has_current_picture() const {
+        return has_complete_picture() && drawn_revision_ == tree_.revision() && drawn_pose_ == tree_.pose_revision();
+    }
     uint64_t imgui_texture() const;
     // A retained target stays immutable until its last cached frame releases it.
     std::shared_ptr<const void> retain_color_target() const { return color_target_; }
@@ -430,6 +434,7 @@ private:
     float scale_ = 1.0f;
     uint64_t target_creates_ = 0;
     bool picture_ = false;             // the colour target holds a submitted frame since it was made
+    bool picture_complete_ = false;    // the submitted frame contains all of its scene pieces
     uint64_t drawn_revision_ = 0, drawn_pose_ = 0;
     caliper_scene::ViewCamera drawn_camera_;   // the camera of the last submitted frame
 
