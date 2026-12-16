@@ -4,8 +4,8 @@
 // LIFECYCLE (start/stop clean, and re-startable across the embed
 // create/shutdown/create cycling that runs services twice) and a NON-FATAL
 // live smoke (if the provider vends channels, at least one sample lands per
-// guaranteed channel within a bounded window; skip-with-message otherwise so CI
-// stays green). REQUIRE/CHECK operands are pulled into locals first (MSVC-safe).
+// guaranteed channel within one full sampler tick; skip-with-message otherwise so
+// CI stays green). REQUIRE/CHECK operands are pulled into locals first (MSVC-safe).
 #include <doctest/doctest.h>
 
 #include "feed_store.h"
@@ -43,6 +43,17 @@ const char* const kAlwaysTicks = "sys.cpu.util";
 #endif
 constexpr uint32_t kGuaranteedCount =
     (uint32_t)(sizeof(kGuaranteed) / sizeof(kGuaranteed[0]));
+
+// Waits until the always-ticking channel holds a sample newer than `after`,
+// and returns the newest seq. The sampler pushes every available channel in
+// each tick, so this waits for ticks, not for time.
+uint64_t wait_for_tick(FeedStore& s, uint64_t after) {
+    uint32_t capacity = 0;
+    uint64_t newest = 0;
+    while (s.ring_state(kAlwaysTicks, &capacity, &newest) && newest <= after)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return newest;
+}
 
 std::set<std::string> channel_ids(FeedStore& s) {
     std::set<std::string> ids;
@@ -92,8 +103,7 @@ TEST_CASE("feed provider: start/stop cycles cleanly (embed double-cycle), "
 
     caliper_host::feed_provider_start(store);
     uint32_t count1 = store.channel_count();
-    // Let a few ticks land so seq advances.
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    wait_for_tick(store, 0);
     // Snapshot the newest seq of the always-ticking channel.
     uint64_t cur = 0;
     CaliperFeedSample buf[64];
@@ -106,7 +116,7 @@ TEST_CASE("feed provider: start/stop cycles cleanly (embed double-cycle), "
     // per-channel seq must keep climbing — never reset.
     caliper_host::feed_provider_start(store);
     uint32_t count2 = store.channel_count();
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    wait_for_tick(store, last_seq_cycle1);
     uint64_t cur2 = last_seq_cycle1;   // resume from where cycle 1 left off
     uint32_t got2 = store.read(kAlwaysTicks, buf, 64, &cur2);
     uint64_t last_seq_cycle2 = got2 ? buf[got2 - 1].seq : last_seq_cycle1;
@@ -131,22 +141,20 @@ TEST_CASE("feed provider: live smoke — each guaranteed channel yields a sample
         return;
     }
 
-    // Bounded window: poll up to ~2 s for the first sample of each channel.
+    // Each tick pushes every available channel before the always-ticking
+    // channel's sample of the next tick, so the second sample of that channel
+    // closes the first full tick. A channel with no sample by then failed its
+    // read in that tick.
+    REQUIRE(wait_for_tick(store, 1) >= 2u);
     for (const char* id : kGuaranteed) {
-        bool got = false;
-        float value = 0.0f;
-        // Hang guard: stops a stuck sensor wait, not a speed bar.
-        for (int i = 0; i < 100 && !got; ++i) {
-            uint64_t cur = 0;
-            CaliperFeedSample buf[16];
-            uint32_t n = store.read(id, buf, 16, &cur);
-            if (n > 0) { got = true; value = buf[n - 1].value; }
-            else std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-        if (!got) {
-            MESSAGE("no sample from " << id << " within the window — skipped");
+        uint64_t cur = 0;
+        CaliperFeedSample buf[16];
+        uint32_t n = store.read(id, buf, 16, &cur);
+        if (n == 0) {
+            MESSAGE("no sample from " << id << " in the first full tick — skipped");
             continue;
         }
+        float value = buf[n - 1].value;
         // Plausibility (utils are %, thermal is 0..3).
         if (std::string(id) == "sys.thermal.state") {
             CHECK(value >= 0.0f);
