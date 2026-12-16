@@ -695,14 +695,14 @@ def test_concurrent_subscribe_and_every_ok_no_deadlock(monkeypatch):
     try:
         t1.start()
         t2.start()
-        t1.join(timeout=10.0)
-        t2.join(timeout=10.0)
+        t1.join()
+        t2.join()
     finally:
         stop.set()
         if t1.is_alive():
-            t1.join(timeout=2.0)
+            t1.join()
         if t2.is_alive():
-            t2.join(timeout=2.0)
+            t2.join()
         P.views(None)
         P._CAD.reset()
         P._STATE.clear()

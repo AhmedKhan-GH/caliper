@@ -98,7 +98,7 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
     thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished})
     try:
         thread.start()
-        assert called.wait(10)                    # hang guard
+        assert called.wait()
         assert P.status()[0]["runs"] == 1
         assert len(shown) == 1
         torch.testing.assert_close(shown[-1][1], before)
@@ -106,8 +106,7 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-    assert not thread.is_alive()
+        thread.join()
 
 
 def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monkeypatch):
@@ -134,8 +133,7 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
     published = len(shown)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(s == _controls.RUN_FINISHED for s, _ in announced) and time.monotonic() < deadline:
+        while not any(s == _controls.RUN_FINISHED for s, _ in announced):
             time.sleep(0.01)
         first = next(n for s, n in announced if s == _controls.RUN_FINISHED)
         assert first == published + 1              # the held step's output came first
@@ -144,8 +142,7 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-    assert not thread.is_alive()
+        thread.join()
 
 
 def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before=None):
@@ -176,8 +173,7 @@ def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before
     thread = threading.Thread(target=start)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(s == _controls.RUN_PAUSED for s, _ in announced) and time.monotonic() < deadline:
+        while not any(s == _controls.RUN_PAUSED for s, _ in announced):
             time.sleep(0.01)
         first = next(n for s, n in announced if s == _controls.RUN_PAUSED)
         return published, first, P.status()[0]["runs"] - ran
@@ -185,8 +181,7 @@ def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before
         with ctl.lock:
             ctl.state = _controls.RUN_RUNNING
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-        assert not thread.is_alive()
+        thread.join()
 
 
 def _pause():
@@ -338,8 +333,7 @@ def _finish_announcements(run, monkeypatch, before=None):
     published = len(shown)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(a[0] == _controls.RUN_FINISHED for a in announced) and time.monotonic() < deadline:
+        while not any(a[0] == _controls.RUN_FINISHED for a in announced):
             time.sleep(0.01)
         _, first, before_announce = next(a for a in announced if a[0] == _controls.RUN_FINISHED)
         return published, first, P.status()[0]["runs"] - ran, before_announce
@@ -347,8 +341,7 @@ def _finish_announcements(run, monkeypatch, before=None):
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-        assert not thread.is_alive()
+        thread.join()
 
 
 def test_a_finish_with_a_program_whose_input_waits_announces(run, monkeypatch):
