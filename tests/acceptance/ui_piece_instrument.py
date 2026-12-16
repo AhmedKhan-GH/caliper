@@ -50,7 +50,7 @@ from pathlib import Path
 from threading import Condition, Thread
 
 from desktop_gpu import GPU, check_gpu, check_renderer
-from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data, history_ready
+from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data, history_ready, kept_source
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -1881,9 +1881,17 @@ def drive(args) -> dict:
         g_resume_go.write_text("ok\n", encoding="utf-8")
         app.wait_file("Resume review card shown", g_resume_card)
         s.approve_ui_piece_cmd("run.pause")
-        wait_for_state(s, f"MNIST resumed and advanced past {resume_base_step}",
-                       lambda run: run["state"] == "running" and run["step"] > resume_base_step,
-                       run_id=run_id)
+
+        def resumed_loss_ready(run):
+            if run["state"] != "running" or run["step"] <= resume_base_step:
+                return False
+            loss = kept_source(s, "loss_raw")
+            last = loss.get("last")
+            return last is not None and last > resume_base_step and loss["steps"] >= HISTORY_STEPS
+
+        # Live history can fill without a run state or cursor event.
+        wait_for_state(s, "MNIST resumes and fills loss history with new data",
+                       resumed_loss_ready, run_id=run_id, events=False)
 
         # Pause cleanly and re-save so Caliper Web views steady live tensors & series.
         s.call("run_pause", {"op": "pause", "run": run_id})
