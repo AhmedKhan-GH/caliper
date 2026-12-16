@@ -171,6 +171,29 @@ void check_render(gfx::Backend& backend) {
     backend.release(target.color);
 }
 
+// A refused queue submission fails the texture write. The UI scene cache then records no digest
+// (live/ui_scene_host.cpp) and writes the same pixels again, which must succeed.
+void check_upload_retry(gfx::Backend& backend, gfx::VulkanDevice& device) {
+    auto texture = backend.create_texture({kWidth, kHeight, gfx::Format::RGBA8Unorm,
+                                           gfx::kSampled | gfx::kCopyDstTex | gfx::kCopySrcTex});
+    require(bool(texture), backend.last_error());
+    const std::vector<uint8_t> pixels(kWidth * kHeight * 4, 0xff);
+    const auto submit = device.vk.vkQueueSubmit;
+    device.vk.vkQueueSubmit = [](VkQueue, uint32_t, const VkSubmitInfo*, VkFence) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    };
+    const bool accepted = backend.write_texture(texture, pixels.data(), kWidth * 4);
+    device.vk.vkQueueSubmit = submit;
+    require(!accepted && backend.last_error().find("vkQueueSubmit") != std::string::npos,
+            "Failed texture submission looked successful");
+    require(backend.write_texture(texture, pixels.data(), kWidth * 4), backend.last_error());
+    const auto read = backend.read_texture(texture, 0, 0, kWidth, kHeight);
+    require(bool(read) && backend.wait(backend.last_use(read)), backend.last_error());
+    std::vector<uint8_t> bytes;
+    require(backend.take_readback(read, &bytes) && bytes == pixels, "Texture retry lost its data");
+    backend.release(texture);
+}
+
 #if defined(CALIPER_HAVE_DRAW)
 void check_region(gfx::Backend& backend) {
     // The region pass calls the piece's position function. Here it reads the point after
@@ -243,6 +266,8 @@ void run() {
     auto backend = gfx::make_vulkan_graphics(device, sink, &error);
     require(bool(backend), "Vulkan graphics unavailable " + error);
     check_render(*backend);
+    check_upload_retry(*backend, *device);
+    std::cout << "Vulkan texture write reported a failed submission and wrote on retry\n";
 #if defined(CALIPER_HAVE_DRAW)
     check_region(*backend);
     std::cout << "Vulkan region selection read zero outside the point buffer\n";

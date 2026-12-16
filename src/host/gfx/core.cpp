@@ -1202,7 +1202,9 @@ bool Backend::write_texture(Texture t, const void* data, uint32_t row_pitch) {
     if (!(s->info.usage & kCopyDstTex)) return c.fail("write_texture: the texture lacks kCopyDstTex");
     const uint64_t row = uint64_t(s->info.width) * format_bytes(s->info.format);
     if (data == nullptr || row_pitch < row) return c.fail("write_texture: the row pitch is smaller than a row");
-    on_write_texture(handle_slot(t.id), data, row_pitch, s->last_use > c.through());
+    std::string error;
+    if (!on_write_texture(handle_slot(t.id), data, row_pitch, s->last_use > c.through(), &error))
+        return c.fail("write_texture: " + error);
     c.stats.copies++;
     c.stats.bytes_copied_from_host += row * s->info.height;
     return true;

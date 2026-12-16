@@ -580,12 +580,12 @@ protected:
         buffer_writes_[slot] = cb;
     }
 
-    void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use) override {
+    bool on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use, std::string*) override {
         const MTex& t = textures_[slot];
         const NSUInteger w = t.texture.width, h = t.texture.height;
         if (t.shared && !in_use && !queued_write_pending(texture_writes_, slot)) {
             [t.texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:data bytesPerRow:row_pitch];
-            return;
+            return true;
         }
         // The caller gives (h - 1) row pitches and one row: no more is read from its memory.
         const size_t tight = size_t(row_pitch) * (h - 1) + size_t(w) * format_bytes(t.format);
@@ -601,6 +601,7 @@ protected:
         [cb commit];
         grow(texture_writes_, slot);
         texture_writes_[slot] = cb;
+        return true;
     }
 
     void* on_mapped(uint32_t slot) override {

@@ -517,24 +517,26 @@ protected:
         std::memcpy(static_cast<uint8_t*>(objects_->buffers[slot].mapped) + offset, data, size_t(size));
     }
 
-    void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool) override {
+    bool on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool, std::string* reason) override {
         on_poll();
         auto& image = objects_->graphics->images[slot];
-        // The write hook is void. Refuse later uses of a failed upload until this image gets a new write.
+        // Refuse use of the image until the caller retries the failed upload.
         auto& error = image->upload_error;
         error.clear();
+        auto failed = [&] { *reason = error; return false; };
         auto submission = begin_submission(0, &error);
-        if (!submission) return;
+        if (!submission) return failed();
         submission->upload = image;
         const size_t row = size_t(image->extent.width) * format_bytes(image->format);
         if (!objects_->device->allocate(submission->staging, row * image->extent.height,
-                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &error)) return;
+                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &error)) return failed();
         auto* dst = static_cast<uint8_t*>(submission->staging.mapped);
         const auto* src = static_cast<const uint8_t*>(data);
         for (size_t y = 0; y < image->extent.height; ++y)
             std::memcpy(dst + y * row, src + y * row_pitch, row);
         submission->copy_to_image(submission->staging.buffer, 0, 0, *image);
-        queue_submission(std::move(submission), &error);
+        if (!queue_submission(std::move(submission), &error)) return failed();
+        return true;
     }
 
     void* on_mapped(uint32_t slot) override { return objects_->buffers[slot].mapped; }

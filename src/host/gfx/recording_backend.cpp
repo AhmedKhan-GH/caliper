@@ -89,12 +89,13 @@ void RecordingBackend::on_write_buffer(uint32_t slot, uint64_t offset, const voi
     ops_.push_back({OpKind::WriteBuffer, HandleKind::Buffer, slot, size, 0, Route::InPlace});
 }
 
-void RecordingBackend::on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool) {
+bool RecordingBackend::on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool, std::string*) {
     Tex& t = textures_[slot];
     const size_t row = size_t(t.w) * t.bpp;
     for (uint32_t y = 0; y < t.h; ++y)
         std::memcpy(t.px.data() + y * row, static_cast<const uint8_t*>(data) + size_t(y) * row_pitch, row);
     ops_.push_back({OpKind::WriteTexture, HandleKind::Texture, slot, row * t.h, 0, Route::InPlace});
+    return true;
 }
 
 void* RecordingBackend::on_mapped(uint32_t slot) { return bytes(slot); }
