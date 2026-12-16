@@ -1695,6 +1695,11 @@ end }
 
     auto prepare_p0_ready = [&]() {
         in0.states["use_scene"] = true;
+        // After a draw, the worker of p0 completes the frame, or it waits until the next draw serves
+        // its scene request. The test cannot see which, and the next draw publishes a ready frame.
+        // Thus the test watches for the ready frame for a window that doubles after each miss, and
+        // then draws again. The window is not a limit: the loop draws until the frame is ready.
+        auto window = std::chrono::milliseconds(1);
         for (;;) {
             surface.begin();
             ++in0.frame;
@@ -1709,12 +1714,12 @@ end }
             surface.end();
             REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
             REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
-            // The worker of p0 runs the kicked frame. When it is idle, p0 holds the ready frame,
-            // or the frame needs another draw.
-            while (p0.busy() && !p0.has_ready_live_frame()) {
+            const auto watch_end = std::chrono::steady_clock::now() + window;
+            while (!p0.has_ready_live_frame() && std::chrono::steady_clock::now() < watch_end) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
             }
             if (p0.has_ready_live_frame()) break;
+            window *= 2;
         }
         REQUIRE(p0.has_ready_live_frame());
         REQUIRE_FALSE(p1.busy());
