@@ -550,6 +550,15 @@ def _coalesce_key(frame) -> tuple | None:
     return (int(msg_type),) if meta.get("request_id") is None else None
 
 
+@dataclass
+class _PendingPing:
+    nonce: int
+    frame: bytes
+    sent: asyncio.Future[float]
+    reply: asyncio.Future[None]
+    started: bool = False
+
+
 class Link:
     """The producer's side of one connection after the handshake.
 
@@ -572,6 +581,7 @@ class Link:
         self.control_bytes = 0                   # the bytes of the frames in control
         self.overflow = False                    # past the limits below: closed with 1008
         self.pong: int | None = None             # the PONG to send, to the latest PING only
+        self._pending_ping: _PendingPing | None = None
         self.subs: dict[int, Sub] = {}
         self.attached = False
         self.attachment = 0
@@ -729,7 +739,9 @@ class Link:
             self.pong = msg.nonce                # a PING flood leaves one PONG, to the latest
             self.wake.set()
         elif t is _wire.Pong:
-            pass
+            ping = self._pending_ping
+            if ping is not None and ping.started and msg.nonce == ping.nonce and not ping.reply.done():
+                ping.reply.set_result(None)
         elif t is _wire.Subscribe:
             self.subscribe(msg)
         elif t is _wire.Unsubscribe:
@@ -1563,7 +1575,7 @@ class _Listener:
             try:
                 first = await asyncio.wait_for(ws.recv(), _wire.HANDSHAKE_TIMEOUT_MS / 1000)
             except asyncio.TimeoutError:
-                await ws.close(_wire.CLOSE_HANDSHAKE_TIMEOUT, "no hello")
+                await ws.close(_wire.CLOSE_HANDSHAKE_TIMEOUT, "The peer did not complete the handshake.")
                 return
             if isinstance(first, str):
                 await ws.close(_wire.CLOSE_UNSUPPORTED_DATA, "binary frames only")
@@ -1639,11 +1651,18 @@ class _Listener:
             await ws.close(close_code, text[:120])
 
     async def run(self, ws, link: Link) -> None:
-        reader = asyncio.ensure_future(self._reader(ws, link))
-        writer = asyncio.ensure_future(self._writer(ws, link))
-        done, pending = await asyncio.wait({reader, writer}, return_when=asyncio.FIRST_COMPLETED)
-        for t in pending:
-            t.cancel()
+        tasks = {
+            asyncio.create_task(self._reader(ws, link)),
+            asyncio.create_task(self._writer(ws, link)),
+            asyncio.create_task(self._heartbeat(link)),
+        }
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         for t in done:
             exc = t.exception()
             if isinstance(exc, _Fatal):
@@ -1663,30 +1682,36 @@ class _Listener:
 
     async def _reader(self, ws, link: Link) -> None:
         from websockets.exceptions import ConnectionClosed
-        idle = _wire.PING_INTERVAL_MS / 1000
-        limit = _wire.IDLE_TIMEOUT_MS / 1000
-        last = time.monotonic()
-        pinged = False
-        nonce = itertools.count(1)
         while True:
-            wait = (last + (limit if pinged else idle)) - time.monotonic()
             try:
-                msg = await asyncio.wait_for(ws.recv(), max(wait, 0.0))
-            except asyncio.TimeoutError:
-                if pinged:
-                    raise _Fatal(_wire.CLOSE_IDLE_TIMEOUT, "idle") from None
-                link.queue(_wire.Ping(next(nonce) & 0xFFFFFFFF))
-                pinged = True
-                continue
+                msg = await ws.recv()
             except ConnectionClosed:
                 return
-            last = time.monotonic()
-            pinged = False
             if isinstance(msg, str):
                 raise _Fatal(_wire.CLOSE_UNSUPPORTED_DATA, "binary frames only")
             link.handle(msg)
             if link.overflow:
                 raise _Fatal(CLOSE_OVERFLOW, "control queue full")
+
+    async def _heartbeat(self, link: Link) -> None:
+        loop = asyncio.get_running_loop()
+        interval = _wire.PING_INTERVAL_MS / 1000
+        timeout = _wire.PONG_TIMEOUT_MS / 1000
+        next_ping = loop.time() + interval
+        for seq in itertools.count(1):
+            await asyncio.sleep(max(0, next_ping - loop.time()))
+            nonce = seq & 0xFFFFFFFF
+            ping = _PendingPing(nonce, _wire.encode(_wire.Ping(nonce)), loop.create_future(), loop.create_future())
+            link._pending_ping = ping
+            if not link.push(ping.frame):
+                raise _Fatal(CLOSE_OVERFLOW, "control queue full")
+            sent = await ping.sent
+            if not ping.reply.done():
+                await asyncio.wait({ping.reply}, timeout=max(0, sent + timeout - loop.time()))
+            if not ping.reply.done():
+                raise _Fatal(_wire.CLOSE_IDLE_TIMEOUT, "The peer did not answer the ping.")
+            link._pending_ping = None
+            next_ping = sent + interval
 
     async def _writer(self, ws, link: Link) -> None:
         mono = time.monotonic
@@ -1705,7 +1730,20 @@ class _Listener:
                     parts, n = frame
                     await _send_parts(ws, parts, n)
                 else:
-                    await ws.send(frame)
+                    ping = link._pending_ping
+                    if ping is not None and ping.frame is frame:
+                        # ws.send() waits for flow control. For this frame, wait until the
+                        # transport has written all buffered bytes before arming the deadline.
+                        low, high = ws.transport.get_write_buffer_limits()
+                        ws.transport.set_write_buffer_limits(high=0, low=0)
+                        try:
+                            ping.started = True
+                            await ws.send(frame)
+                            ping.sent.set_result(asyncio.get_running_loop().time())
+                        finally:
+                            ws.transport.set_write_buffer_limits(high=high, low=low)
+                    else:
+                        await ws.send(frame)
                     n = len(frame)
             except Exception:
                 if link._sending_required:
