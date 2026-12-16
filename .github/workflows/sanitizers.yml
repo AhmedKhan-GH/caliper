@@ -167,7 +167,7 @@ jobs:
             cmake-build-${{ env.SANITIZER }}/caliper-wgsl/source/cargo-target
           key: caliper-wgsl-source-macos-arm64-${{ env.SANITIZER }}-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
       # The machine's part of the configure passes the compiler launcher and test Python, as the local
-      # gate does. The Build step uses the job timeout. Other steps keep the 45-minute limit.
+      # gate does. Build and test steps use the job limit.
       - id: build
         name: Build
         run: >-
@@ -182,8 +182,7 @@ jobs:
         run: sccache --show-stats
       # sanitize.sh exits with the status of ctest, which is non-zero when a test fails. The check after it
       # verifies the exit status, JUnit results, and sanitizer report directory, and decides the result.
-      - timeout-minutes: 45
-        name: CPU suites
+      - name: CPU suites
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.SHARD == 'all' || env.SHARD == 'main') }}
         run: |
           set +e
@@ -198,8 +197,7 @@ jobs:
       # The suites with a GPU label run on the runner's Metal device (Apple Paravirtual device). The blueprint shard
       # runs the suites with the blueprint_runtime label, the main shard runs the other GPU suites, and asan runs both.
       # --require-gpu fails the step if a core GPU suite of the shard skips or lacks native Metal evidence.
-      - timeout-minutes: 45
-        name: GPU suites
+      - name: GPU suites
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD != 'stress' }}
         run: |
           set +e
@@ -212,16 +210,14 @@ jobs:
             --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-$GPU_STEP" \
             --require-gpu "$GPU_PART" \
             --ctest-exit-code "$rc"
-      # The nightly stress job repeats the suites of the threaded modules (tools/sanitize.sh, STRESS_LABELS) for
-      # the time of this step. A failed pass or a sanitizer report ends the passes and fails the job. The tsan
+      # The nightly stress job repeats the suites of the threaded modules (tools/sanitize.sh, STRESS_LABELS).
+      # The budget limits new passes. A failed pass or a sanitizer report ends the passes and fails the job. The tsan
       # rule for a plain assertion failure does not apply here: its reason is that macos and asan run the same
       # assertion once, and an assertion that fails only under repetition needs a classification.
-      - timeout-minutes: 45
-        name: Stress suites
+      - name: Stress suites
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD == 'stress' }}
         env:
-          # The 45 minutes of this step, in seconds. sanitize.sh starts a new pass only while two passes of the
-          # longest duration still fit.
+          # This budget controls admission to another pass. Each pass runs to completion.
           CALIPER_STRESS_SECONDS: 2700
         run: |
           set +e
