@@ -15,8 +15,8 @@
 //                                              as the person types
 //   remove from the list only                  JetBrains, VS Code
 //   empty list: one sentence, one action       Xcode "No Recent Projects"
-//   folder chooser                             NSOpenPanel on macOS (VS Code, Xcode);
-//                                              the in-app dialog elsewhere
+//   folder chooser                             NSOpenPanel on macOS, desktop portal on Linux,
+//                                              in-app dialog when unavailable
 //   status bar (VS Code / JetBrains)           backend, GPU, memory, instrument count
 //   command bar of key buttons                 Bloomberg command line and function
 //                                              keys: each button holds its key
@@ -395,6 +395,7 @@ constexpr float kRailRow = metric::row + metric::pad;   // a section's row
 constexpr float kListShare = 0.62f;
 constexpr float kPlate = 24.0f;   // primary_button's documented height
 constexpr float kFormField = 360.0f;   // New Project's fields
+constexpr char kNewProjectPopup[] = "New Project";
 // Headings track as the site's labels do (letter-spacing .16em, site/landing.css).
 constexpr float kHeadingTracking = 0.16f;
 
@@ -776,7 +777,6 @@ void LandingScreen::draw(const Context& ctx) {
         sel_instrument_ = pending_select_;
     pending_select_ = -2;
     if (sel_instrument_ >= count) sel_instrument_ = -1;
-    take_folder_answer();
 
     // Teal for selection and focus on this screen: the shared controls' focus
     // rings, key hints and sort marks (sternbild::kCaliperAccent), ImGui's own
@@ -1298,6 +1298,7 @@ void LandingScreen::draw_body(const Context& ctx) {
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(3);
+    take_folder_answer();
 
     const float rail_x1 = std::floor(area.Min.x + kRailWidth);
     draw_rail(ctx, area.Min.x, area.Min.y, rail_x1, area.Max.y);
@@ -2425,17 +2426,17 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
 // as the workspace and adds it to the list; a refusal stays in the form. Enter
 // creates and Esc cancels, as in the other forms of the app.
 void LandingScreen::draw_new_project(const Context& ctx) {
-    const char* title = "New Project";
     if (new_project_open_) {
         new_project_open_ = false;
         new_name_.clear();
         new_location_.clear();
         new_error_.clear();
-        ImGui::OpenPopup(title);
+        ImGui::OpenPopup(kNewProjectPopup);
     }
     const ImVec2 centre((content_rect_[0] + content_rect_[2]) * 0.5f, (content_rect_[1] + content_rect_[3]) * 0.5f);
     ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+    if (!ImGui::BeginPopupModal(kNewProjectPopup, nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
         return;
     remember_rect("new-project");
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -2493,10 +2494,7 @@ void LandingScreen::draw_new_project(const Context& ctx) {
     ImGui::EndPopup();
 }
 
-// A folder for Open Project or New Project's location. On macOS the platform's
-// chooser (folder_picker.h), an NSOpenPanel sheet as VS Code and Xcode use, or
-// in a hidden app a request that the driver answers; elsewhere the in-app
-// dialog. The answer arrives between frames, and take_folder_answer() takes it.
+// The platform callback records the result for the next frame.
 void LandingScreen::request_folder(const Context& ctx, FolderFor what, const std::string& start) {
     if (folder_for_ != FolderFor::none) return;
     if (!ctx.choose_folder) {
@@ -2504,43 +2502,43 @@ void LandingScreen::request_folder(const Context& ctx, FolderFor what, const std
         return;
     }
     folder_for_ = what;
-    native_request_ = true;
     chosen_folder_.clear();
     folder_answer_ = std::make_shared<FolderAnswer>();
+    folder_answer_->start = start;
     caliper_host::FolderRequest request;
     request.prompt = what == FolderFor::open_project ? "Open" : "Choose";
     request.start = start;
     // VS Code's folder chooser offers New Folder for Open Folder too.
     request.can_create = true;
     std::weak_ptr<FolderAnswer> answer = folder_answer_;
+    request.unavailable = [answer] {
+        if (const auto a = answer.lock()) a->status = FolderAnswer::Status::unavailable;
+    };
     ctx.choose_folder(request, [answer](const std::string& folder) {
         if (const auto a = answer.lock()) {
-            a->answered = true;
+            a->status = FolderAnswer::Status::answered;
             a->folder = folder;
         }
     });
 }
 
 void LandingScreen::take_folder_answer() {
-    if (!native_request_ || folder_for_ == FolderFor::none) return;
-    std::string folder;
-    if (!chosen_folder_.empty()) folder = chosen_folder_;   // the driver's `landing choose`
-    else if (folder_answer_ && folder_answer_->answered) folder = folder_answer_->folder;
-    else return;
-    const FolderFor what = folder_for_;
-    folder_for_ = FolderFor::none;
-    native_request_ = false;
-    folder_answer_.reset();
-    chosen_folder_.clear();
+    if (!folder_answer_ || (chosen_folder_.empty() && folder_answer_->status == FolderAnswer::Status::pending)) return;
+    const auto answer = std::move(folder_answer_);
+    const FolderFor what = std::exchange(folder_for_, FolderFor::none);
+    if (chosen_folder_.empty() && answer->status == FolderAnswer::Status::unavailable) {
+        if (what == FolderFor::open_project || ImGui::IsPopupOpen(kNewProjectPopup))
+            open_folder_dialog(what, answer->start);
+        return;
+    }
+    const std::string folder = chosen_folder_.empty() ? answer->folder : std::exchange(chosen_folder_, {});
     if (folder.empty()) return;   // Cancel
     if (what == FolderFor::open_project) pending_open_project_ = caliper_host::project_folder(folder);
     else new_location_ = folder;
 }
 
 // The in-app folder dialog (the vendored ImGuiFileDialog, as JetBrains shows its
-// own Select Path dialog), over the content area beside the rail, on the
-// platforms without a native chooser: Open Project's folder, or New Project's
-// location.
+// own Select Path dialog), over the content area beside the rail.
 void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start) {
     IGFD::FileDialogConfig config;
     config.path = start;
@@ -2554,7 +2552,7 @@ void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start)
 }
 
 void LandingScreen::draw_folder_dialog(FolderFor what) {
-    if (folder_for_ != what || native_request_) return;
+    if (folder_for_ != what || folder_answer_) return;
     ImGuiFileDialog* dialog = ImGuiFileDialog::Instance();
     const char* key = what == FolderFor::open_project ? "open_project" : "location";
     const ImVec2 at(content_rect_[0], content_rect_[1]);

@@ -29,7 +29,7 @@ constexpr char kRequest[] = "org.freedesktop.portal.Request";
 constexpr char kFileManager[] = "org.freedesktop.FileManager1";
 using Bus = std::unique_ptr<GDBusConnection, decltype(&g_object_unref)>;
 using Variant = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
-using BusAnswer = std::function<void(Bus)>;
+using BusAnswer = std::function<void(Bus, bool unavailable)>;
 using FolderAnswer = std::function<void(const std::string&)>;
 
 struct DesktopContext {
@@ -41,15 +41,18 @@ struct DesktopContext {
 void open_session_bus(BusAnswer done) {
     GTask* task = g_task_new(nullptr, nullptr, [](GObject*, GAsyncResult* result, gpointer data) {
         const std::unique_ptr<BusAnswer> done(static_cast<BusAnswer*>(data));
-        auto* bus = static_cast<GDBusConnection*>(g_task_propagate_pointer(G_TASK(result), nullptr));
-        (*done)(Bus(bus, g_object_unref));
+        GError* error = nullptr;
+        auto* bus = static_cast<GDBusConnection*>(g_task_propagate_pointer(G_TASK(result), &error));
+        const bool unavailable = !bus && (!error || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+                                          g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED));
+        g_clear_error(&error);
+        (*done)(Bus(bus, g_object_unref), unavailable);
     }, new BusAnswer(std::move(done)));
 
-    GError* error = nullptr;
     const std::unique_ptr<char, decltype(&g_free)> address(
-        g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, &error), g_free);
+        g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, nullptr), g_free);
     if (!address) {
-        g_task_return_error(task, error);
+        g_task_return_pointer(task, nullptr, nullptr);
         g_object_unref(task);
         return;
     }
@@ -124,13 +127,39 @@ struct PortalRequest {
 
     static void release(gpointer data) { delete static_cast<State*>(data); }
 
-    void finish(std::string folder) {
+    void finish(std::string folder, bool unavailable = false) {
+        auto fallback = std::exchange(request.unavailable, nullptr);
         auto answer = std::exchange(done, nullptr);
         if (response_subscription)
             g_dbus_connection_signal_unsubscribe(bus.get(), std::exchange(response_subscription, 0));
         if (watch) g_bus_unwatch_name(std::exchange(watch, 0));
         g_cancellable_cancel(call);
-        if (answer) answer(folder);
+        if (unavailable && fallback) fallback();
+        else if (answer) answer(folder);
+    }
+
+    static void portal_vanished(GDBusConnection* bus, const char*, gpointer data) {
+        const auto state = *static_cast<State*>(data);
+        if (state->response_subscription || !bus) {
+            state->finish({}, !state->response_subscription);
+            return;
+        }
+
+        // Confirm absence because the name watch also reports lookup failures.
+        g_dbus_connection_call(
+            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+            g_variant_new("(s)", kPortal), G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, G_MAXINT, state->call,
+            [](GObject* source, GAsyncResult* result, gpointer data) {
+                const std::unique_ptr<State> state(static_cast<State*>(data));
+                auto& request = **state;
+                auto* bus = G_DBUS_CONNECTION(source);
+                GError* error = nullptr;
+                Variant reply(g_dbus_connection_call_finish(bus, result, &error), g_variant_unref);
+                const bool absent = g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
+                                    g_dbus_connection_is_closed(bus);
+                g_clear_error(&error);
+                if (!reply && request.watch && !request.response_subscription) request.finish({}, absent);
+            }, new State(state));
     }
 
     static void portal_appeared(GDBusConnection* bus, const char*, const char* owner, gpointer data) {
@@ -152,10 +181,14 @@ struct PortalRequest {
             [](GObject* source, GAsyncResult* result, gpointer data) {
                 const std::unique_ptr<State> state(static_cast<State*>(data));
                 auto& request = **state;
-                Variant reply(g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, nullptr), g_variant_unref);
+                GError* error = nullptr;
+                Variant reply(g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error), g_variant_unref);
+                const bool unavailable = g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+                                         g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_INTERFACE);
+                g_clear_error(&error);
                 if (!request.watch) return;
                 if (!reply) {
-                    request.finish({});
+                    request.finish({}, unavailable);
                     return;
                 }
                 const char* path;
@@ -176,18 +209,15 @@ void folder_picker_linux::choose(const std::string& parent, const FolderRequest&
     state->parent = parent;
     state->request = request;
     state->done = std::move(done);
-    open_session_bus([state](Bus bus) {
+    open_session_bus([state](Bus bus, bool unavailable) {
         if (!bus) {
-            state->finish({});
+            state->finish({}, unavailable);
             return;
         }
         state->bus = std::move(bus);
         state->watch = g_bus_watch_name_on_connection(
             state->bus.get(), kPortal, G_BUS_NAME_WATCHER_FLAGS_AUTO_START, PortalRequest::portal_appeared,
-            [](GDBusConnection*, const char*, gpointer data) {
-                const auto state = *static_cast<PortalRequest::State*>(data);
-                state->finish({});
-            }, new PortalRequest::State(state), PortalRequest::release);
+            PortalRequest::portal_vanished, new PortalRequest::State(state), PortalRequest::release);
     });
 }
 
@@ -218,7 +248,7 @@ void poll_folder_picker_events() {
 
 void reveal_in_file_manager(const std::string& folder, std::function<void(bool)> done) {
     DesktopContext context;
-    open_session_bus([folder, done = std::move(done)](Bus bus) mutable {
+    open_session_bus([folder, done = std::move(done)](Bus bus, bool) mutable {
         char* uri = bus && folder.find('\0') == std::string::npos
             ? g_filename_to_uri(folder.c_str(), nullptr, nullptr) : nullptr;
         if (!uri) {

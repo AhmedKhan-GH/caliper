@@ -5,7 +5,9 @@
 // folder, shown as a sheet on the app's window. On Linux it is the desktop
 // FileChooser portal. The app keeps drawing frames while the chooser is open.
 // On the main thread between frames, `done` receives the folder path or an
-// empty string for cancel or failure. Other platforms use the in-app dialog.
+// empty string for cancel or failure. If the Linux portal is unavailable, the
+// chooser calls `unavailable` in place of `done` when the request supplies it.
+// The landing screen uses the in-app dialog in this case and on other platforms.
 //
 // A hidden app and a test never show a native panel. native_folder_chooser()
 // takes `hidden`, and with it returns a chooser that holds the request and
@@ -25,9 +27,10 @@ struct FolderRequest {
     std::string prompt;        // the chooser's button: "Open" for Open Project, "Choose" for a location
     std::string start;         // the folder it shows first; "" leaves the choice to the platform
     bool can_create = false;   // New Folder in the chooser, for New Project's location
+    std::function<void()> unavailable = {};
 };
 
-// Takes one request; `done` answers it later, once, on the main thread.
+// Answers once on the main thread, except when hidden.
 using FolderChooser =
     std::function<void(const FolderRequest& request, std::function<void(const std::string& folder)> done)>;
 
