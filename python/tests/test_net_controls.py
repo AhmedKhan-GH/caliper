@@ -22,7 +22,7 @@ import torch
 import caliper
 from caliper import _controls as C
 from caliper import _wire as w
-from net_helpers import confirm_attachment, views_entry
+from net_helpers import close_viewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -101,7 +101,7 @@ class Viewer:
         return self
 
     async def __aexit__(self, *exc):
-        await self.ws.close()
+        await close_viewer(self.ws, failed=exc[0] is not None)
 
     async def send(self, msg):
         await self.ws.send(w.encode(msg))

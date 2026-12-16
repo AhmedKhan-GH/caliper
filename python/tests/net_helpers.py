@@ -13,6 +13,7 @@ test that reads an entry waits for a VIEWS that lists the view in the form it ne
 entry by the name of the view."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import socket
@@ -131,6 +132,28 @@ class RawViewer:
 
     def close(self) -> None:
         self.s.close()
+
+
+async def close_viewer(ws, failed=False):
+    """Ends the connection of a test client. A client that did not read every frame can hold more
+    than ``max_queue`` frames, and then websockets pauses its reads. ``close()`` then never reads
+    the Close frame of the server or the end of the connection. Thus the helper reads and drops
+    the remaining frames while the close runs. After a failed check the peer need not read or
+    answer a Close frame, and the helper aborts the connection."""
+    from websockets.exceptions import ConnectionClosed   # the tests that close a client have websockets
+
+    if failed:
+        ws.transport.abort()
+        await ws.wait_closed()
+        return
+    closing = asyncio.create_task(ws.close())
+    try:
+        async for _ in ws:
+            pass
+    except ConnectionClosed:
+        pass
+    finally:
+        await closing
 
 
 async def confirm_attachment(viewer) -> w.Views:

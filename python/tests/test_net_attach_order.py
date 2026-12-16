@@ -30,6 +30,7 @@ from caliper import _wire as w
 
 pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
+from net_helpers import close_viewer  # noqa: E402
 
 try:
     from caliper import _netio  # noqa: F401
@@ -72,7 +73,7 @@ class Viewer:
         return self
 
     async def __aexit__(self, *exc):
-        await self._conn.__aexit__(*exc)
+        await close_viewer(self.ws, failed=exc[0] is not None)
 
     async def send(self, msg) -> None:
         await self.ws.send(w.encode(msg))
