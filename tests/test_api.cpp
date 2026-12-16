@@ -37,7 +37,6 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -53,6 +52,7 @@ using api_sock = SOCKET;
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
+#  include <poll.h>
 #  include <sys/socket.h>
 #  include <sys/time.h>
 #  include <unistd.h>
@@ -128,15 +128,18 @@ api_sock open_socket(uint16_t port) {
         api_close(fd);
         return (api_sock)-1;
     }
-    // Hang guard: bounds a stuck socket read, not a speed bar.
-#ifdef _WIN32
-    DWORD ms = 10000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
-#else
-    timeval tv{10, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-#endif
     return fd;
+}
+
+// True when a read on `fd` would not block: an answer, EOF or an error is there.
+bool sock_readable(api_sock fd) {
+#ifdef _WIN32
+    WSAPOLLFD p{fd, POLLRDNORM, 0};
+    return ::WSAPoll(&p, 1, 0) > 0;
+#else
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, 0) > 0;
+#endif
 }
 
 std::string read_all(api_sock fd) {
@@ -180,9 +183,8 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
     caliper_net::Client c;
     if (!c.connect(url, why)) return false;
     bool open = false;
-    // Hang guard: stops a stuck handshake wait, not a speed bar.
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < end) {
+    // The wait ends with WELCOME, or with a close of the connection.
+    for (;;) {
         for (auto& e : c.poll(10)) {
             using T = caliper_net::Event::Type;
             if (e.type == T::Closed) {
@@ -208,8 +210,6 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
             }
         }
     }
-    *why = "no WELCOME within 10 s";
-    return false;
 }
 
 // A producer that streams one 8 x 8 heatmap view, "heat", into the app's hub:
@@ -546,11 +546,10 @@ TEST_CASE("api: a call the frame thread does not answer times out, and waiting c
     const auto sent = std::chrono::steady_clock::now();
     ::send(a, get.data(), (int)get.size(), 0);
     ::send(b, get.data(), (int)get.size(), 0);
-    // Hang guard: stops a stuck wait, not a speed bar.
-    const auto t0 = std::chrono::steady_clock::now();
-    while (app.server->stats().pending < 2 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
+    // Wait until the server holds both calls. An answer or a close before that ends the wait.
+    while (app.server->stats().pending < 2 && !sock_readable(a) && !sock_readable(b))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(app.server->stats().pending == 2);
+    REQUIRE_MESSAGE(app.server->stats().pending == 2, "a call was answered or closed before both were held");
     Response busy = http(port, "GET", "/v0/instruments", bearer());
     CHECK(busy.status == 503);
     CHECK(busy.headers["retry-after"] == "1");
@@ -580,11 +579,10 @@ TEST_CASE("api: stopping answers the calls still waiting with 503") {
     const api_sock a = open_socket(port);
     const std::string get = "GET /v0/capture.png?token=" + kToken + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n\r\n";
     ::send(a, get.data(), (int)get.size(), 0);
-    // Hang guard: stops a stuck wait, not a speed bar.
-    const auto t0 = std::chrono::steady_clock::now();
-    while (app->server->stats().pending < 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
+    // Wait until the server holds the call. An answer or a close before that ends the wait.
+    while (app->server->stats().pending < 1 && !sock_readable(a))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(app->server->stats().pending == 1);
+    REQUIRE_MESSAGE(app->server->stats().pending == 1, "the call was answered or closed before the stop");
     app.reset();
     const Response r = parse_response(read_all(a));
     api_close(a);
@@ -688,14 +686,13 @@ api_sock send_command(uint16_t port, const std::string& name, const std::string&
     return fd;
 }
 
-// Hang guard: stops a stuck test, not a speed bar.
-bool wait_for(const std::function<bool()>& done, int ms = 3000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    while (std::chrono::steady_clock::now() < end) {
+// Waits until `done` holds. False when `dead` holds first: the event can then no longer come.
+bool wait_until(const std::function<bool()>& done, const std::function<bool()>& dead) {
+    for (;;) {
         if (done()) return true;
+        if (dead()) return done();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    return done();
 }
 
 }  // namespace
@@ -1219,7 +1216,8 @@ TEST_CASE("api: a command of a browser session that ended while it waited for th
                           "\r\nAuthorization: Bearer " + s.token + "\r\nContent-Type: application/json\r\nContent-Length: " +
                           std::to_string(body.size()) + "\r\n\r\n" + body;
     ::send(fd, r.data(), (int)r.size(), 0);
-    REQUIRE(wait_for([&] { return app.server->stats().pending == 1; }, 10000));
+    REQUIRE_MESSAGE(wait_until([&] { return app.server->stats().pending == 1; }, [&] { return sock_readable(fd); }),
+                    "the call was answered or closed before the server held it");
     app.server->end_session("the page came back to the app");
     app.frames_on.store(true);
     const Response late = parse_response(read_all(fd));
@@ -1413,7 +1411,9 @@ TEST_CASE("api: a held command blocks neither the stream nor API v0, and held co
 
     const api_sock a = send_command(port, "loader.delete", "{\"id\":\"x\"}", "X-Caliper-Origin: mcp\r\n");
     const api_sock b = send_command(port, "loader.delete", "{\"id\":\"y\"}", "X-Caliper-Origin: agent\r\n");
-    REQUIRE(wait_for([&] { return app.server->stats().commands_held == 2; }));
+    REQUIRE_MESSAGE(wait_until([&] { return app.server->stats().commands_held == 2; },
+                               [&] { return sock_readable(a) || sock_readable(b); }),
+                    "a command was answered or closed before both were held");
     // Everything else is served meanwhile.
     CHECK(http(port, "GET", "/v0/info", bearer()).status == 200);
     CHECK(http(port, "GET", "/v0/instruments", bearer()).status == 200);
@@ -1467,7 +1467,8 @@ TEST_CASE("api: a command waits for the frame thread like every call, and stoppi
     // Taken and held past frame_timeout_ms; the server's stop answers it with 503.
     app->frames_on.store(true);
     const api_sock a = send_command(port, "loader.delete", "{\"id\":\"x\"}", "X-Caliper-Origin: mcp\r\n");
-    REQUIRE(wait_for([&] { return app->server->stats().commands_held == 1; }));
+    REQUIRE_MESSAGE(wait_until([&] { return app->server->stats().commands_held == 1; }, [&] { return sock_readable(a); }),
+                    "the command was answered or closed before it was held");
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     CHECK(app->server->stats().commands_held == 1);
     app.reset();
@@ -1892,13 +1893,17 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     Response launched = http(port, "POST", "/v0/instruments/ai.caliperapp.hello-world/launch", bearer(token));
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(parse_json(launched.body).find("id")->as_string() == "ai.caliperapp.hello-world");
+    // Waits until `done` holds. The app ending (exit or closed output) ends the wait with a failure.
     auto poll_until = [&](const auto& done) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(30));  // hang guard
-        do {
+        for (;;) {
             if (done()) return true;
+            if (p.eof || p.exited()) {
+                p.read_some(0);
+                REQUIRE_MESSAGE(done(), p.text);
+                return true;
+            }
             p.read_some(20);
-        } while (std::chrono::steady_clock::now() < until);
-        return false;
+        }
     };
     auto reaches = [&](const std::string& id, const std::string& status, std::string* reason = nullptr) {
         return poll_until([&] { return status_of(id, reason) == status; });
