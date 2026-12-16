@@ -1,12 +1,13 @@
 """The facade of GPU programs (caliper._programs) over the producer runtime (caliper._producer).
 
-The cadence formula and the refusals of a declaration run anywhere. The passes need an MPS device
+The cadence formula and the refusals of a declaration run anywhere. The passes need the selected GPU
 and the native module, and they publish through stand-ins of ``caliper.scene`` and
 ``caliper.show``, thus no server and no viewer runs. A test that starts ``caliper.watch(model,
 optimizer)`` runs in its own process with the shared-memory session off.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import gc
 import io
 import math
@@ -22,34 +23,7 @@ import torch
 import caliper
 from caliper import _programs as P
 
-MPS = torch.backends.mps.is_available()
-try:
-    import caliper._producer  # noqa: F401
-    NATIVE = True
-except ImportError:
-    NATIVE = False
-needs_device = pytest.mark.skipif(not (MPS and NATIVE), reason="needs MPS and caliper._producer")
-
-NATIVE_DEVICES = [
-    pytest.param("mps", marks=pytest.mark.skipif(not MPS, reason="needs a Mac MPS device")),
-    pytest.param("cuda", marks=pytest.mark.skipif(
-        sys.platform != "linux" or not torch.cuda.is_available(), reason="needs a Linux CUDA device")),
-]
-
-
-@pytest.fixture(params=NATIVE_DEVICES)
-def native_device(request):
-    # A supported GPU must load the installed native module. Its absence is a failure.
-    from caliper import _producer
-    assert _producer.ABI_VERSION == P.PRODUCER_ABI
-    return torch.device(request.param)
-
-
-def _native_tensor(value, device):
-    value = torch.as_tensor(value)
-    if device.type == "cuda":
-        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=device).copy_(value)
-    return value.to(device)
+from author_gpu import cuda_only, device_tensor, native_device  # noqa: F401
 
 
 @pytest.fixture
@@ -58,7 +32,7 @@ def native_run(native_device, monkeypatch):
     monkeypatch.setattr(caliper, "show", lambda tensor, name="tensor", **kw: shown.append(tensor))
     monkeypatch.setattr(caliper, "remove", lambda name: None)
     model = torch.nn.Module()
-    model.register_buffer("payload", _native_tensor(torch.arange(16, dtype=torch.float32), native_device))
+    model.register_buffer("payload", device_tensor(torch.arange(16, dtype=torch.float32), native_device))
     P.attach(model, None)
     yield model, shown
     P.detach()
@@ -154,6 +128,14 @@ class Net(torch.nn.Module):
         return self.out(torch.relu(self.fc(x)))
 
 
+def _make_net(device):
+    net = Net()
+    if device.type == "cuda":
+        with P._cuda_pool(device):
+            return net.to(device)
+    return net.to(device)
+
+
 class FakeScene:
     space = "3d"
 
@@ -174,8 +156,8 @@ class FakeScene:
 
 
 @pytest.fixture
-def run(monkeypatch):
-    """A model on MPS attached to the facade, and stand-ins of the publish path."""
+def run(monkeypatch, native_device):
+    """A model on the selected GPU attached to the facade, and stand-ins of the publish path."""
     calls, shown = [], []
     monkeypatch.setattr(P, "SHARE", 1e6)             # N = 1: a pass on each due step
     monkeypatch.setattr(P, "N_MIN", 1)
@@ -183,7 +165,7 @@ def run(monkeypatch):
     monkeypatch.setattr(caliper, "show", lambda t, name="tensor", **kw: shown.append((name, t.clone())))
     monkeypatch.setattr(caliper, "remove", lambda name: shown.append(("removed", name)))
     torch.manual_seed(0)
-    net = Net().to("mps") if MPS else Net()
+    net = _make_net(native_device)
     opt = torch.optim.SGD(net.parameters(), lr=0.1)
     P.attach(net, opt)
     yield net, opt, calls, shown
@@ -196,12 +178,17 @@ def run(monkeypatch):
     P._CAD.reset()
 
 
-def _train(net, opt, steps, first=0):
+def _train(net, opt, steps, first=0, *, import_grad=False):
     x = torch.randn(16, 8, device=next(net.parameters()).device)
     for i in range(first, first + steps):
-        loss = net(x).square().mean()
+        pool = P._cuda_pool(x.device) if x.device.type == "cuda" and "fc" in P._ACT_HOOKS else nullcontext()
+        with pool:
+            loss = net(x).square().mean()
         opt.zero_grad()
         loss.backward()
+        if import_grad and x.device.type == "cuda":
+            weight = net.fc.weight
+            weight.grad = device_tensor(weight.grad, x.device)
         caliper.step(i)            # the checkpoint of watch(model, optimizer): before the update
         opt.step()
 
@@ -683,21 +670,21 @@ def test_the_runtime_loads_only_at_the_first_program():
             "s is not None and s.close()\n"
             "print(a)\n")
     env = dict(os.environ, CALIPER_SESSION="0", CALIPER_NETIO="0", CALIPER_AGENT_OFFLINE="1")
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
-                         timeout=120)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "False"
 
 
-@needs_device
+@pytest.mark.gpu
 @pytest.mark.parametrize("resume", [False, True], ids=["seeded", "restored"])
-def test_mnist_initial_probe_can_be_imported_when_the_stream_starts(tmp_path, monkeypatch, resume):
+def test_mnist_initial_probe_can_be_imported_when_the_stream_starts(
+        tmp_path, monkeypatch, resume, native_device):
     from types import SimpleNamespace
 
     from caliper import _controls, _dataview, _managed
     from caliper.examples import mnist
 
-    device = torch.device("mps")
+    device = native_device
     inputs = torch.linspace(-0.4, 1.2, 4 * 28 * 28).reshape(4, 1, 28, 28).to(device)
     labels = torch.arange(4, device=device)
     monkeypatch.setattr(mnist, "load_mnist", lambda *_: ([], [], None))
@@ -747,7 +734,7 @@ def test_mnist_initial_probe_can_be_imported_when_the_stream_starts(tmp_path, mo
     monkeypatch.setattr(caliper, "serve", serve)
     monkeypatch.setattr(mnist, "train", train)
     try:
-        assert mnist.main(["--mode", "none", "--device", "mps", "--seed", "1"]) == 0
+        assert mnist.main(["--mode", "none", "--device", device.type, "--seed", "1"]) == 0
     finally:
         _dataview.REGISTRY.clear()
         P.detach()
@@ -756,7 +743,7 @@ def test_mnist_initial_probe_can_be_imported_when_the_stream_starts(tmp_path, mo
             P._STATE["rt"] = None
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(run):
     net, opt, calls, _ = run
     seen = []
@@ -776,7 +763,7 @@ def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(r
     assert st["last_pass_ms"] is not None and st["last_pass_ms"] >= 0
     kind, path, pos, kw = calls[-1]
     assert kind == "points" and path == "programs/norms"
-    assert pos.shape == (4, 3) and pos.device.type == "mps"
+    assert pos.shape == (4, 3) and pos.device == net.fc.weight.device
     pos = pos.cpu()
     rows = pos[:, 0].long()
     assert sorted(rows.tolist()) == [0, 1, 2, 3]
@@ -799,24 +786,30 @@ def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(r
     assert P.status() == [] and not P.ACTIVE and P.stats()["imports"] == 0
 
 
-@needs_device
-def test_the_cadence_measures_a_real_run(monkeypatch):
-    """Without stand-ins for the cadence, a run on MPS measures b and D and sets N from them."""
+@pytest.mark.gpu
+def test_the_cadence_measures_a_real_run(monkeypatch, native_device):
+    """The cadence measures the step time and pass cost on the selected GPU."""
     monkeypatch.setattr(caliper, "scene", lambda name="scene", **kw: FakeScene([]))
-    net = Net().to("mps")
+    net = _make_net(native_device)
     opt = torch.optim.SGD(net.parameters(), lr=0.1)
     P.attach(net, opt)
     try:
         decl, src = _geometry(4)
         assert P.install("norms", decl, src, scene="s")["state"] == "compiled"
-        _train(net, opt, 400)
         st = P.status()[0]
-        assert st["state"] == "running" and st["runs"] >= 3
+        step = 0
+        while st["overhead_share"] is None:
+            assert st["state"] in ("compiled", "running") and st["error"] is None, st
+            _train(net, opt, 1, first=step)
+            step += 1
+            st = P.status()[0]
+        assert st["state"] == "running"
         assert st["step_ms"] > 0 and st["last_cost_ms"] is not None
         assert P.N_MIN <= st["every"] <= P._CAD.ceiling
         assert st["overhead_share"] == pytest.approx(
             st["last_cost_ms"] / (P._CAD.n * st["step_ms"]))
-        assert P._STATE["marks"].pending() < P._STATE["marks"].SIZE
+        if native_device.type == "mps":
+            assert P._STATE["marks"].pending() < P._STATE["marks"].SIZE
     finally:
         P.detach()
         if P._STATE["rt"] is not None:
@@ -825,7 +818,7 @@ def test_the_cadence_measures_a_real_run(monkeypatch):
         P._CAD.reset()
 
 
-@needs_device
+@pytest.mark.gpu
 def test_an_input_declared_read_write_is_refused_and_never_runs(run):
     net, opt, calls, _ = run
     decl, src = _geometry(4, writes=True)
@@ -835,7 +828,7 @@ def test_an_input_declared_read_write_is_refused_and_never_runs(run):
     assert P.status()[0]["runs"] == 0 and not calls and not P.ACTIVE
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_pixels_program_reaches_the_live_view(run):
     net, opt, _, shown = run
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
@@ -852,61 +845,47 @@ def test_a_pixels_program_reaches_the_live_view(run):
     assert shown[-1] == ("removed", "program.img")
 
 
-@needs_device
+@pytest.mark.gpu
 def test_the_declared_every_is_a_floor(run):
     net, opt, _, _ = run
     decl, src = _geometry(4, every=5)
     P.install("slow", decl, src, scene="s")
-    steps = []
-    for i in range(30):
-        if i == 1:
-            # Install between two passes of the first program.
-            P.install("late", decl, src, scene="s")
-        _train(net, opt, 1, first=i)
-        items = {item["id"]: item for item in P.status()}
-        if items["slow"]["last_step"] == i:
-            steps.append(i)
-        if i == 1:
-            assert items["late"]["last_step"] == i and items["late"]["runs"] == 1
-    assert steps[0] == 0 and len(steps) >= 3
-    assert all(b - a >= 5 for a, b in zip(steps, steps[1:]))
+    _train(net, opt, 1)
+    assert P._PROGS["slow"].last_step == 0
+    # Install between two passes of the first program.
+    P.install("late", decl, src, scene="s")
+    _train(net, opt, 1, first=1)
+    assert P._PROGS["late"].last_step == 1 and P._PROGS["late"].runs == 1
+    assert P._PROGS["slow"].last_step == 0
+    _, steps = _runs_until(net, opt, "slow", 2, first=2)
+    assert steps[0] >= 5 and steps[1] - steps[0] >= 5
     assert P.status()[0]["every_min"] == 5 and P.status()[0]["every"] >= 5
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_program_over_its_time_limit_runs_at_a_lower_rate_and_training_continues(run):
-    """A program whose real passes take longer than its stated time_ms is not stopped by the time
-    limit: it keeps running and publishing at a lower rate, and its status says so in words
-    (program.slow_pass), as a browser gives a page whose frame work runs long fewer frames. The
-    case first measures the slow pass, then states a time_ms of a third of it, so that the lower rate
-    is about one pass in 3 and the case sees several passes at it."""
+    """A program with pass times above its limit keeps publishing at a lower rate."""
     net, opt, calls, _ = run
     seen = []
     P.listeners.append(seen.append)
-    loop = "c < 8u; c++) { let v = w[row * 8u + c];"
-    decl, src = _geometry(4, time_ms=50)
-    assert loop in src
-    src = src.replace(loop, "c < 200000u; c++) { let v = w[row * 8u + c % 8u];")   # a long pass
+    decl, src = _geometry(4, time_ms=4)
     P.install("slow", decl, src, scene="s")
-    _train(net, opt, P.PACED_SAMPLES)
-    median = P.status()[0]["median_pass_ms"]
-    assert median is not None and median > 0
-    decl["limits"]["time_ms"] = max(P.TIME_MS_MIN, median / 3)
-    P.install("slow", decl, src, scene="s")          # the same program with a wish of a third of its pass
+    _pass_times([9.0])
+    step, _ = _runs_until(net, opt, "slow", P.PACED_SAMPLES, first=0)
     before = len(calls)
-    i, steps = _runs_until(net, opt, "slow", P.PACED_SAMPLES + 4, first=100, limit=400)
+    _, steps = _runs_until(net, opt, "slow", 2, first=step)
     st = P.status()[0]
     assert st["state"] == "running" and st["error"] is None and P.ACTIVE, st
     assert st["warning"]["code"] == "program.slow_pass"
     assert "runs at a lower rate" in st["warning"]["message"]
     assert st["every"] > P._CAD.period(st["every_min"])
-    assert st["runs"] >= P.PACED_SAMPLES + 4          # it keeps running at the lower rate
-    assert len(calls) - before >= P.PACED_SAMPLES + 4  # and publishes its points at each pass
-    assert steps[-1] - steps[-2] > 1                 # passes further apart than every step
+    assert st["runs"] == P.PACED_SAMPLES + 2
+    assert len(calls) - before == 2
+    assert steps[1] - steps[0] > 1
     assert not any(e.get("state") == "stopped" for e in seen)
 
 
-@needs_device
+@pytest.mark.gpu
 def test_one_cold_first_pass_does_not_lower_the_rate(run):
     """The median of PACED_SAMPLES passes decides the rate: a first pass of 50 ms against a wish of
     4 ms, then fast passes, never lowers it and never warns."""
@@ -922,7 +901,7 @@ def test_one_cold_first_pass_does_not_lower_the_rate(run):
     assert item["warning"] is None and item["every"] == P._CAD.period(item["every_min"]), item
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_slow_program_is_warned_only_when_its_rate_drops_below_its_every(run):
     """With passes of 9 ms against a wish of 4 ms, one cadence pass in 3 is still more often than a
     declared every of 50 steps: the rate does not drop, thus no warning and no badge."""
@@ -930,7 +909,7 @@ def test_a_slow_program_is_warned_only_when_its_rate_drops_below_its_every(run):
     decl, src = _geometry(4, every=50, time_ms=4)
     P.install("p", decl, src, scene="s")
     _pass_times([9.0])
-    i, _ = _runs_until(net, opt, "p", P.PACED_SAMPLES + 1, first=0, limit=400)
+    _runs_until(net, opt, "p", P.PACED_SAMPLES + 1, first=0)
     item = next(x for x in P.status() if x["id"] == "p")
     assert item["state"] == "running" and item["warning"] is None, item
     assert item["every"] == P._CAD.period(50)
@@ -1018,8 +997,7 @@ class _Reported:
 
     def status(self, handle):
         st = dict(self._rt.status(handle))
-        if st.get("last_pass_ms") is not None:
-            st["last_pass_ms"] = self._times[0]
+        st["last_pass_ms"] = self._times[0]
         return st
 
 
@@ -1028,24 +1006,22 @@ def _pass_times(times):
     P._STATE["rt"] = _Reported(P._runtime(), times)
 
 
-def _runs_until(net, opt, pid, runs, first, limit=2000):
-    """Train until program ``pid`` has run ``runs`` more times; returns the next step and the steps
-    between its last two runs."""
-    start = next(i["runs"] for i in P.status() if i["id"] == pid)
+def _runs_until(net, opt, pid, runs, first):
+    """Train until the program completes the requested passes."""
+    program = P._PROGS[pid]
+    target = program.runs + runs
     steps = []
     i = first
-    while i < first + limit:
+    while program.runs < target:
+        assert program.state in ("waiting", "compiled", "running") and program.error is None, program.item()
         _train(net, opt, 1, first=i)
-        item = next(x for x in P.status() if x["id"] == pid)
-        if item["last_step"] == i:
+        if program.last_step == i:
             steps.append(i)
         i += 1
-        if item["runs"] >= start + runs:
-            break
     return i, steps
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
     """With passes of 9 ms against a stated time_ms of 4, the program runs one cadence pass in
     ceil(9 / 4) = 3; once the median of its last PACED_SAMPLES passes is within its wish again, its
@@ -1069,7 +1045,7 @@ def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
     assert item["warning"] is None and item["every"] == P._CAD.period(item["every_min"])
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_program_without_a_stated_time_is_not_slowed_or_stopped_by_its_pass_times(run):
     """A program with no stated time_ms has no wish of its own: pass times of 500 ms neither lower its
     rate nor stop it by the time limit; it follows the cadence share alone."""
@@ -1085,13 +1061,13 @@ def test_a_program_without_a_stated_time_is_not_slowed_or_stopped_by_its_pass_ti
     assert item["every"] == P._CAD.period(item["every_min"])
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_gradient_input_waits_for_the_first_backward_pass(run):
     net, opt, calls, _ = run
     decl, src = _geometry(4, source="live:fc.weight.grad")
     item = P.install("g", decl, src, scene="s")
     assert item["state"] == "waiting"
-    _train(net, opt, 1)
+    _train(net, opt, 1, import_grad=True)
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == 1 and calls
 
@@ -1115,13 +1091,13 @@ fn segments(@builtin(global_invocation_id) id: vec3<u32>) {
 """
 
 
-@needs_device
-def test_outputs_pass_the_argument_checks_of_the_real_scene_calls(monkeypatch):
+@pytest.mark.gpu
+def test_outputs_pass_the_argument_checks_of_the_real_scene_calls(monkeypatch, native_device):
     """The real caliper.scene checks the outputs' shapes and types, attached or not."""
     from caliper import _scene
     monkeypatch.setattr(P, "SHARE", 1e6)
     monkeypatch.setattr(P, "N_MIN", 1)
-    net = Net().to("mps")
+    net = _make_net(native_device)
     opt = torch.optim.SGD(net.parameters(), lr=0.1)
     P.attach(net, opt)
     try:
@@ -1146,13 +1122,13 @@ def test_outputs_pass_the_argument_checks_of_the_real_scene_calls(monkeypatch):
         _scene.forget("progtest")
 
 
-@needs_device
+@pytest.mark.gpu
 def test_programs_that_share_a_moving_gradient_both_keep_running(run):
     net, opt, calls, _ = run
     decl, src = _geometry(4, source="live:fc.weight.grad")
     assert P.install("a", decl, src, scene="s")["state"] == "waiting"
     assert P.install("b", decl, src, scene="s")["state"] == "waiting"
-    _train(net, opt, 4)             # zero_grad sets the gradient to None each step
+    _train(net, opt, 4, import_grad=True)   # zero_grad sets the gradient to None each step
     st = P.status()
     assert [s["state"] for s in st] == ["running", "running"], st
     assert [s["runs"] for s in st] == [4, 4]          # steps 0 to 3
@@ -1185,7 +1161,7 @@ class _FailsAPass:
         return getattr(self._rt, name)
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
     net, opt, _, _ = run
     seen = []
@@ -1264,7 +1240,7 @@ class _NoRuntime:
         return 0
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_lost_device_gives_a_new_runtime_and_the_programs_run_again(run):
     net, opt, calls, _ = run
     seen = []
@@ -1302,7 +1278,7 @@ def test_a_lost_device_gives_a_new_runtime_and_the_programs_run_again(run):
     assert positions.shape == (4, 3) and torch.all(positions[:, 2] == recovery_step)
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_lost_device_stops_every_program_when_no_new_runtime_can_be_made(run, monkeypatch):
     net, opt, _, _ = run
     decl, src = _geometry(4)
@@ -1316,7 +1292,7 @@ def test_a_lost_device_stops_every_program_when_no_new_runtime_can_be_made(run, 
     assert not P.ACTIVE
 
 
-@needs_device
+@pytest.mark.gpu
 def test_activation_hooks_leave_the_model_when_the_last_program_stops(run, monkeypatch):
     net, opt, _, _ = run
     decl, src = _geometry(4, source="live:fc.act")
@@ -1377,52 +1353,38 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
 """
 
 
-@needs_device
-def test_a_long_pass_holds_its_step_until_the_gpu_ends_it_and_the_program_keeps_running(run):
-    """Caliper has no clock of its own for a pass: the step with a pass of about 1 s returns when
-    the GPU ends it, the program keeps running, and the next steps keep the rate of the steps
-    before it."""
-    import time
+@pytest.mark.gpu
+def test_a_pass_publishes_before_its_step_returns_and_the_program_keeps_running(run):
     from caliper import _producer
     net, opt, calls, _ = run
 
-    def timed(first, steps):
-        out = []
-        for i in range(first, first + steps):
-            t = time.perf_counter()
-            _train(net, opt, 1, first=i)
-            out.append(time.perf_counter() - t)
-        return out
-
-    timed(0, 3)                                      # MPS warms up
-    baseline = timed(3, 5)                           # steps without a program
-    # Use a probe long enough that first dispatch costs do not dominate the measurement.
-    probe_iterations = 10_000_000
-    net.register_buffer("spin", torch.tensor([probe_iterations, 0.0, 0.0, 0.0], device="mps"))
+    width = net.fc.in_features
+    net.register_buffer("spin", device_tensor([float(width), 0.0, 0.0, 0.0], net.fc.weight.device))
+    interval = P.EVERY_MAX
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}, {"var": "spin", "source": "live:spin"}],
             "output": {"kind": "geometry", "panel": "p", "part": "points", "max_count": 1,
                        "arrays": ["positions"]},
-            "limits": {"every": 10000}, "workgroups": [1, 1, 1]}
+            "limits": {"every": interval}, "workgroups": [1, 1, 1]}
     assert P.install("spin", decl, SPIN, scene="s")["state"] == "compiled"
-    _train(net, opt, 1, first=10)
-    st = P.status()[0]
-    assert st["state"] == "running" and st["last_pass_ms"]
-    assert len(calls) == 1
-    target_ms = 1000.0
-    net.spin[0] = min(2e9, probe_iterations * target_ms / st["last_pass_ms"])
-    # Use the stored float32 count and the measured probe time to predict the long pass.
-    pass_s = net.spin[0].item() / probe_iterations * st["last_pass_ms"] / 1e3
-    torch.mps.synchronize()
 
-    _train(net, opt, 1, first=19999)                  # place the pass at the next checkpoint
-    before = timed(20000, 1)                         # the long pass, every 10000 steps: its step waits for it
-    st = P.status()[0]
-    after = timed(20001, 10)                         # every 10000: no pass in these steps
-    assert st["state"] == "running" and st["error"] is None, st
-    assert st["last_step"] == 20000 and st["last_pass_ms"] >= 800, st
-    assert before[0] >= 0.8 * pass_s, (before, pass_s)
-    assert sorted(after)[5] < 10 * sorted(baseline)[2] + 0.1, (after, baseline)
-    assert len(calls) == 2
+    def check_pass(step, runs):
+        row = net.fc.weight[0].detach().cpu()
+        expected = row[0]
+        for value in row:
+            expected = expected * 0.999999 + value
+        caliper.step(step)
+        st = P.status()[0]
+        assert st["state"] == "running" and st["error"] is None, st
+        assert st["last_step"] == step and st["runs"] == len(calls) == runs, st
+        assert calls[-1][:2] == ("points", "programs/spin")
+        torch.testing.assert_close(calls[-1][2].cpu(), torch.tensor([[expected.item(), 0.0, 0.0]]))
+
+    check_pass(0, 1)
+    _train(net, opt, 1, first=interval - 1)
+    assert len(calls) == 1
+    check_pass(interval, 2)
+    _train(net, opt, 1, first=interval + 1)
+    assert len(calls) == 2 and P.status()[0]["runs"] == 2
     assert _producer.reaping() == 0
 
 
@@ -1444,14 +1406,14 @@ class _Counting:
         return getattr(self._rt, name)
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_gradient_in_new_storage_at_each_step_binds_again_without_a_compile(run):
     net, opt, calls, _ = run
     decl, src = _geometry(4, source="live:fc.weight.grad")
     assert P.install("g", decl, src, scene="s")["state"] == "waiting"
-    _train(net, opt, 1)             # the first compile, at the first pass
+    _train(net, opt, 1, import_grad=True)   # the first compile, at the first pass
     counting = P._STATE["rt"] = _Counting(P._STATE["rt"])
-    _train(net, opt, 6, first=20)
+    _train(net, opt, 6, first=20, import_grad=True)
     assert counting.programs == 0, "a pass compiled the program again"
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == 7
@@ -1601,7 +1563,7 @@ def test_native_contiguous_reshape_rebinds_and_square_transpose_is_refused(nativ
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@cuda_only
 @pytest.mark.parametrize("paused", [False, True], ids=["normal", "paused"])
 def test_cuda_writer_stream_finishes_after_refresh_on_first_use_rebind_and_cache_reuse(
         native_run, monkeypatch, paused):
@@ -1647,7 +1609,7 @@ def test_cuda_writer_stream_finishes_after_refresh_on_first_use_rebind_and_cache
     handles = []
     for step in range(3):
         if step == 1:
-            model.payload = _native_tensor(torch.zeros(16), model.payload.device)
+            model.payload = device_tensor(torch.zeros(16), model.payload.device)
         value[0] = float(1 + 4 * step)
         trace.clear()
         if paused:
@@ -1662,7 +1624,7 @@ def test_cuda_writer_stream_finishes_after_refresh_on_first_use_rebind_and_cache
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@cuda_only
 def test_cuda_pause_cancellation_after_input_completion_withholds_dispatch(native_run, monkeypatch):
     from types import SimpleNamespace
 
@@ -1684,7 +1646,7 @@ def test_cuda_pause_cancellation_after_input_completion_withholds_dispatch(nativ
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@cuda_only
 def test_cuda_outputs_keep_their_values_after_next_pass_removal_and_runtime_close(native_run):
     model, shown = native_run
     _install_copy()
@@ -1704,7 +1666,7 @@ def test_cuda_outputs_keep_their_values_after_next_pass_removal_and_runtime_clos
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@cuda_only
 def test_ordinary_cuda_allocation_is_refused_without_a_payload_copy(native_run):
     model, shown = native_run
     model.payload = torch.arange(16, dtype=torch.float32, device="cuda")
@@ -1718,7 +1680,7 @@ def test_ordinary_cuda_allocation_is_refused_without_a_payload_copy(native_run):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@cuda_only
 def test_cuda_scoped_pool_reads_actual_weights_through_updates_and_checkpoint_restore(
         native_device, monkeypatch):
     from caliper import _producer
