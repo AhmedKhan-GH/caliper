@@ -306,6 +306,12 @@ struct Watch final : EvaluationWatch, caliper_live::EvaluationControl {
         std::lock_guard<std::mutex> lock(mutex);
         return !retired;
     }
+    // A rejected watch needs no further delivery after the control ends.
+    // Its owner still holds it through the original command poll.
+    bool needs_registration() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !retired && (outcome.error.empty() || !outcome.terminal);
+    }
     bool waiting(std::uint64_t connection) const {  // caller holds mutex
         return !retired && connection == outcome.connection && !outcome.request_id &&
                outcome.error.empty() && !outcome.terminal;
@@ -352,13 +358,9 @@ struct Watch final : EvaluationWatch, caliper_live::EvaluationControl {
 struct LiveCatalog::Evaluations {
     std::mutex mutex;
     std::string run;
-    std::uint64_t connection = 0, revision = 0, initial = 0;
+    std::uint64_t connection = 0;
     bool supported = false;
-    struct Route {
-        Delivery event;
-        std::uint64_t revision;
-    };
-    std::map<std::string, Route> offers;
+    std::map<std::string, Delivery> offers;
     std::map<std::string, std::weak_ptr<Watch>> watches;
 
     std::shared_ptr<Watch> find(const std::string& name) const {
@@ -384,25 +386,35 @@ struct LiveCatalog::Evaluations {
             if (connection != e.connection) offers.clear();
             connection = e.connection;
             supported = e.supported;
-            initial = ++revision;
             return;
         }
         if (!connection || connection != e.connection) return;
         const auto it = offers.find(e.name);
         if (it == offers.end() && offers.size() >= CALIPER_NET_MAX_VIEWS) return;
-        if (e.kind != Delivery::Pending && (it == offers.end() || it->second.event.view != e.view ||
-                                        it->second.event.sub != e.sub)) return;
+        if (e.kind != Delivery::Pending && (it == offers.end() || it->second.view != e.view ||
+                                        it->second.sub != e.sub)) return;
         if (auto w = find(e.name)) w->bind(e);
         if (e.kind == Delivery::Removed) offers.erase(it);
-        else offers.insert_or_assign(e.name, Route{e, ++revision});
+        else offers.insert_or_assign(e.name, e);
     }
 
-    EvaluationRoute route(const std::string& name) const {
+    EvaluationRoute route(const std::string& name) {
+        // A slot can become free without a new offer. Check the same bound
+        // for the page's admission probe and for registration under this lock.
+        for (auto it = watches.begin(); it != watches.end();) {
+            const auto w = it->second.lock();
+            if (!w || !w->needs_registration()) it = watches.erase(it);
+            else ++it;
+        }
         const auto it = offers.find(name);
         const bool absent = it == offers.end();
         const bool available = absent ? offers.size() < CALIPER_NET_MAX_VIEWS :
-                                        it->second.event.kind != Delivery::Refused;
-        return {supported, supported && available, connection, absent ? initial : it->second.revision};
+                                        it->second.kind != Delivery::Refused;
+        // Fresh demand can use an absent or broken offer. Only a confirmed
+        // subscription is evidence of recovery for a failed request.
+        const auto revision = !absent && it->second.kind == Delivery::Open ? it->second.sub : 0;
+        const bool room = !watches.count(name) && watches.size() < caliper_live::kMaxInterpretations;
+        return {supported, supported && available && room, connection, revision};
     }
 };
 
@@ -433,7 +445,7 @@ void LiveCatalog::connect_evaluations(caliper_live::Retention& sink, const std::
             std::lock_guard<std::mutex> lock(records->mutex);
             const auto it = records->offers.find(e.name);
             if (e.connection != records->connection || it == records->offers.end() ||
-                it->second.event.view != e.view || it->second.event.sub != e.sub) return true;
+                it->second.view != e.view || it->second.sub != e.sub) return true;
             watch = records->find(e.name);
         }
         const bool match = watch && watch->id == h.id;
@@ -479,19 +491,13 @@ std::shared_ptr<EvaluationWatch> LiveCatalog::watch(const CommandInvocation& inv
         inv.evaluation_attachment.size() < suffix.size() ||
         inv.evaluation_attachment.compare(inv.evaluation_attachment.size() - suffix.size(), suffix.size(), suffix))
         return {};
-    for (auto it = r.watches.begin(); it != r.watches.end();) {
-        const auto w = it->second.lock();
-        if (!w || !w->active()) it = r.watches.erase(it);
-        else ++it;
-    }
-    if (r.watches.count(name) || r.watches.size() >= caliper_live::kMaxInterpretations) return {};
     auto w = std::make_shared<Watch>();
     w->id = inv.evaluation_id;
     w->panel = inv.source_panel;
     w->attachment = inv.evaluation_attachment;
     w->outcome.connection = r.connection;
     const auto it = r.offers.find(name);
-    if (it != r.offers.end() && it->second.event.kind != Delivery::Broken) w->bind(it->second.event);
+    if (it != r.offers.end() && it->second.kind != Delivery::Broken) w->bind(it->second);
     r.watches[name] = w;
     return w;
 }

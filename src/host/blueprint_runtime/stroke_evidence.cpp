@@ -415,15 +415,15 @@ void Controller::poll_live(cb::DataSources* sources) {
         if (!sources) return cb::EvaluationRoute{};
         return cb::evaluation_route(sources, bindings.full.catalog.substr(cb::kOwnedSingleEvalPrefix.size()));
     };
-    if (blocked_ && sources) {
-        const auto now = route();
+    const auto recover = [&](const cb::EvaluationRoute& now) {
         if (now.supported && now.available &&
-            (now.connection != blocked_->connection || now.revision != blocked_->revision ||
-             !blocked_->supported || !blocked_->available)) {
+            (!blocked_->available || now.connection != blocked_->connection ||
+             (now.revision && now.revision != blocked_->revision))) {
             blocked_.reset();
             problem_.clear();
         }
-    }
+    };
+    if (blocked_ && sources) recover(route());
     if (!full_) return;
     auto& flight = *full_;
     const auto& receipt = *flight.request.receipt;
@@ -457,16 +457,20 @@ void Controller::poll_live(cb::DataSources* sources) {
     }
     // A lost frame can precede the control result. Suppress it now but
     // keep the lane and its original poll until the control drains.
+    retire_full();
+    if (receipt) full_.reset();
     const auto now = route();
     if (!now.supported) problem_ = cb::kLiveEvaluationUnsupported;
     else if (!delivery.error.empty()) problem_ = delivery.error;
     else problem_ = rejected ? "The model refused live stroke evidence." : "The stroke result is incomplete.";
     if (!waiting_ && !need_full_) {
-        blocked_ = now;
+        // The replacement may already be open on the first failure poll.
+        // Compare it with the watch's subscription, including a first offer
+        // that arrived after admission. Never retry on that same subscription.
+        blocked_ = now.supported ? cb::EvaluationRoute{true, true, delivery.connection, delivery.sub} : now;
         need_full_ = true;
+        recover(now);
     }
-    retire_full();
-    if (receipt) full_.reset();
 }
 
 void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, float dt) {

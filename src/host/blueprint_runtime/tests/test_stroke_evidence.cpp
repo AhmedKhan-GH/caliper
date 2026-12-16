@@ -1,6 +1,8 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "blueprint_runtime/stroke_evidence.h"
 #include "blueprint_test_data.h"
+#include "catalog_providers/live_catalog.h"
+#include "live/live_source.h"
 #include "exemplar_test_support.h"
 #include "../../../../tests/ui_piece/test_clock.h"
 
@@ -551,6 +553,139 @@ struct Watch final : cb::EvaluationWatch {
     cb::EvaluationOutcome read() const override { return outcome; }
     void retire() override { retired = true; }
 };
+
+struct RoutedPen : Pen {
+    using Signal = caliper_live::EvaluationEvent;
+    cb::DataSources sources;
+    caliper_live::Retention sink;
+    const std::string lane = cb::evaluation_lane(bp.evaluation_owner, "", false);
+    const std::string name = "eval.own1." + lane;
+    cb::CommandInvocation inv;
+    Receipt receipt;
+
+    RoutedPen() : Pen(true) {
+        history.select_run("run");
+        caliper_host::LiveCatalog::Options options;
+        options.history = &history;
+        auto catalog = std::make_shared<caliper_host::LiveCatalog>(options);
+        REQUIRE(sources.set(cb::CatalogKind::live, catalog));
+        catalog->connect_evaluations(sink, history.run());
+        sink.evaluation({Signal::Connection, 9, {}, 0, 0, true});
+        inv.name = "run.eval";
+        inv.source_panel = group.pad;
+        inv.evaluation_owner = bp.evaluation_owner;
+        inv.evaluation_attachment = "session/9";
+        inv.evaluation_run = history.run();
+        begin();
+        edit('a', .25f);
+        control->accept_input(false);
+        auto first = control->submit(group.pad);
+        REQUIRE(first);
+        inv.evaluation_id = first->command.evaluation_id;
+        inv.args = first->command.args;
+        receipt = first->receipt;
+    }
+
+    void poll() { control->begin(&sources, 6, true, false, false, 0); }
+    bool needs_input() { return input(group.pad).props.at("stroke").at("request_full") == true; }
+
+    std::shared_ptr<caliper_live::EvaluationControl> issue() {
+        auto watch = cb::watch_evaluation(&sources, inv);
+        REQUIRE(watch);
+        control->admitted(watch);
+        auto wire = sink.evaluation_control(name, inv.evaluation_id);
+        REQUIRE(wire);
+        REQUIRE(wire->issue(9, 42, [] { return true; }));
+        return wire;
+    }
+};
+
+TEST_CASE("Live Stroke Evidence recovers only on a different open subscription") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    auto wire = p.issue();
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    SUBCASE("A refusal on the first offer does not trigger another request") {
+        wire->finish(false, "Refused");
+        *p.receipt = false;
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        CHECK(p.control->submitted() == 1);
+        return;
+    }
+    wire->finish(true, {});
+    p.sink.evaluation({Signal::Removed, 9, p.name, 1, 4});
+    const Signal pending{Signal::Pending, 9, p.name, 2, 5};
+    SUBCASE("The replacement opens before the first failure poll") {
+        p.sink.evaluation(pending);
+    }
+    SUBCASE("Removal and a pending subscription alone cannot release the ink") {
+        *p.receipt = true;
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        p.sink.evaluation(pending);
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+    }
+    p.sink.evaluation({Signal::Open, 9, p.name, 2, 5});
+    *p.receipt = true;
+    p.poll();
+    CHECK(p.control->pixels().front() == .25f);
+    CHECK(p.control->problem().empty());
+    REQUIRE(p.needs_input());
+    CHECK(p.control->submitted() == 1);
+    UiPanelDrawOutput out;
+    auto fresh = Pen::request('a');
+    fresh.args = p.inv.args;
+    fresh.evaluation_run = p.history.run();
+    fresh.evaluation_id = id('b');
+    out.commands.push_back(fresh);
+    p.control->intake(p.input(p.group.pad), out, -1);
+    auto next = p.control->submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    CHECK_FALSE(p.control->submit(p.group.pad));
+}
+
+TEST_CASE("Live Stroke Evidence resumes the newest edit when a watch slot clears") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    const auto route = cb::evaluation_route(&p.sources, p.lane);
+    REQUIRE(route.available);
+    std::vector<std::shared_ptr<cb::EvaluationWatch>> occupied;
+    for (std::size_t i = 0; i < caliper_live::kMaxInterpretations; ++i) {
+        auto other = p.inv;
+        other.evaluation_owner = "other" + std::to_string(i);
+        occupied.push_back(cb::watch_evaluation(&p.sources, other));
+        REQUIRE(occupied.back());
+    }
+    CHECK_FALSE(cb::watch_evaluation(&p.sources, p.inv));
+    const auto blocked = cb::evaluation_route(&p.sources, p.lane);
+    CHECK_FALSE(blocked.available);
+    p.control->deferred(blocked);
+    p.poll();
+    CHECK_FALSE(p.control->submit(p.group.pad));
+    p.edit('b', .5f);
+    p.control->accept_input(false);
+    REQUIRE(p.control->submit(p.group.pad));
+    p.control->deferred(cb::evaluation_route(&p.sources, p.lane));
+    CHECK(p.control->submitted() == 0);
+    occupied.back()->retire();
+    p.poll();
+    CHECK(cb::evaluation_route(&p.sources, p.lane).revision == route.revision);
+    auto next = p.control->submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    p.inv.evaluation_id = next->command.evaluation_id;
+    p.issue();
+    CHECK(p.control->submitted() == 1);
+    CHECK_FALSE(p.control->submit(p.group.pad));
+}
 
 TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion through the original receipt") {
     Pen p(true);

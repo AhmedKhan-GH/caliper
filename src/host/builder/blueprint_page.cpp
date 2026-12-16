@@ -1189,7 +1189,12 @@ struct BlueprintPage::Impl {
                             auto route = cb::evaluation_route(sources, pending.evaluation_lane);
                             if (route.supported && route.available) {
                                 watch = cb::watch_evaluation(sources, inv);
-                                if (!watch) route = cb::evaluation_route(sources, pending.evaluation_lane);
+                                if (!watch) {
+                                    // A lost slot or refusal can clear before this recheck.
+                                    // Never block on a replacement that is already usable.
+                                    const auto current = cb::evaluation_route(sources, pending.evaluation_lane);
+                                    if (!current.available) route = current;
+                                }
                             }
                             if (!watch) {
                                 pen->deferred(route);
