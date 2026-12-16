@@ -2567,7 +2567,7 @@ copies = [
 ]
 
 [entries."keystore.unsupported"]
-summary = "This platform build omits system key storage support."
+summary = "The system has no credential store that Caliper supports, or on Linux no libsecret or Secret Service answers."
 source = "src/builder/agent/key_store.cpp"
 status = "active"
 copies = [

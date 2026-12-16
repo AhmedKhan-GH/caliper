@@ -1,6 +1,8 @@
 // Tests of the key store: the in-memory store, the checks of the front, and
 // the placement of a key in a child's environment. The system store is never
-// called here (touching the login keychain could show a system prompt).
+// called here (touching the login keychain could show a system prompt); the
+// Linux store's tests use a private Secret Service
+// (test_secret_service_store.cpp).
 #include <caliper_builder/agent/key_store.h>
 
 #include <doctest/doctest.h>
@@ -353,10 +355,11 @@ TEST_CASE("wipe clears a string") {
 
 TEST_CASE("the system store exists on every platform") {
     // Construction only: no function of the system store is called, since the
-    // Keychain could show a prompt. Elsewhere it reports keystore.unsupported.
+    // Keychain or the Secret Service could show a prompt. Other systems report
+    // keystore.unsupported.
     std::unique_ptr<KeyStore> store = make_system_key_store();
     REQUIRE(store != nullptr);
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__linux__)
     CHECK(store->has(kAnthropicProvider).error.code == "keystore.unsupported");
     CHECK(store->set(kAnthropicProvider, kKey).code == "keystore.unsupported");
 #endif

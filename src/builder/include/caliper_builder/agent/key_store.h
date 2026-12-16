@@ -18,9 +18,9 @@
 // "lmstudio" are local servers that take none, so set() refuses them and
 // place_key_in_environment() places nothing for them; a Custom entry is named
 // by custom_key_account() of its base URL, and its key is optional. The id is
-// the account of the Keychain item, so each provider has an item of its own. A
-// key must be 1 to 1024 bytes of printable ASCII without spaces, the rule the
-// sidecar applies too. Errors never quote a key.
+// the account of the Keychain or Secret Service item, so each provider has an
+// item of its own. A key must be 1 to 1024 bytes of printable ASCII without
+// spaces, the rule the sidecar applies too. Errors never quote a key.
 //
 // Implementations:
 //   MemoryKeyStore           in memory, for tests; it overwrites what it held
@@ -30,9 +30,14 @@
 //                            the service "caliper.agent-keys" and the provider
 //                            id as the account, readable only while the device
 //                            is unlocked and never synchronised to other
-//                            devices. On Windows (Credential Manager is
-//                            planned) and other systems, a store whose every
-//                            call fails with keystore.unsupported.
+//                            devices. On Linux, the freedesktop Secret Service
+//                            through libsecret, which the store loads at run
+//                            time: an item of the default collection with the
+//                            same service, account and label; without libsecret
+//                            or a Secret Service that answers, every call fails
+//                            with keystore.unsupported. On Windows (Credential
+//                            Manager is planned) and other systems, a store
+//                            whose every call fails with keystore.unsupported.
 //
 // The offline switch of the tests, CALIPER_AGENT_OFFLINE: with it the sidecar
 // reaches no model server off loopback (caliper/agent/offline.py). Every test
@@ -42,9 +47,11 @@
 // cannot strip it; the sidecar's test switch, CALIPER_AGENT_TEST_SCRIPT, is
 // removed as before.
 //
-// No automated test calls the system store, because touching the login
+// No automated test calls the macOS store, because touching the login
 // keychain can show a system prompt; it is compiled on macOS and checked by the
-// manual check in design/byok-agent.md.
+// manual check in design/byok-agent.md. The Linux store's tests
+// (tests/test_secret_service_store.cpp) run against a private Secret Service on
+// a private session bus, never the person's own.
 //
 // Error codes: keystore.bad_provider, keystore.bad_key, keystore.not_found,
 // keystore.no_key_needed, keystore.unsupported, keystore.failed.

@@ -181,8 +181,11 @@ On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. 
 sudo apt-get install build-essential cmake ninja-build git pkg-config \
   python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-  libwayland-dev wayland-protocols libxkbcommon-dev
+  libwayland-dev wayland-protocols libxkbcommon-dev \
+  libsecret-1-dev gnome-keyring
 ```
+
+The agent key store uses the libsecret headers from `libsecret-1-dev`, and the app loads libsecret at run time when the system has it. The key store tests start `gnome-keyring` on a private D-Bus session bus.
 
 Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout.
 

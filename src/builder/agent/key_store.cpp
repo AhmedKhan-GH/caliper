@@ -1,6 +1,6 @@
 // The KeyStore front (validation), the presets, the in-memory store, the
 // placement of a key in a child's environment, and the system store where no
-// native one exists yet.
+// native one exists yet (the macOS and Linux stores have files of their own).
 #include <caliper_builder/agent/key_store.h>
 #include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/presets_json.h>
@@ -74,7 +74,7 @@ Error check_key(const std::string& key) {
     return {};
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__linux__)
 class UnsupportedKeyStore final : public KeyStore {
 protected:
     static Error unsupported() {
@@ -291,7 +291,7 @@ Error MemoryKeyStore::do_read(const std::string& provider, std::string* out) {
     return {};
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__linux__)
 std::unique_ptr<KeyStore> make_system_key_store() {
     return std::make_unique<UnsupportedKeyStore>();
 }
