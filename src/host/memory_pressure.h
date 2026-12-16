@@ -17,8 +17,8 @@
 //              DISPATCH_SOURCE_TYPE_MEMORYPRESSURE (event-driven via
 //              libdispatch function-pointer handlers, compatible with plain
 //              C++17 and Objective-C++ ARC without -fblocks).
-//   - Linux:   /proc/pressure/memory (PSI `some` / `full`) and cgroup v2
-//              `memory.events` (`high`, `max`, `oom`, `oom_kill`).
+//   - Linux:   PSI triggers and a sustained system-wide `full` PSI check,
+//              plus cgroup v2 `memory.events` (`high`, `max`, `oom`, `oom_kill`).
 //   - Windows: CreateMemoryResourceNotification(LowMemoryResourceNotification)
 //              and QueryMemoryResourceNotification (first signaled check ->
 //              kWarning; consecutive sustained signal -> kCritical; cleared ->
@@ -55,6 +55,13 @@
 #elif defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <array>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/sysinfo.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 // Exact Win32 SDK prototypes for HANDLE (void*) and PBOOL (int*) without
 // including <windows.h>. CreateMemoryResourceNotification takes the SDK enum
@@ -190,14 +197,18 @@ inline std::string_view trim_sv(std::string_view sv) {
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
-inline std::string linux_cgroup_memory_events_path() {
-    const std::string rel =
+inline std::string linux_cgroup_v2_directory() {
+    std::string rel =
         machine_budget_detail::parse_cgroup_v2_path(machine_budget_detail::read_small_file("/proc/self/cgroup"));
-    if (rel.empty()) return "/sys/fs/cgroup/memory.events";
-    std::string cur = rel;
-    while (!cur.empty() && cur.back() == '/') cur.pop_back();
-    if (cur.empty()) return "/sys/fs/cgroup/memory.events";
-    return (cur.front() == '/' ? "/sys/fs/cgroup" + cur : "/sys/fs/cgroup/" + cur) + "/memory.events";
+    if (rel.empty()) return {};
+    if (rel.front() != '/') rel.insert(rel.begin(), '/');
+    while (!rel.empty() && rel.back() == '/') rel.pop_back();
+    return "/sys/fs/cgroup" + rel;
+}
+
+inline std::string linux_cgroup_memory_events_path() {
+    const std::string dir = linux_cgroup_v2_directory();
+    return dir.empty() ? "/sys/fs/cgroup/memory.events" : dir + "/memory.events";
 }
 #endif
 
@@ -261,12 +272,6 @@ inline LinuxPsiSample parse_linux_psi_sample(std::string_view psi_text) {
     return s;
 }
 
-// A single snapshot can establish a warning from 'some' pressure.
-inline MemoryPressureLevel parse_linux_psi_memory(std::string_view psi_text) {
-    return parse_linux_psi_sample(psi_text).some_avg10.value_or(0.0) > 0.0
-        ? MemoryPressureLevel::kWarning : MemoryPressureLevel::kNormal;
-}
-
 // Parses Linux cgroup v2 `memory.events` text (`high <N>`, `max <N>`, `oom <N>`, `oom_kill <N>`).
 inline LinuxCgroupMemoryEvents parse_linux_cgroup_memory_events(std::string_view events_text) {
     LinuxCgroupMemoryEvents ev;
@@ -308,35 +313,50 @@ inline constexpr double kLinuxPsiDuration = 30.0;
 // the pressure between them.
 inline constexpr double kLinuxPsiAverageWindow = 10.0;
 
+// GLib 2.86.0 uses a 2 s trigger window. The kernel limits reports to one per window.
+// https://raw.githubusercontent.com/GNOME/glib/2.86.0/gio/gmemorymonitorpsi.c
+// https://docs.kernel.org/accounting/psi.html
+inline constexpr auto kLinuxPsiTriggerWindow = std::chrono::microseconds(2'000'000);
+
 inline double linux_monotonic_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 struct LinuxPsiObservation {
     LinuxPsiSample sample;
-    bool critical = false;
+    bool critical = false;  // Sustained system-wide full PSI.
+    MemoryPressureLevel trigger_level = MemoryPressureLevel::kNormal;
 
     MemoryPressureLevel level() const {
-        if (critical) return MemoryPressureLevel::kCritical;
-        if (sample.some_avg10.value_or(0.0) > 0.0) return MemoryPressureLevel::kWarning;
-        return MemoryPressureLevel::kNormal;
+        return critical ? MemoryPressureLevel::kCritical : trigger_level;
     }
 };
 
-// Direct reads and the existing Linux monitor poller observe the same PSI
-// interval. The monitor keeps its own event counter baselines.
+struct LinuxPsiEvents {
+    bool low = false;
+    bool medium = false;
+    bool critical = false;
+    std::optional<double> free_ram_ratio = std::nullopt;
+};
+
+// Direct reads and the monitor share the trigger window and the sustained PSI
+// interval. Each monitor has its own cgroup event counter baselines.
 class LinuxPsiSource {
 public:
     using Reader = std::function<std::string()>;
     using Clock = std::function<double()>;
+    // Each call returns the events pending at that sample.
+    using EventReader = std::function<LinuxPsiEvents()>;
 
-    explicit LinuxPsiSource(Reader reader, Clock clock = linux_monotonic_seconds)
-        : reader_(std::move(reader)), clock_(std::move(clock)) {}
+    explicit LinuxPsiSource(Reader reader, Clock clock = linux_monotonic_seconds,
+                            EventReader events = {})
+        : reader_(std::move(reader)), clock_(std::move(clock)), events_(std::move(events)) {}
 
     LinuxPsiObservation sample() {
         std::lock_guard<std::mutex> lock(mu_);
         LinuxPsiObservation observed{parse_linux_psi_sample(reader_())};
         const double now = clock_();
+        observed.trigger_level = sample_triggers(now);
         if (!std::isfinite(now) || now < 0.0 || (last_ && now < *last_) ||
             observed.sample.full_avg10.value_or(0.0) <= kLinuxPsiLimit) {
             since_.reset();
@@ -362,9 +382,36 @@ public:
     }
 
 private:
+    MemoryPressureLevel sample_triggers(double now) {
+        if (!events_) return MemoryPressureLevel::kNormal;
+        if (!std::isfinite(now) || now < 0.0 || (last_trigger_sample_ && now < *last_trigger_sample_)) {
+            last_trigger_sample_.reset();
+            warning_until_.reset();
+            critical_until_.reset();
+            return MemoryPressureLevel::kNormal;
+        }
+        last_trigger_sample_ = now;
+
+        const LinuxPsiEvents events = events_();
+        // GLib checks the ratio from sysinfo at the time of each PSI event.
+        // https://raw.githubusercontent.com/GNOME/glib/2.86.0/gio/gmemorymonitorbase.c
+        if (events.free_ram_ratio && *events.free_ram_ratio >= 0.0 && *events.free_ram_ratio <= 0.5) {
+            const double until = now + std::chrono::duration<double>(kLinuxPsiTriggerWindow).count();
+            if (events.low || events.medium) warning_until_ = until;
+            if (events.critical) critical_until_ = until;
+        }
+        if (critical_until_ && now < *critical_until_) return MemoryPressureLevel::kCritical;
+        if (warning_until_ && now < *warning_until_) return MemoryPressureLevel::kWarning;
+        return MemoryPressureLevel::kNormal;
+    }
+
     Reader reader_;
     Clock clock_;
+    EventReader events_;
     std::mutex mu_;
+    std::optional<double> last_trigger_sample_;
+    std::optional<double> warning_until_;
+    std::optional<double> critical_until_;
     std::optional<double> since_;
     std::optional<double> last_;
     std::optional<uint64_t> last_total_;
@@ -377,15 +424,95 @@ inline MemoryPressureLevel read_linux_memory_pressure(LinuxPsiSource& source) {
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+inline constexpr char kLinuxSystemPsiPath[] = "/proc/pressure/memory";
+
+class LinuxPsiTriggers {
+public:
+    LinuxPsiTriggers() {
+        const std::string dir = linux_cgroup_v2_directory();
+        // low-memory-monitor 2.1 uses the system-wide PSI file.
+        // https://sources.debian.org/src/low-memory-monitor/2.1-1/src/memory-pressure-monitor.c/
+        if (dir.empty() || !open_all((dir + "/memory.pressure").c_str())) {
+            open_all(kLinuxSystemPsiPath);
+        }
+    }
+
+    ~LinuxPsiTriggers() { close_all(); }
+    LinuxPsiTriggers(const LinuxPsiTriggers&) = delete;
+    LinuxPsiTriggers& operator=(const LinuxPsiTriggers&) = delete;
+
+    LinuxPsiEvents read_events() {
+        if (::poll(fds_.data(), fds_.size(), 0) <= 0) return {};
+        LinuxPsiEvents events{pending(fds_[0]), pending(fds_[1]), pending(fds_[2])};
+        if (events.low || events.medium || events.critical) {
+            struct sysinfo info{};
+            if (::sysinfo(&info) == 0 && info.totalram != 0) {
+                events.free_ram_ratio = static_cast<double>(info.freeram) / static_cast<double>(info.totalram);
+            }
+        }
+        return events;
+    }
+
+private:
+    bool open_all(const char* path) {
+        const std::string window = std::to_string(kLinuxPsiTriggerWindow.count());
+        // Low, medium, and critical thresholds from GLib 2.86.0.
+        const std::array triggers{"some 70000 " + window, "some 100000 " + window, "full 100000 " + window};
+        for (size_t i = 0; i < triggers.size(); ++i) {
+            auto& fd = fds_[i].fd;
+            do {
+                fd = ::open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            } while (fd < 0 && errno == EINTR);
+            if (fd < 0 || !write_trigger(fd, triggers[i])) {
+                close_all();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool write_trigger(int fd, const std::string& trigger) {
+        const auto size = trigger.size() + 1;
+        ssize_t written;
+        do {
+            written = ::write(fd, trigger.c_str(), size);
+        } while (written < 0 && errno == EINTR);
+        return written == static_cast<ssize_t>(size);
+    }
+
+    static void close_fd(pollfd& fd) {
+        if (fd.fd >= 0) ::close(fd.fd);
+        fd.fd = -1;
+    }
+
+    static bool pending(pollfd& fd) {
+        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            close_fd(fd);
+            return false;
+        }
+        return (fd.revents & POLLPRI) != 0;
+    }
+
+    void close_all() {
+        for (auto& fd : fds_) close_fd(fd);
+    }
+
+    std::array<pollfd, 3> fds_{{{-1, POLLPRI, 0}, {-1, POLLPRI, 0}, {-1, POLLPRI, 0}}};
+};
+
 inline LinuxPsiSource& linux_psi_source() {
-    static LinuxPsiSource source([] { return machine_budget_detail::read_small_file("/proc/pressure/memory"); });
+    static LinuxPsiTriggers triggers;
+    // The timed safeguard still reads system-wide PSI even with cgroup triggers.
+    static LinuxPsiSource source(
+        [] { return machine_budget_detail::read_small_file(kLinuxSystemPsiPath); },
+        linux_monotonic_seconds, [] { return triggers.read_events(); });
     return source;
 }
 #endif
 
 }  // namespace pressure_detail
 
-// Cgroup event responses and 'some' stall deltas use independent baselines.
+// Each monitor keeps its own cgroup event counter baselines.
 class LinuxPressureTracker {
 public:
     MemoryPressureLevel update(const pressure_detail::LinuxPsiObservation& psi,
@@ -399,10 +526,12 @@ public:
         const bool oom_grew = advance(ev.oom, prev_events_.oom);
         const bool kill_grew = advance(ev.oom_kill, prev_events_.oom_kill);
         const bool high_grew = advance(ev.high, prev_events_.high);
-        const bool some_grew = advance(psi.sample.some_total, prev_some_total_);
-        if (psi.critical || max_grew || oom_grew || kill_grew) return MemoryPressureLevel::kCritical;
-        if (high_grew || some_grew) return MemoryPressureLevel::kWarning;
-        return psi.level();
+        const auto level = psi.level();
+        if (level == MemoryPressureLevel::kCritical || max_grew || oom_grew || kill_grew) {
+            return MemoryPressureLevel::kCritical;
+        }
+        if (high_grew) return MemoryPressureLevel::kWarning;
+        return level;
     }
 
 private:
@@ -415,7 +544,6 @@ private:
 
     LinuxCgroupMemoryEvents prev_events_;
     std::string events_source_;
-    std::optional<uint64_t> prev_some_total_;
 };
 
 // Stateful Windows pressure tracker driven directly by the OS kernel's
