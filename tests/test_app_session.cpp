@@ -490,9 +490,9 @@ TEST_CASE("app session: a long loader runs on the job system and never holds a f
                                  loader_running = false;
                                  return cb::CommandOutput::fail(cb::Error("test.loader_on_frame_thread", "the loader ran on the frame thread"));
                              }
-                             // The loader holds until two frames passed while it runs. In the
-                             // second frame, toy.mark would run if the queue did not wait for
-                             // the loader.
+                             // The loader holds until two frames passed while it runs and the
+                             // test read the worker state. A frame thread that waited for the
+                             // loader would stop the test here.
                              frames_at_start = loop.frames.load();
                              while (loop.frames < frames_at_start + 2 || !release) std::this_thread::sleep_for(1ms);
                              loader_running = false;
@@ -651,7 +651,10 @@ TEST_CASE("app session: shutdown answers waiting commands and closes the journal
         a_queued = true;
         b = s.queue().submit(inv("panel.create", {{"id", "late"}, {"primitive", "text"}, {"options", {{"text", "t"}}}}));
         c = s.queue().submit(inv("history.undo"));
-        while (!running) std::this_thread::sleep_for(1ms);
+        while (!running) {
+            REQUIRE_MESSAGE(slow.wait_for(0s) != std::future_status::ready, "the loader ended without a start");
+            std::this_thread::sleep_for(1ms);
+        }
         loop.finish();   // closes the session on the frame thread while the loader runs
         err = loop.err.str();
     }
@@ -838,6 +841,9 @@ TEST_CASE("app session: the default workspace opens only on demand, a chosen one
         // A frame that ran with no call shows that nothing opens by itself.
         const uint64_t f0 = loop.frames.load();
         while (loop.frames < f0 + 2) std::this_thread::sleep_for(1ms);
+        // An open sets its state at once, so these checks also see an open that its worker has yet to run.
+        CHECK_FALSE(loop.session.opening());
+        CHECK(loop.session.open_error().empty());
         CHECK_FALSE(fs::exists(t.str("default-ws")));   // nothing is created until something needs it
         CHECK(loop.session.session() == nullptr);
         loop.open();
@@ -1896,6 +1902,7 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
     // A frame that ran after the table call shows that the table opens nothing.
     const uint64_t f0 = loop.frames.load();
     while (loop.frames < f0 + 2) std::this_thread::sleep_for(1ms);
+    CHECK_FALSE(loop.session.opening());
     CHECK_FALSE(fs::exists(t.str("default-ws")));   // the table needs no workspace
 
     caliper_api::CommandRequest r;
@@ -2032,11 +2039,14 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
         const json reply = json::parse(response.body);
         REQUIRE(reply["ok"] == true);
         instrument_rows = reply["result"]["instruments"];
-        active = std::any_of(instrument_rows.begin(), instrument_rows.end(), [](const auto& entry) {
-            return entry["id"] == "ai.caliperapp.hello-world" && entry["status"] == "ACTIVE";
-        });
+        std::string status = "absent";
+        for (const auto& entry : instrument_rows)
+            if (entry["id"] == "ai.caliperapp.hello-world") status = entry["status"].get<std::string>();
+        active = status == "ACTIVE";
         if (!active) {
             CAPTURE(instrument_rows.dump());
+            // The script launched the instrument, so only PENDING can still become ACTIVE.
+            REQUIRE_MESSAGE(status == "PENDING", "ai.caliperapp.hello-world is " << status);
             // The app is gone, so the status cannot change any more.
             REQUIRE_MESSAGE(!(p.eof || p.exited()), p.text);
             p.read_some(20);

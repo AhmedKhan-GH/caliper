@@ -133,6 +133,7 @@ api_sock open_socket(uint16_t port) {
 
 // True when a read on `fd` would not block: an answer, EOF or an error is there.
 bool sock_readable(api_sock fd) {
+    if (fd == (api_sock)-1) return true;   // a socket that did not open has no answer to wait for
 #ifdef _WIN32
     WSAPOLLFD p{fd, POLLRDNORM, 0};
     return ::WSAPoll(&p, 1, 0) > 0;
@@ -1905,8 +1906,15 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
             p.read_some(20);
         }
     };
+    // Each wait follows a launch, so only PENDING, ACTIVE and CLOSING can still lead to the
+    // target. Any other status ends the wait, because the target can then no longer come.
     auto reaches = [&](const std::string& id, const std::string& status, std::string* reason = nullptr) {
-        return poll_until([&] { return status_of(id, reason) == status; });
+        return poll_until([&] {
+            const std::string now = status_of(id, reason);
+            REQUIRE_MESSAGE((now == status || now == "PENDING" || now == "ACTIVE" || now == "CLOSING"),
+                            id << " is " << now);
+            return now == status;
+        });
     };
     REQUIRE(reaches("ai.caliperapp.hello-world", "ACTIVE"));
     capture(&page);
