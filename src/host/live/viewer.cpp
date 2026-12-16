@@ -6,6 +6,8 @@
 #include "env_gen.h"
 #include "live/live_shm.h"
 #include "names_gen.h"
+#include "net/json.h"
+#include "net/ws.h"
 
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -198,6 +200,7 @@ void dump_views() {
     if (g_opt.dump_dir.empty()) return;
     const CaliperLiveStatus st = live_status(0);
     if (!st.attached) return;
+    const std::string dump_dir = g_opt.dump_dir + "/";
     for (int i = 0; i < st.views; ++i) {
         CaliperLiveViewStatus vs{};
         vs.struct_size = sizeof vs;
@@ -210,31 +213,35 @@ void dump_views() {
         if (caliper_core_live_view_info(g_core, name.c_str(), &li) != 1) continue;
         if (!li.seq || g_dumped[name] == li.seq) continue;
         const std::string path = li.path;
-        const std::string base = g_opt.dump_dir + "/" + name;
+        const std::string stem = caliper_net::url_encode(name);
         bool ok = false;
-        const char* ext = "";
+        std::string data_filename;
         if (li.kind == CALIPER_LIVE_KIND_SERIES || li.kind == CALIPER_LIVE_KIND_HISTOGRAM) {
+            data_filename = stem + ".f32";
             size_t count = 0;
             caliper_core_live_view_values(g_core, name.c_str(), nullptr, 0, &count);
             std::vector<float> v(count);
             ok = caliper_core_live_view_values(g_core, name.c_str(), v.data(), v.size(), &count) == 1 &&
-                 write_atomic(base + ".f32", v.data(), count * sizeof(float));
-            ext = "f32";
+                 write_atomic(dump_dir + data_filename, v.data(), count * sizeof(float));
         } else if (li.width > 0 && li.height > 0) {
+            data_filename = stem + ".rgba";
             std::vector<uint8_t> px((size_t)li.width * li.height * 4);
             ok = caliper_core_live_view_readback(g_core, name.c_str(), px.data(), px.size()) == 1 &&
-                 write_atomic(base + ".rgba", px.data(), px.size());
-            ext = "rgba";
+                 write_atomic(dump_dir + data_filename, px.data(), px.size());
         }
         if (!ok) continue;
-        char js[512];
-        const int n = std::snprintf(js, sizeof js,
-                                    "{\"seq\": %llu, \"kind\": %d, \"width\": %d, \"height\": %d, \"count\": %lld, "
-                                    "\"path\": \"%s\", \"imported\": %d, \"file\": \"%s.%s\", \"apply\": \"%s\"}\n",
-                                    (unsigned long long)li.seq, li.kind, li.width, li.height, (long long)li.count,
-                                    path.c_str(), li.imported, name.c_str(), ext, apply.c_str());
-        if (n > 0 && static_cast<size_t>(n) < sizeof js &&
-            write_atomic(base + ".json", js, static_cast<size_t>(n)))
+        const std::string metadata = caliper_net::Json::object_of({
+            {"seq", li.seq},
+            {"kind", li.kind},
+            {"width", li.width},
+            {"height", li.height},
+            {"count", li.count},
+            {"path", path},
+            {"imported", li.imported},
+            {"file", data_filename},
+            {"apply", apply},
+        }).dump() + '\n';
+        if (write_atomic(dump_dir + stem + ".json", metadata.data(), metadata.size()))
             g_dumped[name] = li.seq;
     }
 }

@@ -35,7 +35,7 @@ uv build --wheel --python 3.12 \
 | `--headless` | Use an offscreen canvas and no window, for CI and tests. It needs `--session` or `--url`, and prints one `received` line for each view when it exits |
 | `--dump-dir <dir>` | With `--headless`, write the pixels or values of each view to `<dir>` when its sequence number changes |
 
-Create the dump directory before you start the viewer. For each view, the viewer writes a JSON file with its sequence number and data filename. Texture data uses RGBA8 and series and histogram data use 32-bit floats. When the headless viewer exits, it prints the session status and the last sequence number of each view to stderr.
+Create the dump directory before you start the viewer. The viewer uses the percent-encoded view name as the stem for the data and JSON files. It keeps the unreserved characters from RFC 3986 section 2.3, so `ramp` stays `ramp` and `/` becomes `%2F`. The JSON file records the sequence number and stores the encoded data filename in the `file` field. Texture data uses RGBA8 and series and histogram data use 32-bit floats. When the headless viewer exits, it prints the session status and the last sequence number of each view to stderr.
 
 On Linux, the stats line reports resident memory in `rss_mb` and uses `-1` for `footprint_mb`.
 
