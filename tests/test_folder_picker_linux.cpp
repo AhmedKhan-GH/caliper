@@ -24,6 +24,7 @@ struct Desktop {
     guint32 response_code = 0;
     const char* uri = "file:///tmp/Caliper%20Project";
     const char* second_uri = nullptr;
+    bool respond_before_handle = true;
     bool refuse = false;
     bool disappear = false;
 
@@ -103,20 +104,23 @@ struct Desktop {
             g_dbus_method_invocation_return_dbus_error(call, "org.test.Refused", "Refused");
             return;
         }
+        const std::string destination(sender);
+        const bool early_response = desktop.respond_before_handle && !desktop.disappear;
+        if (!early_response) g_dbus_method_invocation_return_value(call, g_variant_new("(o)", kRequestPath));
         if (!desktop.disappear) {
             GVariantBuilder results;
             g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
             const char* uris[] = {desktop.uri, desktop.second_uri, nullptr};
             g_variant_builder_add(&results, "{sv}", "uris", g_variant_new_strv(uris, -1));
-            // Use a different handle from the token and send the result before the method reply.
-            CHECK(g_dbus_connection_emit_signal(connection, sender, "/org/freedesktop/portal/desktop/request/test/other",
+            // Use a request path that differs from the path for the token.
+            CHECK(g_dbus_connection_emit_signal(connection, destination.c_str(), "/org/freedesktop/portal/desktop/request/test/other",
                 "org.freedesktop.portal.Request", "Response", g_variant_new("(u@a{sv})", 1u,
                 g_variant_new_array(G_VARIANT_TYPE("{sv}"), nullptr, 0)), nullptr));
-            CHECK(g_dbus_connection_emit_signal(connection, sender, kRequestPath, "org.freedesktop.portal.Request",
-                                               "Response", g_variant_new("(ua{sv})", desktop.response_code, &results), nullptr));
-        }
-        g_dbus_method_invocation_return_value(call, g_variant_new("(o)", kRequestPath));
-        if (desktop.disappear) {
+            CHECK(g_dbus_connection_emit_signal(connection, destination.c_str(), kRequestPath,
+                "org.freedesktop.portal.Request", "Response",
+                g_variant_new("(ua{sv})", desktop.response_code, &results), nullptr));
+            if (early_response) g_dbus_method_invocation_return_value(call, g_variant_new("(o)", kRequestPath));
+        } else {
             g_dbus_connection_call(connection, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                 "ReleaseName", g_variant_new("(s)", kPortal), G_VARIANT_TYPE("(u)"),
                 G_DBUS_CALL_FLAGS_NONE, G_MAXINT, nullptr, nullptr, nullptr);
@@ -143,14 +147,20 @@ TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
     hidden({"Open", kStart, true}, [](const std::string&) { FAIL_CHECK("The hidden chooser answered"); });
 
     const auto choose = [&] {
-        std::optional<std::string> folder;
+        const auto folder = std::make_shared<std::optional<std::string>>();
         caliper_host::folder_picker_linux::choose("x11:2a", {"Open", kStart, true},
-            [&](const std::string& path) { folder = path; });
-        CHECK_FALSE(folder.has_value());
-        while (!folder) g_main_context_iteration(desktop.context, true);
-        return *folder;
+            [folder](const std::string& path) {
+                CHECK_FALSE(folder->has_value());
+                *folder = path;
+            });
+        CHECK_FALSE(folder->has_value());
+        while (!folder->has_value()) g_main_context_iteration(desktop.context, true);
+        return **folder;
     };
     CHECK(choose() == "/tmp/Caliper Project");
+    desktop.respond_before_handle = false;
+    CHECK(choose() == "/tmp/Caliper Project");
+    desktop.respond_before_handle = true;
     desktop.uri = "file://localhost/tmp/Caliper%20Project";
     CHECK(choose() == "/tmp/Caliper Project");
     desktop.response_code = 1;
