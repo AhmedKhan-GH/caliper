@@ -492,6 +492,7 @@ def test_the_throughput_cost_of_the_hook(run_env):
         try:
             assert viewer.stdout.readline().strip() == "subscribed"
             while not h._run.scene._watched():        # untimed steps until the viewer watches
+                assert viewer.poll() is None, "the viewer exited before it watched the scene"
                 _untimed(net, opt, x, y)
             watched.append(train(net, opt))
         finally:

@@ -2248,7 +2248,8 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server):
                 if server.stats()["producer"].get("overflow_closed", 0):
                     closed = True
                     break
-        while not server.stats()["producer"].get("overflow_closed", 0):
+        # A connection that closes for another reason ends the wait, and the count check fails.
+        while not server.stats()["producer"].get("overflow_closed", 0) and conns():
             caliper.show(W, name="w")
             await asyncio.sleep(0.01)
         n = server.stats()["producer"].get("overflow_closed", 0)
