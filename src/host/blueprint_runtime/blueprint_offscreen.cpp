@@ -327,8 +327,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
     std::unique_ptr<OffscreenUiSession> ui_session;
     if (panel->primitive == blueprint::Primitive::ui) {
         ui_session = std::make_unique<OffscreenUiSession>(
-            s, panel->id, view.data.ui, values_, history_,
-            canvas_->native_device(), canvas_->native_queue(), workspace_);
+            s, panel->id, view.data.ui, values_, history_, canvas_->scene_layer(), workspace_);
         view.ui = [&ui_session](const ImRect& content, const BlueprintLook& look) {
             return ui_session->draw(content, look);
         };
@@ -1424,8 +1423,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             std::unique_ptr<OffscreenUiSession> ui_session;
             if (panel.primitive == blueprint::Primitive::ui) {
                 ui_session = std::make_unique<OffscreenUiSession>(
-                    s, panel.id, view.data.ui, values_, history_,
-                    canvas_->native_device(), canvas_->native_queue(), workspace_);
+                    s, panel.id, view.data.ui, values_, history_, open_scene_layer, workspace_);
                 view.ui = [&ui_session](const ImRect& content, const BlueprintLook& look) {
                     return ui_session->draw(content, look);
                 };

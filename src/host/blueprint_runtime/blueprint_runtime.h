@@ -699,8 +699,7 @@ public:
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
         caliper_builder::StepHistorySource* history,
-        void* native_device,
-        void* native_queue,
+        const BlueprintRuntime::SceneLayer& open_scene_layer,
         std::string workspace = {});
     ~OffscreenUiSession();
     OffscreenUiSession(const OffscreenUiSession&) = delete;
