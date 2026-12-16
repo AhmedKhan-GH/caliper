@@ -1744,23 +1744,58 @@ def test_serve_and_connect_share_one_producer(hub, monkeypatch):
 # ---------------------------------------------------------------------------
 # ticks: the views of a step share one event
 # ---------------------------------------------------------------------------
+@pytest.fixture
+def cadence(server, monkeypatch):
+    """Set the time of each call. The pump still publishes real CPU and MPS data."""
+    from caliper import _net_native, _net_ring
+    from test_ring import _Clock
+
+    ring = server.ring
+    published = threading.Condition(ring.lock)
+    deliver = server.producer.deliver
+    clock = _Clock()
+    clock.now = time.perf_counter()
+
+    def publish(pending):
+        deliver(pending)
+        with published:
+            published.notify_all()
+
+    def advance(interval=None):
+        # Only a closed tick has given its stages to the pump.
+        if ring.tick is None:
+            with published:
+                while any(stage.busy for view in ring.views.values()
+                          for group in view.groups.values() for stage in group.stages):
+                    published.wait()
+        clock.now += ring.tick_interval if interval is None else interval
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(server.producer, "deliver", publish)
+        for module in (caliper, _net, _net_ring, _net_native):
+            hooks.setattr(module, "time", clock)
+        yield advance
+
+
 @pytest.mark.parametrize("device", DEVICES)
-def test_views_share_one_tick(server, device):
+def test_views_share_one_tick(server, device, cadence):
     W = torch.randn(256, 256, device=device)
     Z = torch.randn(2000, 2, device=device)
     loss = torch.zeros((), device=device)
-    events = []
+    import caliper._net_ring as R
+    events = 0
     if device == "mps":
         real = torch.mps.Event
 
         class Counted(real):
             def record(self, *a, **k):
-                events.append(time.perf_counter())
+                nonlocal events
+                events += 1
                 return super().record(*a, **k)
 
     def step():
         W.add_(1e-3)
-        time.sleep(0.0005)                               # a training step's length, about
+        cadence()
         caliper.show(W, name="w")
         caliper.series(loss + 1, name="loss")
         caliper.points(Z, name="z")
@@ -1771,43 +1806,38 @@ def test_views_share_one_tick(server, device):
                 await c.subscribe(i + 1, v, pump=step)
             await c.expect(w.Snapshot, pump=step, pred=lambda m: m.view == "z")
             ring = server.ring
-            t0, n0, k0 = time.perf_counter(), ring.counters["taken"], ring.counters["ticks"]
+            n0, k0 = ring.counters["taken"], ring.counters["ticks"]
             if device == "mps":
-                import caliper._net_ring as R
                 R._torch().mps.Event = Counted
             try:
-                end, cap = t0 + 1.0, t0 + 30.0           # a slow machine goes on until 10 ticks
-                while time.perf_counter() < end or (ring.counters["ticks"] - k0 < 10
-                                                    and time.perf_counter() < cap):
+                # Replay one logical second at the session rate.
+                for _ in range(int(R.DEFAULT_RATE_HZ)):
                     step()
                 if ring.tick is not None:
-                    step()                                   # finish a tick that opened mid-step on the last iteration
+                    step()
             finally:
                 if device == "mps":
                     R._torch().mps.Event = real
-            el = time.perf_counter() - t0
             taken, ticks = ring.counters["taken"] - n0, ring.counters["ticks"] - k0
             assert ring.tick is None                    # the last step's tick closed itself
             seq = server.stats()["views"]["w"]["seq"]
             got = await c.expect(w.Snapshot, pred=lambda m: m.view == "w" and m.seq == seq)
-            return taken, ticks, el, got
-    taken, ticks, el, got = run(go())
+            return taken, ticks, got
+    taken, ticks, got = run(go())
     # w and z share the ticks (a tick lacks one only when the pump has not yet
     # freed its staging buffers, which a loaded machine can cause), and a tick serves each of
     # the two snapshot views at most once.
     assert ticks >= 10 and ticks <= taken <= 2 * ticks
-    # Ticks open at least 1 / DEFAULT_RATE_HZ apart: at most rate * el + 1 open in the window, and
-    # one more that was open when it began.
-    import caliper._net_ring as R
-    assert ticks <= R.DEFAULT_RATE_HZ * el + 2
+    # Each step can close one tick, plus a tick open at the start or end.
+    assert ticks <= R.DEFAULT_RATE_HZ + 2
     if device == "mps":
         # The tick's close records its one event (the series rides in it), and nothing else in
         # the window records one: a tick that took nothing records none.
-        assert len(events) <= ticks
+        assert events <= ticks
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_slower_rates_hold_with_ticks(server, device):
+def test_slower_rates_hold_with_ticks(server, device, cadence):
     """A view called with rate=30 alone, and a subscription with max_rate 20
     beside a view at the session's rate, keep to their rates."""
     A = torch.randn(64, 64, device=device)
@@ -1815,25 +1845,24 @@ def test_slower_rates_hold_with_ticks(server, device):
     alone = [True]
 
     def step():
-        time.sleep(0.0005)
+        cadence()
         caliper.show(A, name="a", rate=30)
         if not alone[0]:
             caliper.show(B_, name="b")
 
-    def take(n):
-        """Steps until view a has taken n more snapshots: the ring's own time of
-        each take (the group's last, which its due rule compares) and how many b
-        took meanwhile."""
+    def take(rate):
+        """Run half a logical second at the session rate and record every take."""
         ring = server.ring
         a0, b0 = ring.views["a"].seq, ring.views["b"].seq if "b" in ring.views else 0
         times, last = [], a0
-        while len(times) < n:
+        for _ in range(round(0.5 / ring.tick_interval)):
             step()
             v = ring.views["a"]
             if v.seq != last:
                 last = v.seq
                 with ring.lock:
                     times.append(max(g.last for g in v.groups.values()))
+        assert len(times) >= rate // 2
         b = (ring.views["b"].seq if "b" in ring.views else 0) - b0
         return min(y - x for x, y in zip(times, times[1:])), b
 
@@ -1841,13 +1870,13 @@ def test_slower_rates_hold_with_ticks(server, device):
         async with Client(server) as c:
             await c.subscribe(1, "a", pump=step)
             await c.expect(w.Snapshot, pump=step, pred=lambda m: m.view == "a")
-            gap_30, _ = take(15)
+            gap_30, _ = take(30)
             alone[0] = False
             await c.subscribe(2, "b", pump=step)
             await c.send(w.Unsubscribe(1))
             await c.subscribe(3, "a", pump=step, max_rate=20)
             await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 3)
-            gap_20, b = take(10)
+            gap_20, b = take(20)
             return gap_30, gap_20, b
     gap_30, gap_20, b = run(go())
     print(f"\nshortest gaps on the ring's times: {gap_30 * 1e3:.2f} ms at rate=30, "
@@ -1863,14 +1892,14 @@ def test_slower_rates_hold_with_ticks(server, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_late_view_resumes_after_a_pause(server, device):
+def test_late_view_resumes_after_a_pause(server, device, cadence):
     """A view called after the step's tick has closed is served again after
     the calls pause for longer than a second (an evaluation, say)."""
     A = torch.randn(64, 64, device=device)
     Z = torch.randn(500, 2, device=device)
 
     def step():
-        time.sleep(0.0005)
+        cadence()
         caliper.show(A, name="first")
         caliper.points(Z, name="late")
 
@@ -1882,18 +1911,18 @@ def test_late_view_resumes_after_a_pause(server, device):
             ring = server.ring
             import caliper._net_ring as R
             # no view calls until the ring no longer counts the views as called lately
-            while time.perf_counter() - max(v.seen for v in ring.views.values()) <= R.OFFER_REFRESH_S:
-                time.sleep(0.01)
+            cadence(R.OFFER_REFRESH_S + ring.tick_interval)
             n0, k0 = ring.views["late"].seq, ring.counters["ticks"]
-            while ring.counters["ticks"] - k0 < 30:
+            for _ in range(30):
                 step()
             return ring.views["late"].seq - n0, ring.counters["ticks"] - k0
     late, ticks = run(go())
+    assert ticks >= 30
     assert late >= ticks - 2, (late, ticks)          # the late view is in every tick but the first
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_calls_spread_in_a_step_share_a_tick(server, device):
+def test_calls_spread_in_a_step_share_a_tick(server, device, cadence):
     """View calls made far apart in one step (longer than a tick), with a
     series call between them, still share that step's tick."""
     W = torch.randn(64, 64, device=device)
@@ -1902,9 +1931,9 @@ def test_calls_spread_in_a_step_share_a_tick(server, device):
 
     def step():
         caliper.show(W, name="w")
-        time.sleep(0.02)                                 # the forward and backward pass
+        cadence(2 * server.ring.tick_interval)           # more than one tick
         caliper.series(loss + 1, name="loss")
-        time.sleep(0.005)
+        cadence()
         caliper.points(Z, name="z")
 
     async def go():
@@ -1914,11 +1943,8 @@ def test_calls_spread_in_a_step_share_a_tick(server, device):
             await c.expect(w.Snapshot, pump=step, pred=lambda m: m.view == "z")
             ring = server.ring
             n0, k0 = ring.counters["taken"], ring.counters["ticks"]
-            cap = time.perf_counter() + 30.0            # a slow machine goes on until 10 ticks
-            steps = 0
-            while steps < 30 or (ring.counters["ticks"] - k0 < 10 and time.perf_counter() < cap):
+            for _ in range(30):
                 step()
-                steps += 1
             return ring.counters["taken"] - n0, ring.counters["ticks"] - k0
     taken, ticks = run(go())
     # a tick serves each of the two snapshot views at most once
@@ -1926,7 +1952,7 @@ def test_calls_spread_in_a_step_share_a_tick(server, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_view_subscribed_while_a_series_ticks_alone(server, device):
+def test_view_subscribed_while_a_series_ticks_alone(server, device, cadence):
     """A view not called for a while is subscribed while a watched series, called
     first in each step, opens and closes ticks on its own; the view is then
     served from its next steps on. Each step is longer than a tick, so every
@@ -1936,7 +1962,7 @@ def test_view_subscribed_while_a_series_ticks_alone(server, device):
     loss = torch.zeros((), device=device)
 
     def series_only():
-        time.sleep(0.02)
+        cadence()
         caliper.series(loss + 1, name="loss")
 
     def step():
@@ -1950,8 +1976,8 @@ def test_view_subscribed_while_a_series_ticks_alone(server, device):
             import caliper._net_ring as R
             ring = server.ring
             # h is not called until the ring no longer counts it as called lately
-            while time.perf_counter() - ring.views["h"].seen <= R.OFFER_REFRESH_S:
-                series_only()
+            cadence(R.OFFER_REFRESH_S + ring.tick_interval)
+            series_only()
             await c.subscribe(2, "h", pump=series_only)
             n0 = server.ring.views["h"].seq
             for _ in range(15):
