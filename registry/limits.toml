@@ -2337,7 +2337,7 @@ status = "active"
 class = "input_safety"
 value = 64
 copies = [
-    { file = "src/host/live/live_controls.cpp", pattern = 'kMaxInterpretations = (?P<value>\d+);' },
+    { file = "src/host/live/live_source.h", pattern = 'kMaxInterpretations = (?P<value>\d+);' },
     { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_KEYS_MAX = (?P<value>\d+)$' },
 ]
 
