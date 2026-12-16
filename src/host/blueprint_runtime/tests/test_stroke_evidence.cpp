@@ -237,7 +237,13 @@ TEST_CASE("Stroke Evidence pins A for delayed scores after B replaces the full f
     REQUIRE(pair);
     kept.accept(pair);
     REQUIRE(kept.at(10));
-    CHECK(kept.at(10)->full->slots.at("eval_conv1").element(0) == 0);
+    for (const auto& [name, tensor] : pinned->slots) {
+        const auto selected = kept.at(10);
+        const auto& actual = selected->full->slots.at(name);
+        REQUIRE(actual.shape() == tensor.shape());
+        REQUIRE(actual.nbytes() == tensor.nbytes());
+        CHECK(std::memcmp(actual.data(), tensor.data(), tensor.nbytes()) == 0);
+    }
     raw.append_view(bindings->scores.catalog, 10, scores('d', 'b', 10, true));
     kept.refresh(*bindings);
     CHECK(kept.at(10)->scores.id == id('c'));
@@ -361,12 +367,12 @@ TEST_CASE("Stroke Evidence releases displaced bytes when the pair exceeds the hi
 }
 
 struct Pen {
-    cb::blueprint::Blueprint bp = instrument();
+    cb::blueprint::Blueprint bp;
     cb::StepHistory history;
     const Bindings group = Bindings::from(bp).value();
     std::optional<Controller> control{std::in_place, group, history};
 
-    Pen() { history.configure(bp); }
+    explicit Pen(bool live = false) : bp(instrument(live)) { history.configure(bp); }
 
     void begin(int square = 6) { control->begin(nullptr, square, true, false, false, 0); }
 
@@ -422,17 +428,206 @@ struct Pen {
         local.args = {{"revision", frame.props["stroke"]["revision"].get<int>() + 1},
                       {"action", action}, {"gesture", gesture}};
         local.buffers["raw"] = buffer(value);
+        if (group.combined)
+            local.buffers["backup"] = buffer(frame.props["stroke"].contains("backup") ?
+                frame.props["stroke"]["backup"][0].get<float>() : control->pixels().front());
         UiPanelDrawOutput out;
         out.commands.push_back(local);
         if (frame.cursor.live) {
             out.commands.push_back(request(name));
             out.commands.back().evaluation_run = frame.run;
+            if (group.combined) {
+                auto& args = out.commands.back().args;
+                args["reply"] = "full";
+                args["tag"] = 1;
+                args["expand"] = {{"occlude", {{"size", frame.props["stroke"]["square"]},
+                                               {"stride", 1}, {"fill", 0}}}};
+            }
         } else out.cursor_writes.emplace_back().live = true;
         control->intake(frame, out, -1);
         CHECK(out.commands.empty());
         CHECK(out.cursor_writes.empty());
     }
 };
+
+struct Watch final : cb::EvaluationWatch {
+    cb::EvaluationOutcome outcome;
+    bool retired = false;
+    cb::EvaluationOutcome read() const override { return outcome; }
+    void retire() override { retired = true; }
+};
+
+TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion through the original receipt") {
+    Pen p(true);
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    REQUIRE(pen.gesture() == 1);
+    auto first = pen.submit(group.pad);
+    REQUIRE(first);
+    CHECK_FALSE(pen.submit(group.evidence));
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    p.edit('c', .75f, "release");
+    pen.accept_input(false);
+    CHECK(pen.gesture() == 0);
+    CHECK(pen.submitted() == 1);
+    CHECK(pen.active_revision() == 1);
+    CHECK(pen.waiting_revision() == 3);
+    CHECK_FALSE(pen.submit(group.pad));
+    auto a = full(id('a'), 0, 0, {}, false, 6);
+    p.history.append_view(group.full.catalog, 0, a);
+    auto saved = History(group, p.history);
+    SUBCASE("Data before control") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = a;
+        p.begin();
+        CHECK(pen.wanted == pen.current);
+        CHECK_FALSE(saved.at(0));
+        *first->receipt = true;
+    }
+    SUBCASE("Control before data") {
+        *first->receipt = true;
+        p.begin();
+        CHECK(pen.wanted == pen.current);
+        CHECK_FALSE(pen.submit(group.pad));
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = a;
+    }
+    SUBCASE("A refusal releases the lane only at the terminal poll") {
+        watch->outcome.error = "Delivery failed";
+        p.begin();
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(watch->retired);
+        *first->receipt = false;
+        p.begin();
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK_FALSE(saved.at(0));
+        return;
+    }
+    p.begin();
+    REQUIRE(pen.current != pen.wanted);
+    Controller::Placements pending;
+    pen.stage(pending);
+    CHECK_FALSE(watch->retired);
+    CHECK_FALSE(saved.at(0));
+    CHECK_FALSE(pen.submit(group.pad));
+    auto candidate = p.input(group.evidence);
+    REQUIRE(candidate.raw_sources.count("eval_reply"));
+    CHECK(candidate.raw_sources.at("eval_reply").step == 0);
+    CHECK(candidate.bound_sources.front().parent_evaluation.empty());
+    CHECK(candidate.bound_sources.front().evaluation_id == id('a'));
+    CHECK(p.input(group.evidence, true).raw_sources.empty());
+    SUBCASE("Scrub retains a valid completion without a second request") {
+        p.scrub(0);
+        REQUIRE(saved.at(0));
+        CHECK(saved.at(0)->full->id == id('a'));
+        CHECK(watch->retired);
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(pen.waiting_revision() == 3);
+    }
+    SUBCASE("A Square release wins before promotion") {
+        UiPanelDrawOutput out;
+        out.state_writes = {{"square_size", 3.0}};
+        pen.intake(p.input(group.evidence, true), out, -1);
+        pen.stage(pending);
+        CHECK(watch->retired);
+        p.begin(3);
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK(next->command.args.at("expand").at("occlude").at("size") == 3);
+        CHECK_FALSE(saved.at(0));
+    }
+    SUBCASE("Clear suppresses even a ready reply") {
+        p.edit('d', 0, "clear", 0);
+        pen.accept_input(false);
+        pen.stage(pending);
+        p.begin();
+        CHECK(watch->retired);
+        CHECK_FALSE(saved.at(0));
+        CHECK_FALSE(pen.waiting_revision());
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(pen.pixels().front() == 0);
+    }
+}
+
+TEST_CASE("Live Stroke Evidence keeps ink when admission fails and revokes a stopped worker") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    REQUIRE(pen.submit(p.group.pad));
+    pen.deferred(std::nullopt);
+    CHECK(pen.submitted() == 0);
+    auto retry = pen.submit(p.group.pad);
+    REQUIRE(retry);
+    CHECK(retry->command.evaluation_id == id('a'));
+    pen.deferred(cb::EvaluationRoute{});
+    CHECK(pen.problem() == cb::kLiveEvaluationUnsupported);
+    CHECK(pen.pixels().front() == .25f);
+    CHECK_FALSE(pen.submit(p.group.pad));
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    auto next = pen.submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    pen.begin(nullptr, 6, true, true, false, 0);
+    CHECK(watch->retired);
+    CHECK_FALSE(pen.waiting_revision());
+    CHECK(pen.gesture() == 0);
+    *next->receipt = true;
+    p.begin();
+    CHECK(pen.pixels().front() == .5f);
+    CHECK(p.input(p.group.pad).props["stroke"]["request_full"] == true);
+}
+
+TEST_CASE("Live Stroke Evidence separates an absent stamp from step zero and rejects a mismatched input") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(p.group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    *request->receipt = true;
+    SUBCASE("No stamp") {
+        watch->outcome.frame = full(id('a'), -1, 0, {}, false, 6);
+        p.begin();
+        auto input = p.input(p.group.evidence);
+        REQUIRE(input.raw_sources.count("eval_reply"));
+        CHECK_FALSE(input.bound_sources.front().step);
+        p.history.append_view(p.group.full.catalog, 0, full(id('b'), 0, 1, {}, false, 6));
+        p.scrub(0);
+        CHECK(watch->retired);
+        CHECK_FALSE(History(p.group, p.history).at(0));
+        return;
+    }
+    SUBCASE("Mismatched stamp") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = full(id('a'), 1, 0, {}, false, 6);
+    }
+    SUBCASE("Mismatched image") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = full(id('a'), 0, 1, {}, false, 6);
+    }
+    p.begin();
+    CHECK(watch->retired);
+    CHECK_FALSE(pen.problem().empty());
+    CHECK_FALSE(pen.submit(p.group.pad));
+    CHECK(p.input(p.group.pad).raw_sources.empty());
+}
 
 TEST_CASE("Stroke Evidence keeps the original poll and receipt through a full queue") {
     Pen p;

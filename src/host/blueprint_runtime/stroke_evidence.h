@@ -5,6 +5,7 @@
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/intervene_commands.h>
 #include <caliper_builder/session/resolve.h>
 
 #include <map>
@@ -87,6 +88,7 @@ class Controller {
 public:
     Controller(Bindings group, caliper_builder::StepHistorySource& source)
         : bindings(std::move(group)), source_(source), history_(bindings, source) {}
+    ~Controller();
     const Bindings bindings;
     bool begin(caliper_builder::DataSources* sources,
                int square, bool writable, bool pad_stopped, bool evidence_stopped, float dt);
@@ -97,6 +99,17 @@ public:
     void accept_input(bool followed);
     void fail(const std::string& panel);
     std::optional<Request> submit(const std::string& panel);
+    void admitted(std::shared_ptr<caliper_builder::EvaluationWatch> watch);
+    void deferred(const std::optional<caliper_builder::EvaluationRoute>& blocked);
+    const std::string& problem() const { return problem_; }
+    std::uint64_t revision() const { return revision_; }
+    std::uint64_t gesture() const { return gesture_; }
+    std::uint64_t submitted() const { return submitted_; }
+    const std::vector<float>& pixels() const { return pixels_; }
+    std::optional<std::uint64_t> waiting_revision() const;
+    const caliper_ui::UiCommandCall* active_command() const;
+    std::uint64_t active_revision() const { return full_ ? full_->revision : 0; }
+    std::string displayed_id() const { return shown_ ? shown_->full->id : std::string{}; }
     static CommandState command_state(const BlueprintRuntime& runtime, const caliper_builder::CommandInvocation& poll,
                                       const Receipt& receipt, std::uint64_t generation);
     std::vector<caliper_ui::UiStateWrite> writes;
@@ -108,7 +121,10 @@ public:
     void stage(Placements& places);
     bool same_cursor(const caliper_builder::CursorState& cursor) const;
     bool updating() const;
-    std::string work_id() const { return work_ ? work_->id : std::string{}; }
+    std::string work_id() const {
+        if (bindings.combined) return displayed_id();
+        return work_ ? work_->id : std::string{};
+    }
 
 private:
     struct Flight {
@@ -118,19 +134,26 @@ private:
         caliper_builder::TensorData frame;
         double age = 0;
         bool revoked = false;
+        std::uint64_t revision = 0;
+        std::shared_ptr<caliper_builder::EvaluationWatch> watch{};
     };
     struct Completion {
         Selection pair;
         std::string run;
         std::int64_t latest;
+        bool stamped = true;
     };
     struct Edit {
         std::vector<float> pixels;
         std::string action;
         bool reset_stamp;
         std::optional<caliper_ui::UiCommandCall> intent;
+        std::uint64_t gesture = 0;
+        std::vector<float> backup{};
     };
     void poll(std::optional<Flight>& flight, caliper_builder::DataSources* sources, float dt);
+    void poll_live(caliper_builder::DataSources* sources);
+    void retire_full();
     void accept_scores();
     void revoke_scores();
     bool needs_scores() const;
@@ -144,7 +167,10 @@ private:
     std::optional<Flight> full_, scores_;
     std::optional<caliper_ui::UiCommandCall> waiting_, child_;
     std::optional<Edit> edit_;
-    std::vector<float> pixels_ = std::vector<float>(784);
+    std::vector<float> pixels_ = std::vector<float>(784), backup_;
+    std::uint64_t gesture_ = 0, submitted_ = 0, live_revision_ = 0;
+    std::optional<caliper_builder::EvaluationRoute> blocked_;
+    std::string problem_;
     caliper_builder::CursorState cursor_;
     std::uint64_t revision_ = 0, epoch_ = 1, serial_ = 1;
     int square_ = 6;

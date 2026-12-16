@@ -1,6 +1,7 @@
 #include "blueprint_runtime/stroke_evidence.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "../../caliper_codes.gen.h"
+#include "../../builder/load_log.h"
 
 #include <caliper_builder/session/values.h>
 
@@ -256,9 +257,9 @@ bool same_pair(const Selection& a, const Selection& b) {
     return a == b || (a && b && a->full->id == b->full->id && a->scores.id == b->scores.id);
 }
 
-std::vector<float> pixels(const UiCommandCall& command, const char* key) {
+std::vector<float> buffer_pixels(const UiCommandCall& command, const char* key, std::size_t count = 1) {
     const auto buffer = command.buffers.find(key);
-    if (command.buffers.size() != 1 || buffer == command.buffers.end() || !buffer->second ||
+    if (command.buffers.size() != count || buffer == command.buffers.end() || !buffer->second ||
         buffer->second->size() != 784 * sizeof(float)) return {};
     std::vector<float> values(784);
     std::memcpy(values.data(), buffer->second->data(), buffer->second->size());
@@ -341,9 +342,107 @@ CommandState Controller::command_state(const BlueprintRuntime& runtime, const cb
     const auto& panel = poll.source_panel;
     if (!owner || (panel != owner->bindings.pad && panel != owner->bindings.evidence)) return CommandState::retired;
     const auto& lane = panel == owner->bindings.pad ? owner->full_ : owner->scores_;
-    if (!lane || lane->request.receipt != receipt) return CommandState::retired;
+    if (!lane || lane->request.receipt != receipt ||
+        (owner->bindings.combined && lane->request.command.evaluation_id != poll.evaluation_id))
+        return CommandState::retired;
     // A catalog revision can invalidate the notice while the flight still needs its receipt.
     return lane->revoked || !same_generation ? CommandState::drain : CommandState::current;
+}
+
+Controller::~Controller() {
+    retire_full();
+}
+
+std::optional<std::uint64_t> Controller::waiting_revision() const {
+    if (waiting_ || need_full_) return revision_;
+    return {};
+}
+
+const UiCommandCall* Controller::active_command() const {
+    return full_ && full_->watch ? &full_->request.command : nullptr;
+}
+
+static void trace(const char* stage, const std::string& item) {
+    if (!caliper_load::file) return;
+    const auto now = caliper_load::now();
+    caliper_load::record(stage, item, now, now);
+}
+
+void Controller::admitted(std::shared_ptr<cb::EvaluationWatch> watch) {
+    full_->watch = std::move(watch);
+    ++submitted_;
+    problem_.clear();
+    trace("pen.queue", full_->request.command.evaluation_id);
+}
+
+void Controller::deferred(const std::optional<cb::EvaluationRoute>& blocked) {
+    // Refusal at initial admission never occupied the transport. Only this
+    // case can safely keep the same intent and ID for a later submission.
+    waiting_ = std::move(full_->request.command);
+    full_.reset();
+    blocked_ = blocked;
+    if (blocked) problem_ = blocked->supported ? "Live stroke evidence is unavailable." : cb::kLiveEvaluationUnsupported;
+}
+
+void Controller::retire_full() {
+    if (!full_ || full_->revoked) return;
+    full_->revoked = true;
+    if (full_->watch) {
+        trace("pen.suppress", full_->request.command.evaluation_id);
+        full_->watch->retire();
+    }
+}
+
+void Controller::poll_live(cb::DataSources* sources) {
+    const auto route = [&] {
+        return cb::evaluation_route(sources, bindings.full.catalog.substr(cb::kOwnedSingleEvalPrefix.size()));
+    };
+    if (blocked_ && sources) {
+        const auto now = route();
+        if (now.supported && now.available &&
+            (now.connection != blocked_->connection || now.revision != blocked_->revision ||
+             !blocked_->supported || !blocked_->available)) {
+            blocked_.reset();
+            problem_.clear();
+        }
+    }
+    if (!full_) return;
+    auto& flight = *full_;
+    const auto& receipt = *flight.request.receipt;
+    if (flight.revoked) {
+        if (receipt) full_.reset();
+        return;
+    }
+    if (!flight.watch || received_) return;
+    const auto delivery = flight.watch->read();
+    const auto& command = flight.request.command;
+    const bool rejected = receipt == false || delivery.terminal == false || !delivery.error.empty();
+    if (!rejected) {
+        if (receipt != true || !delivery.frame.valid()) return;
+        auto parent = read_full(delivery.frame, !delivery.stamp);
+        if (parent && parent->id == command.evaluation_id && echoes(command, *parent) &&
+            (!delivery.stamp || (*delivery.stamp >= 0 && *delivery.stamp == parent->step))) {
+            auto result = match(parent, delivery.frame);
+            if (result && result->square == square_ &&
+                result->scores.tensor.element(0) == command.args.at("tag").get<double>()) {
+                received_ = Completion{std::move(result), command.evaluation_run, flight.latest,
+                                       delivery.stamp.has_value()};
+                return;
+            }
+        }
+    }
+    // A lost frame can precede the control result. Suppress it now but
+    // keep the lane and its original poll until the control drains.
+    const auto now = route();
+    if (!now.supported) problem_ = cb::kLiveEvaluationUnsupported;
+    else if (!delivery.error.empty()) problem_ = delivery.error;
+    else problem_ = rejected ? "The model refused live stroke evidence." : "The stroke result is incomplete.";
+    if (!waiting_ && !need_full_) {
+        blocked_ = now;
+        need_full_ = true;
+    }
+    retire_full();
+    if (receipt) full_.reset();
 }
 
 void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, float dt) {
@@ -399,7 +498,13 @@ void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, flo
 }
 
 void Controller::accept_scores() {
-    history_.publish(received_->run, *received_->pair);
+    if (bindings.combined) {
+        live_revision_ = full_->revision;
+        full_->watch->retire();
+        full_.reset();
+        problem_.clear();
+    }
+    if (received_->stamped) history_.publish(received_->run, *received_->pair);
     live_ = std::move(received_->pair);
     scored_latest_ = received_->latest;
     received_.reset();
@@ -417,7 +522,7 @@ void Controller::revoke_scores() {
 
 bool Controller::needs_scores() const {
     // A replacement can need scores while the previous request still occupies the lane.
-    if (!work_) return false;
+    if (bindings.combined || !work_) return false;
     const auto& pair = received_ ? received_->pair : live_;
     if (!pair || pair->full->id != work_->id || square_ != pair->square) return true;
     // The scores reply can itself advance the cursor to the step it covers.
@@ -427,6 +532,15 @@ bool Controller::needs_scores() const {
 
 void Controller::change_square(int square) {
     square_ = square;
+    if (bindings.combined) {
+        retire_full();
+        revoke_scores();
+        blocked_.reset();
+        problem_.clear();
+        if (waiting_) waiting_->args["expand"]["occlude"]["size"] = square_;
+        else need_full_ = has_ink_ || (!revision_ && live_);
+        return;
+    }
     revoke_scores();
     if (!cursor_.live || !live_ || !writable_ || pad_stopped_ || evidence_stopped_) return;
     // Reopen alone needs no command. The first Square change can reuse
@@ -440,14 +554,16 @@ void Controller::change_square(int square) {
 }
 
 bool Controller::updating() const {
-    return writable_ && cursor_.live && !pad_stopped_ &&
+    return writable_ && cursor_.live && !pad_stopped_ && !blocked_ &&
         (need_full_ || waiting_ || (full_ && !full_->revoked) || (scores_ && !scores_->revoked) ||
          (!evidence_stopped_ && needs_scores()));
 }
 
 void Controller::replace() {
-    if (full_) full_->revoked = true;
+    retire_full();
     revoke_scores();
+    blocked_.reset();
+    problem_.clear();
     work_.reset();
     waiting_.reset();
     need_full_ = false;
@@ -465,6 +581,8 @@ bool Controller::begin(cb::DataSources* sources,
     cursor_ = cursor;
     if (moved) {
         ++epoch_;
+        gesture_ = 0;
+        backup_.clear();
         child_.reset();
     }
     writable_ = writable;
@@ -472,12 +590,15 @@ bool Controller::begin(cb::DataSources* sources,
         // The stopped host retains its own body. The group can show a
         // historical pair here, independently of the last live result.
         replace();
+        gesture_ = 0;
+        backup_.clear();
         ++epoch_;
     }
-    if (!pad_stopped && pad_stopped_) need_full_ = has_ink_;
+    if (!pad_stopped && pad_stopped_)
+        need_full_ = has_ink_ && (!bindings.combined || !live_ || live_revision_ != revision_ || live_->square != square_);
     pad_stopped_ = pad_stopped;
     evidence_stopped_ = evidence_stopped;
-    if (evidence_stopped) revoke_scores();
+    if (evidence_stopped && !bindings.combined) revoke_scores();
     if (square_size(square) && square_ != square) change_square(square);
     // A scores request can own the live result before the first pad edit.
     const bool discover = !revision_ && !work_;
@@ -485,8 +606,11 @@ bool Controller::begin(cb::DataSources* sources,
     if (discover && !pad_stopped) {
         if (auto previous = history_.at(std::numeric_limits<std::int64_t>::max(), live_)) live_ = previous;
     }
-    poll(full_, sources, dt);
-    poll(scores_, sources, dt);
+    if (bindings.combined) poll_live(sources);
+    else {
+        poll(full_, sources, dt);
+        poll(scores_, sources, dt);
+    }
     // Scrub retires live actions. A valid completion still belongs to the run.
     if (!cursor.live && received_) accept_scores();
     auto selected = cursor.live ? (received_ ? received_->pair : live_) : history_.at(cursor.step, next_);
@@ -525,7 +649,19 @@ void Controller::prepare(UiFrameInput& input, bool previous, const cb::ValueStor
     if (input.panel_id == bindings.pad) {
         pen["revision"] = revision_;
         pen["pixels"] = pixels_;
-        pen["request_full"] = request && need_full_ && !full_ && !waiting_;
+        pen["request_full"] = request && need_full_ && !blocked_ && !waiting_ && (!full_ || bindings.combined);
+        if (bindings.combined) {
+            pen["square"] = square_;
+            pen["submitted"] = submitted_;
+            pen["gesture"] = gesture_;
+            if (gesture_) pen["backup"] = backup_;
+            if (!revision_ && live_ && pen.at("request_full") == true) {
+                std::vector<float> values(784);
+                const auto& input = live_->full->slots.at("eval_input");
+                std::memcpy(values.data(), input.data(), input.nbytes());
+                pen["retained_input"] = std::move(values);
+            }
+        }
     } else if (input.panel_id == bindings.evidence) {
         pen["target_version"] = store ? store->version(target_class) : 0;
         if (local_target_) input.states["target_class"] = *local_target_;
@@ -540,12 +676,14 @@ void Controller::prepare(UiFrameInput& input, bool previous, const cb::ValueStor
 
 void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int stamp, const cb::ValueStore* store) {
     const bool pad = input.panel_id == bindings.pad;
-    if (!pad && input.panel_id != bindings.evidence) return;
-    auto commands = take_inputs(out.commands, [](const auto& cmd) {
+    if (!bindings.combined && !pad && input.panel_id != bindings.evidence) return;
+    auto commands = take_inputs(out.commands, [this](const auto& cmd) {
         return cmd.name == "stroke.edit" ||
-               (cmd.name == "run.eval" && cmd.buffers.count("values") && cmd.args.contains("shape"));
+               (cmd.name == "run.eval" && (bindings.combined ||
+                                          (cmd.buffers.count("values") && cmd.args.contains("shape"))));
     });
     out.commands_queued = out.commands.size();
+    if (!pad && input.panel_id != bindings.evidence) return;
     auto changes = take_inputs(out.state_writes, [pad](const auto& write) {
         return pad ? write.id == "stamp_digit" : write.id == "square_size" || write.id == "target_class";
     });
@@ -572,9 +710,18 @@ void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int s
             const bool button = action == "stamp" || action == "clear" || action == "center";
             if (!button && action != "ink" && action != "release" && action != "cancel") return;
             if (button != (args.at("gesture") == 0)) return;
-            auto raw = pixels(command, "raw");
+            auto raw = buffer_pixels(command, "raw", bindings.combined ? 2 : 1);
             if (raw.empty() || std::any_of(raw.begin(), raw.end(), [](float v) { return v < 0 || v > 1; })) return;
             if (action == "clear" && std::any_of(raw.begin(), raw.end(), [](float v) { return v != 0; })) return;
+            const auto gesture = args.at("gesture").get<std::uint64_t>();
+            std::vector<float> backup;
+            if (bindings.combined) {
+                backup = buffer_pixels(command, "backup", 2);
+                if (backup.empty() || std::any_of(backup.begin(), backup.end(),
+                        [](float v) { return v < 0 || v > 1; })) return;
+                if (!button && ((gesture_ && (gesture != gesture_ || backup != backup_)) ||
+                    (!gesture_ && backup != pixels_) || (action == "cancel" && raw != backup))) return;
+            }
             if (!cursor_.live) {
                 if (cursor.size() != 1) return;
                 follow = std::move(cursor);
@@ -587,8 +734,8 @@ void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int s
                 invalidated = true;
                 return;
             }
-            if (action == "release" && raw == pixels_ && cursor_.live) return;
-            edit_ = Edit{std::move(raw), action, reset, {}};
+            if (!bindings.combined && action == "release" && raw == pixels_ && cursor_.live) return;
+            edit_ = Edit{std::move(raw), action, reset, {}, gesture, std::move(backup)};
             break;
         }
     } else {
@@ -621,9 +768,17 @@ void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int s
     for (auto& cmd : commands) {
         if (cmd.name != "run.eval" || cmd.evaluation_id.empty() || cmd.evaluation_run != input.run ||
             !cmd.args.contains("shape") || cmd.args.at("shape") != json::array({1, 1, 28, 28}) ||
-            pixels(cmd, "values").empty()) continue;
+            buffer_pixels(cmd, "values").empty()) continue;
         if (pad) {
-            if (cmd.args.size() != 1 || !cmd.parent_evaluation.empty()) continue;
+            if (!cmd.parent_evaluation.empty()) continue;
+            if (bindings.combined) {
+                const json expected = {{"shape", {1, 1, 28, 28}}, {"reply", "full"}, {"tag", 1},
+                    {"expand", {{"occlude", {{"size", pen.at("square")}, {"stride", 1}, {"fill", 0}}}}}};
+                if (cmd.args != expected || !cmd.args.at("tag").is_number_integer()) continue;
+                // An Evidence action can finish before or after this pad draw.
+                cmd.args["expand"]["occlude"]["size"] = square_;
+                if (!edit_ && !revision_ && live_ && !echoes(cmd, *live_->full)) continue;
+            } else if (cmd.args.size() != 1) continue;
             if (edit_) edit_->intent = std::move(cmd);
             else if (need_full_ && pen.at("request_full") == true) {
                 waiting_ = std::move(cmd);
@@ -642,7 +797,11 @@ void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int s
 }
 
 void Controller::accept_input(bool followed) {
-    if (!edit_ || (!cursor_.live && !followed)) return;
+    if (!edit_) return;
+    if (!cursor_.live && !followed) {
+        if (bindings.combined) ++epoch_;
+        return;
+    }
     auto& edit = *edit_;
     if (followed) {
         cursor_.live = true;
@@ -652,12 +811,28 @@ void Controller::accept_input(bool followed) {
     }
     if (edit.reset_stamp) writes.push_back({"stamp_digit", -1});
     ++revision_;
+    if (bindings.combined) {
+        gesture_ = edit.action == "ink" ? edit.gesture : 0;
+        if (gesture_) backup_ = std::move(edit.backup);
+        else backup_.clear();
+        if (caliper_load::file) trace("pen.edit", std::to_string(revision_));
+        // A release acknowledges the gesture even when the last dab did
+        // not change a pixel. Keep the exact intent already in the lane.
+        if (edit.action == "release" && edit.pixels == pixels_) {
+            if (live_revision_ == revision_ - 1) live_revision_ = revision_;
+            edit_.reset();
+            return;
+        }
+        blocked_.reset();
+        problem_.clear();
+        if (edit.intent) edit.intent->args["expand"]["occlude"]["size"] = square_;
+    }
     pixels_ = std::move(edit.pixels);
     has_ink_ = std::any_of(pixels_.begin(), pixels_.end(), [](float v) { return v > 0; });
     if (!has_ink_ || edit.action == "stamp" || edit.action == "center" || edit.action == "cancel") {
         replace();
         if (!has_ink_) live_.reset();
-        else if (!followed) live_ = shown_;
+        else if (!followed && !bindings.combined) live_ = shown_;
         next_ = shown_;
         wanted = current;
     }
@@ -669,6 +844,8 @@ void Controller::accept_input(bool followed) {
 void Controller::fail(const std::string& panel) {
     if (panel == bindings.pad) {
         ++epoch_;
+        gesture_ = 0;
+        backup_.clear();
         edit_.reset();
         follow.clear();
     }
@@ -683,13 +860,17 @@ bool Controller::ready(const Placements& places) const {
 
 void Controller::stage(Placements& places) {
     // Intake can span frames. Wait for the input decision, independent of uploads.
-    if (received_ && std::none_of(places.begin(), places.end(), [](const auto& item) {
+    if (!bindings.combined && received_ && std::none_of(places.begin(), places.end(), [](const auto& item) {
             return item.second.active() && item.second.pending();
         })) accept_scores();
     if (invalidated) {
         for (auto& [id, place] : places) place.discard();
     } else if (ready(places) && std::any_of(places.begin(), places.end(),
                                            [](const auto& item) { return item.second.active(); })) {
+        if (bindings.combined && received_) {
+            trace("pen.ready", received_->pair->full->id);
+            accept_scores();
+        }
         shown_ = next_;
         current = wanted;
     }
@@ -703,7 +884,9 @@ void Controller::stage(Placements& places) {
 }
 
 std::optional<Request> Controller::submit(const std::string& panel) {
-    if (received_ || invalidated || current != wanted || !writable_ || !cursor_.live || pad_stopped_) return {};
+    if (received_ || invalidated || current != wanted || !writable_ || !cursor_.live || pad_stopped_ || blocked_)
+        return {};
+    if (bindings.combined && panel != bindings.pad) return {};
     const bool child = panel == bindings.evidence;
     if (!child && panel != bindings.pad) return {};
     auto& lane = child ? scores_ : full_;
@@ -714,6 +897,7 @@ std::optional<Request> Controller::submit(const std::string& panel) {
     Request request{std::move(*intent), std::make_shared<std::optional<bool>>()};
     intent.reset();
     lane = Flight{request, child ? work_ : Parent{}, cursor_.latest, {}};
+    lane->revision = revision_;
     return request;
 }
 
