@@ -621,7 +621,7 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     sess.close();
 }
 
-TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/step/resume, grace, control=false, items") {
+TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/step/resume, route loss, control=false, items") {
     std::mutex sel_mu;
     std::condition_variable sel_cv;
     std::optional<std::vector<int64_t>> last_sel;
@@ -631,7 +631,6 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
     serve_opts.script = "ctl_test";
     serve_opts.control = true;
     sess.serve(serve_opts);
-    sess.set_release_grace_ms(150);
 
     caliper::ParamOptions lr_opts;
     lr_opts.min = 0.001;
@@ -825,7 +824,7 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         }));
     }
 
-    // Pause, step(2), and disconnect auto-resume grace
+    // Pause, step(2), and controller reconnection
     {
         std::atomic<int> steps_done{0};
         std::atomic<bool> in_step{false};
@@ -920,8 +919,18 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         CHECK(caliper_test::controls_run_step(repaused) == *paused_step + 2);
         CHECK(steps_done.load(std::memory_order_acquire) == at_pause + 2);
 
-        // Disconnect viewer while paused -> auto-resumes after 150ms release grace
+        // A controller can reconnect while the server route retains the pause.
         viewer.close();
+        REQUIRE(viewer.connect(sess.stream_url()));
+        wire::Controls retained;
+        REQUIRE(viewer.wait_for<wire::Controls>(
+            &retained, [](const wire::Controls& c) {
+                return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED;
+            }));
+        CHECK(steps_done.load(std::memory_order_acquire) == at_pause + 2);
+        cp.request_id = 32;
+        cp.op = CALIPER_NET_OP_RESUME;
+        accept(cp);
         {
             std::unique_lock<std::mutex> lk(step_mu);
             step_cv.wait(lk, [&] { return steps_done.load(std::memory_order_acquire) > at_pause + 2; });

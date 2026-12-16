@@ -331,7 +331,6 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     torch::optim::SGD optimizer(model->parameters(), torch::optim::SGDOptions(0.01));
 
     caliper::Session sess;
-    sess.set_release_grace_ms(200);
     // One-line watch on model + optimizer (starts serve() automatically on sess!)
     caliper::WatchOptions watch_opts;
     watch_opts.rate_hz = 0.0;

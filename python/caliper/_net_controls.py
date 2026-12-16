@@ -30,7 +30,7 @@ What it does for the server:
 * at a pause, closes the network ring's open tick and moves its gathered
   series values on the training thread, waiting for their copies, and holds
   the CONTROLS that announces the pause until no connection has a snapshot or
-  series values left to send (at most ORDER_WAIT_S): on every connection the
+  series values left to send: on every connection the
   run state then follows the data of the step at which the run paused. A
   newer CONTROLS while one is held replaces it, and the hold ends when it is
   sent, so the run state never overtakes that data and later changes are not
@@ -41,8 +41,8 @@ of the controls stores a message and wakes the server's thread.
 """
 from __future__ import annotations
 
+import sys
 import threading
-import time
 import weakref
 from dataclasses import dataclass
 
@@ -55,8 +55,6 @@ __all__ = ["ControlsPort", "capabilities"]
 _CAPS = frozenset((_wire.CAP_CONTROLS, _wire.CAP_SELECTION, _wire.CAP_PROGRAMS,
                    _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS,
                    _wire.CAP_FINISHED_RUNS))
-ORDER_WAIT_S = _wire.ORDER_WAIT_MS / 1000    # the longest a pause's run state waits for data
-COPY_WAIT_S = 1.0                            # the longest a pause waits for the device's copies
 RECHECK_S = 0.002                            # how often a held run state looks again
 
 
@@ -126,7 +124,8 @@ class ControlsPort:
         self._scheduled = False                   # the Python sender: a flush is on its way
         self._after_data = False                  # the stored CONTROLS announces a pause
         self._held = None                         # the CONTROLS that waits for data to go out
-        self._held_until = 0.0
+        self._data_fence = None
+        self._held_notice = False
         self._recheck = False                     # the Python sender: a look again is on its way
         self._posts: list = []                    # (link or None, frame, capability) to send
         self._unsent: dict = {}                   # link -> the bytes of its posts not queued yet
@@ -140,7 +139,15 @@ class ControlsPort:
         with self._lock:
             self._controls_rev += 1
             self._controls = (meta, points_rev, self._controls_rev)
-            self._after_data = self._after_data or after_data
+            # Resume cancels the pending pause announcement, including its data hold.
+            if meta.get("run", {}).get("state") not in (_wire.RUN_PAUSED, _wire.RUN_FINISHED):
+                self._held = None
+                self._data_fence = None
+                if self.native:
+                    self.server.nio.reset_data_wait()
+                self._after_data = False
+            else:
+                self._after_data = self._after_data or after_data
         self._kick()
 
     def broadcast(self, type_, meta, after_data: bool = False) -> None:
@@ -358,8 +365,8 @@ class ControlsPort:
         """Send what the controls stored: CONTROLS and SELECTION to the
         attached peers that announced the capability, then the later replies.
         A CONTROLS that announces a pause, and any newer one, waits until no
-        connection has data left to send (see the module docstring), except
-        in the ``final`` flush of the server's close, which sends it at once."""
+        connection has data left to send (see the module docstring). A final
+        flush preserves this order too."""
         with self._lock:
             self._scheduled = False
             controls, self._controls = self._controls, None
@@ -368,7 +375,10 @@ class ControlsPort:
             posts, self._posts = self._posts, []
             if controls is not None and (self._after_data or self._held is not None):
                 if self._held is None:
-                    self._held_until = time.monotonic() + ORDER_WAIT_S
+                    self._held_notice = False
+                    self._data_fence = None
+                    if self.native:
+                        self.server.nio.reset_data_wait()
                 self._held, controls = controls, None
                 self._after_data = False
         if self._held is not None:
@@ -443,15 +453,22 @@ class ControlsPort:
 
     def _release(self, final: bool = False):
         """The held CONTROLS once the data sent before it has gone out (or the
-        wait is over, or the server closes), else None and a look again soon.
+        pause is cancelled), else None and a look again soon.
         The server's thread."""
         self.server.producer.pump_once()          # the paused step's data, published first
-        if not final and self._data_pending() and time.monotonic() < self._held_until:
+        if self._data_pending():
+            if not self._held_notice:
+                print("Waiting for data before pause. Press CTRL+C to quit.", file=sys.stderr)
+                self._held_notice = True
             if not self.native and not self._recheck:
                 self._recheck = True
                 self.server._loop.call_later(RECHECK_S, self._look_again)
             return None
-        held, self._held, self._held_until = self._held, None, 0.0
+        with self._lock:
+            held, self._held = self._held, None
+            self._data_fence = None
+            if self.native:
+                self.server.nio.reset_data_wait()
         return held
 
     def _look_again(self) -> None:
@@ -459,19 +476,25 @@ class ControlsPort:
         self.flush()
 
     def _data_pending(self) -> bool:
-        """A connection has a snapshot or series values it has not sent yet."""
-        if self.native:
-            return self.server.nio.data_pending()
-        p = self.server.producer
-        for ln in list(p.links):
-            if ln.closed:
-                continue
-            for s in list(ln.subs.values()):
-                if s.snap is not None:
+        """Earlier snapshots or series values remain on a connection."""
+        with self._lock:
+            if self.native:
+                return self.server.nio.data_pending(ordered=True)
+            p = self.server.producer
+            if self._data_fence is None:
+                self._data_fence = [
+                    (ln, n, sub, sub.snapshots_sent + (sub.snap is not None), sub.series,
+                     p.history(sub.series).total if sub.series is not None else 0)
+                    for ln in list(p.links) if not ln.closed for n, sub in list(ln.subs.items())
+                ]
+            for ln, n, sub, snapshot_end, series, end in self._data_fence:
+                if ln.closed or ln.subs.get(n) is not sub:
+                    continue
+                if sub.snap is not None and sub.snapshots_sent < snapshot_end:
                     return True
-                if s.series is not None and s.next < p.history(s.series).total:
+                if series is not None and sub.series is series and sub.next < end:
                     return True
-        return False
+            return False
 
     def detach(self) -> None:
         self.programs.close()
@@ -532,5 +555,28 @@ class ControlsPort:
         """On the training thread, before a pause waits and is announced: the
         open tick and the gathered series values go out, and their copies
         complete, so that the server's thread can send them first."""
-        if not self.server.closed:
-            self.server.ring.flush(timeout=COPY_WAIT_S)
+        if self.server.closed:
+            return
+        ctl = self.route.ctl
+        notice = False
+        # Close the tick and move gathered series values on their owner thread. Capture only copies
+        # already present. Later view calls do not extend the pause wait.
+        self.server.ring.flush(timeout=0)
+        ring = self.server.ring
+        with ring.lock:
+            copies = list(ring.pending)
+            copies += [c for st in list(ring.series.values()) for c in list(st.q) if hasattr(c, "ready")]
+        while not self.server.closed and any(not copy.ready() for copy in copies):
+            ctl._service()
+            with ctl.lock:
+                if (ctl.state not in (_controls.RUN_PAUSED, _controls.RUN_FINISHED)
+                        or not self.route.attached or not ctl.routes):
+                    return
+                from . import _managed
+                managed = _managed.current()
+                if managed is not None and managed.stopping:
+                    return
+                if not notice:
+                    print("Waiting for device copies. Press CTRL+C to quit.", file=sys.stderr)
+                    notice = True
+                ctl.cond.wait(_controls.WAIT_POLL_S)

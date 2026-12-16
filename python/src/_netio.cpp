@@ -138,7 +138,8 @@ NB_MODULE(_netio, m) {
         .def("enable_eval_full_occlude", &NetSender::enable_eval_full_occlude, nb::arg("enabled"), R())
         .def("enable_controls", &NetSender::enable_controls, nb::arg("allow"), R())
         .def("enable_audio", &NetSender::enable_audio, nb::arg("enabled"), R())
-        .def("data_pending", &NetSender::data_pending, R())
+        .def("data_pending", &NetSender::data_pending, nb::arg("ordered") = false, R())
+        .def("reset_data_wait", &NetSender::reset_data_wait, R())
         .def("queued", &NetSender::queued, R())
         .def("control_bytes", &NetSender::control_bytes, nb::arg("conn"), R())
         .def("sub_open", [](NetSender& self, ConnId c, uint32_t sub, std::string view, int64_t kind,

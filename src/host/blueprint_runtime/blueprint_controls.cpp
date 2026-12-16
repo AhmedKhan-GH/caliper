@@ -350,7 +350,7 @@ bool draw_button_component(const blueprint::Control& c, const blueprint::Control
     const cb::RunState st = host.run ? host.run->state() : cb::RunState{};
     std::string why = why_disabled(host, st);
     const std::string label = blueprint_button_label(c, st);
-    const bool pause = st.state != "paused";
+    const bool pause = st.state != "paused" && st.state != "pausing";
     std::string bind_kind;
     std::string bind_name;
     if (t.kind == blueprint::ControlTarget::Kind::action) {
@@ -417,7 +417,7 @@ std::string blueprint_run_control_disabled_reason(const BlueprintLiveHost& host,
 
 std::string blueprint_button_label(const caliper_builder::blueprint::Control& control, const caliper_builder::RunState& state) {
     const blueprint::ControlTarget t = target_of(control.bind);
-    if (t.kind == blueprint::ControlTarget::Kind::run_pause) return state.state != "paused" ? "Pause" : "Resume";
+    if (t.kind == blueprint::ControlTarget::Kind::run_pause) return state.state == "pausing" ? "Stop" : state.state != "paused" ? "Pause" : "Resume";
     std::string label = control.title.value_or(control.id);
     if (t.kind != blueprint::ControlTarget::Kind::action) return label;
     const cb::RunAction* a = state.attached ? find_action(state, t.name) : nullptr;

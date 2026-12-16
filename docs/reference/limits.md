@@ -60,8 +60,6 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `wire_action_wait_ms` | `600000` | None | Maximum wait in milliseconds for a queued run control action to start. | Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
 | `wire_details_timeout_ms` | `2000` | None | Maximum wait in milliseconds for a script selection-details callback. | Caliper Net wire protocol 3.1 selection specification in docs/reference/wire-protocol.md. |
 | `wire_reply_wait_ms` | `60000` | None | Maximum wait in milliseconds before a hub answers an unanswered CONTROL request with timeout. | Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_release_grace_ms` | `10000` | None | Grace period in milliseconds before a paused run with no controller resumes automatically. | Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
-| `wire_order_wait_ms` | `2000` | None | Maximum time in milliseconds that a producer waits for data before it sends a pause. The hub has no such limit. | Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md. |
 | `wire_recording_linger_ms` | `600000` | None | Duration in milliseconds that an opened recording remains listed after its last viewer leaves. | Caliper Net wire protocol 3.2 recordings specification in docs/reference/wire-protocol-3-2.md. |
 | `live_attach_window_ns` | `1000000000` | None | Heartbeat age threshold in nanoseconds for shared-memory live viewer attachment. | Shared-memory live protocol v2 definition in include/caliper/live.h. |
 | `acp_cancel_timeout_ms` | `10000` | None | Wait in milliseconds after session/cancel before AcpClient synthesizes turn end. | Bounded cancellation teardown wait documented in design/widget-agent.md. |
@@ -115,7 +113,6 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `py_net_reconnect_backoff` | exponential_backoff (base=500 ms, cap=30 s) | None | Exponential reconnect backoff for the native producer hub link in Caliper Py. | Starts at 500 ms and doubles up to 30 s to match `docs/python/stream-links.md`. |
 | `py_flush_timeout_s` | `5.0` | None | Default maximum wait in seconds for `caliper.flush()` to deliver pending snapshots. | Public docstring default in `python/caliper/__init__.py` and `python/caliper/_ring.py` for synchronous flush calls. |
 | `py_close_flush_timeout_s` | `1.0` | None | Maximum flush wait in seconds during route shutdown in Caliper Py. | Bounds pending snapshot drain on close across live, window, and network routes. |
-| `py_pause_copy_wait_s` | `1.0` | None | Maximum wait in seconds for device copies to finish at a run pause. | Hang guard in `python/caliper/_net_controls.py` before the paused control state broadcasts. |
 | `py_net_close_final_s` | `0.5` | None | Maximum drain wait in seconds for final control frames during server shutdown. | Chosen teardown grace in `python/caliper/_net.py` so final replies leave before close. |
 | `py_net_shutdown_wait_s` | `2.0` | None | Maximum shutdown join wait in seconds for network sender threads in Caliper Py. | Hang guard in `python/caliper/_net_native.py` and `python/caliper/_net.py` so a stuck peer cannot block process exit. |
 | `py_netio_close_flush_ms` | `1000` | None | Maximum wait in milliseconds for outbound close frames on native hub teardown. | Hang guard in `python/src/_netio.cpp` so the goodbye and close frames flush briefly on shutdown. |
@@ -720,6 +717,9 @@ Retired limits record former fixed caps and name the active rule that replaces e
 
 | Limit | Class | Replacement | Summary | Source |
 |---|---|---|---|---|
+| `wire_release_grace_ms` | `wait` | `pause_route_lifetime` | Former pause release deadline after controller absence. | A transport route now holds a pause until explicit resume or route removal. |
+| `wire_order_wait_ms` | `wait` | `pause_data_order` | Former deadline before a producer sent a pause without its earlier data. | Earlier snapshots and series data now precede pause, with cancellation through resume. |
+| `py_pause_copy_wait_s` | `wait` | `pause_device_copy_completion` | Former device copy deadline at a run pause. | Earlier device copies now complete before pause. Resume cancels the wait and the ring retains the copies. |
 | `retired_query_max_rows` | `result_cap` | `workspace_query_paging` | Former fixed 100,000-row ceiling on workspace SQL queries. | Replaced by zero-based cursor paging and total_rows in Db::query and data.query. |
 | `retired_interp_fixed_40gb_cap` | `memory_budget` | `py_interp_memory_budget` | Former fixed 40 GB ceiling, 8 GB reserve, and 20 percent free stop in MemoryGuard. | Replaced by GPU working-set queries, physical RAM share, and the OS memory-pressure monitor. |
 | `retired_program_tensor_shape_cap` | `memory_budget` | `py_program_input_device_bound` | Former 4-axis and 1,000,000-element cap on GPU program tensor outputs in Caliper Py. | Replaced by positive integer shapes bounded by GPU adapter storage limits and declared memory. |

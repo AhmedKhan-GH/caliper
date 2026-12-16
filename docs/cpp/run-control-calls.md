@@ -23,7 +23,7 @@ void Session::set_release_grace_ms(int ms);
 - `resume()` clears a scheduled or active pause and wakes a thread blocked inside `step()`.
 - `paused()` returns `true` in both the `RUN_PAUSING` and `RUN_PAUSED` states.
 - `current_step()` returns the last recorded step counter (`0` before the first `step()`).
-- `Session::set_release_grace_ms(ms)` sets the disconnect grace timer in milliseconds (clamped at `0`, default `10000` ms).
+- `Session::set_release_grace_ms(ms)` remains available for source compatibility. It has no effect. A route holds a pause until resume or route removal.
 
 ## `param` and `ParamHandle<T>`
 

@@ -344,6 +344,8 @@ TEST_CASE("blueprint controls: action buttons show plain labels and their curren
           "save");
     blueprint::Control pause = make("pause", blueprint::ControlKind::button, "run:pause");
     CHECK(caliper_host::blueprint_button_label(pause, st) == "Pause");
+    st.state = "pausing";
+    CHECK(caliper_host::blueprint_button_label(pause, st) == "Stop");
     st.state = "paused";
     CHECK(caliper_host::blueprint_button_label(pause, st) == "Resume");
 }

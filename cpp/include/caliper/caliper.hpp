@@ -629,6 +629,7 @@ public:
     bool paused() const;
     int64_t current_step() const;
     void step(std::optional<int64_t> step_number = std::nullopt);
+    // Legacy compatibility call. A route holds a pause without an elapsed release limit.
     void set_release_grace_ms(int ms);
 
 private:

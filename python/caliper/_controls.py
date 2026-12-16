@@ -26,6 +26,7 @@ from contextlib import contextmanager
 import heapq
 import itertools
 import numbers
+import sys
 import threading
 import time
 import warnings
@@ -126,7 +127,6 @@ __all__ = [
 
 ACTION_WAIT_S = 600.0                  # CALIPER_NET_ACTION_WAIT_MS
 DETAILS_TIMEOUT_S = 2.0                # CALIPER_NET_DETAILS_TIMEOUT_MS
-RELEASE_GRACE_S = 10.0
 WAIT_POLL_S = 0.1
 STEPS_REPORT_S = 0.1
 RUN_REPORT_S = 1.0
@@ -433,7 +433,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             self._held_announced = False         # each held state announces itself after its data
         from . import _programs
 
-        absent_since = None
+        controller_notice = False
         try:
             # A program that already ran at the held step keeps its output: a pause in the hold of a
             # paced run comes after the step's programs ran.
@@ -444,12 +444,15 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             # announced, so that a reader that sees the paused state reads the held step's output.
             self._held_programs(programs, held_state, finished_run)
             for hook in list(self.wait_hooks):
-                try:
-                    hook()
-                except Exception:
-                    _log.debug("a wait hook failed", exc_info=True)
+                hook()
             with self.lock:
-                self._held_announced = True
+                abandoned = (self.state != held_state or (finished_run is None and not self.routes)
+                             or (finished_run is not None and finished_run.stopping))
+                if not abandoned:
+                    self._held_announced = True
+            if abandoned:
+                self._release()
+                return
             self._publish(after_data=True)
             while True:
                 self._service()
@@ -462,15 +465,12 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                         return
                     routes = list(self.routes)
                 if finished_run is None:
-                    count = sum(r._controllers() for r in routes)
-                    now = time.monotonic()
-                    if count > 0:
-                        absent_since = None
-                    elif not routes or (absent_since is not None and now - absent_since >= RELEASE_GRACE_S):
+                    if not routes:
                         self._release()
                         return
-                    elif absent_since is None:
-                        absent_since = now
+                    if not any(r._controllers() for r in routes) and not controller_notice:
+                        print("Waiting for a controller. Press CTRL+C to quit.", file=sys.stderr)
+                        controller_notice = True
                 with self.lock:
                     if self.state != held_state:
                         return
@@ -555,10 +555,6 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                           "no viewer could resume the run; it goes on", RuntimeWarning,
                           stacklevel=3)
             return False
-        if sum(r._controllers() for r in routes) == 0:
-            warnings.warn(f"caliper.pause(): no connection may control the run now; it "
-                          f"resumes after {RELEASE_GRACE_S:g} s unless one connects",
-                          RuntimeWarning, stacklevel=3)
         with self.lock:
             if self.state in (RUN_NONE, RUN_RUNNING, RUN_STEPPING):
                 self.state = RUN_PAUSING

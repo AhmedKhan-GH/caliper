@@ -248,6 +248,7 @@ typename Map::iterator find_evictable_interpretation(Map& interpretations) {
 // CONTROLS from one step to the next. Paused and finished runs stand at the reported step.
 std::string run_state_text(const Controls& c) {
     const std::string& st = c.run_state;
+    if (st == CALIPER_NET_RUN_PAUSING) return "Waiting for data before pause.";
     if (st == CALIPER_NET_RUN_NONE) return "no checkpoint yet";
     if (st == CALIPER_NET_RUN_STEPPING) return "stepping, " + std::to_string(c.steps_left) + " left";
     if ((st == CALIPER_NET_RUN_PAUSED || st == CALIPER_NET_RUN_FINISHED) && c.has_step)
@@ -417,6 +418,11 @@ void RunControls::sync_interpretation_session(Source* src) {
     const int32_t pid = src ? src->producer_pid() : 0;
     const uint64_t connection = src ? src->control_connection() : 0;
     if (connection != interpretation_connection_) {
+        if (pause_stop_request_) {
+            ops_.erase(pause_stop_request_);
+            pause_stop_request_ = 0;
+            notice_ = Result{"The run connection closed.", true, now_ns_};
+        }
         for (auto& pair : interpretations_) {
             auto& reply = pair.second.second;
             if (const auto watch = reply.watch.lock(); watch && reply.status == CALIPER_NET_STATUS_QUEUED)
@@ -433,6 +439,9 @@ void RunControls::sync_interpretation_session(Source* src) {
         text_edits_.clear();
         param_errors_.clear();
         locals_.clear();
+        if (pause_stop_request_) ops_.erase(pause_stop_request_);
+        pause_stop_request_ = 0;
+        notice_ = {};
         have_ = false;
         controls_ = Controls{};
         ++text_epoch_;
@@ -446,6 +455,11 @@ void RunControls::sync_interpretation_session(Source* src) {
     interpretation_pid_ = pid;
     if (src && !src->producer_alive()) {
         for (const auto& reply : src->take_control_replies()) on_reply(reply);
+        if (pause_stop_request_) {
+            ops_.erase(pause_stop_request_);
+            pause_stop_request_ = 0;
+            notice_ = Result{"The run connection closed.", true, now_ns_};
+        }
         for (auto& [id, entry] : interpretations_) {
             auto& reply = entry.second;
             if (reply.status != CALIPER_NET_STATUS_QUEUED) continue;
@@ -460,9 +474,9 @@ void RunControls::sync_interpretation_session(Source* src) {
 }
 
 void RunControls::update(Source* src, uint64_t now_ns) {
+    now_ns_ = now_ns;
     sync_interpretation_session(src);
     src_ = src;
-    now_ns_ = now_ns;
     if (!src) {
         if (have_ || !locals_.empty()) log_.push_back("controls gone: not attached");
         have_ = false;
@@ -617,7 +631,13 @@ bool RunControls::pause() {
 
 bool RunControls::resume() {
     const uint32_t id = send(CALIPER_NET_OP_RESUME, "", Json(), 0);
-    if (id) ops_[id] = CALIPER_NET_OP_RESUME;
+    if (id) {
+        ops_[id] = CALIPER_NET_OP_RESUME;
+        if (controls_.run_state == CALIPER_NET_RUN_PAUSING) {
+            pause_stop_request_ = id;
+            notice_ = Result{"Stop requested.", false, now_ns_};
+        }
+    }
     return id != 0;
 }
 
@@ -904,6 +924,10 @@ void RunControls::on_reply(const ControlReply& r) {
     const std::string op = it != ops_.end() ? it->second : r.op;
     if (it != ops_.end()) ops_.erase(it);
     if (r.status == CALIPER_NET_STATUS_ERROR) refuse(op, reply_error(r));
+    if (pause_stop_request_ && r.request_id == pause_stop_request_ && r.status != CALIPER_NET_STATUS_QUEUED) {
+        pause_stop_request_ = 0;
+        if (r.status == CALIPER_NET_STATUS_OK) notice_ = Result{"Stopped.", false, now_ns_};
+    }
 }
 
 Json RunControls::shown_value(const ControlParam& p) const {
@@ -994,13 +1018,13 @@ void draw_run_bar(RunControls& rc, const ControlsLook& look, float width) {
     coloured(look.secondary, g_state_text.c_str());
     ImGui::SameLine(0.0f, st.ItemSpacing.x * 2.0f);
     const bool paused = c.run_state == CALIPER_NET_RUN_PAUSED;
-    if (paused) {
+    const bool pausing = c.run_state == CALIPER_NET_RUN_PAUSING;
+    if (paused || pausing) {
         const std::string why = rc.why_not(CALIPER_NET_OP_RESUME);
-        if (look_button(look, "Resume", why.empty(), why.c_str())) rc.resume();
+        if (look_button(look, pausing ? "Stop" : "Resume", why.empty(), why.c_str())) rc.resume();
         remember("resume");
     } else {
         std::string why = rc.why_not(CALIPER_NET_OP_PAUSE);
-        if (why.empty() && c.run_state == CALIPER_NET_RUN_PAUSING) why = "the script pauses at its next checkpoint";
         if (look_button(look, "Pause", why.empty(), why.c_str())) rc.pause();
         remember("pause");
     }
@@ -1070,7 +1094,7 @@ void draw_run_bar(RunControls& rc, const ControlsLook& look, float width) {
     const RunControls::Result& n = rc.notice();
     const std::string off = rc.why_not(CALIPER_NET_OP_SET);
     if (!off.empty()) note = "controls off: " + off;
-    if (!n.text.empty() && rc.now_ns() - n.at_ns < kNoticeShowNs) {
+    if (!n.text.empty() && (n.text == "Stop requested." || rc.now_ns() - n.at_ns < kNoticeShowNs)) {
         note = n.text;
         note_c = look.text;
     }

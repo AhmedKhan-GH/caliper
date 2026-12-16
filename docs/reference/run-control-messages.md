@@ -18,7 +18,7 @@ A script opts in when it calls a checkpoint in its training loop, once per step,
 2. It runs the queued actions one at a time, in the order the producer accepted them.
 3. It waits, when the run pauses here. While it waits, it sets parameter values and runs actions as they arrive, until a `resume` or a `step` releases it.
 
-A waiting checkpoint stays interruptible, so the person who runs the script can still stop it, for example with Ctrl-C or the interrupt of a notebook. After such an interrupt, the run is no longer paused. A paused run also resumes when its server closes, or when no connection that may control it has been open for 10 seconds (`CALIPER_NET_RELEASE_GRACE_MS`). This leaves a viewer time to reload its page.
+A waiting checkpoint stays interruptible, so the person who runs the script can still stop it, for example with Ctrl-C or the interrupt of a notebook. After such an interrupt, the run is no longer paused. A pause also ends when its last transport route closes. Controller absence does not release a pause while a route remains. A viewer can reconnect and resume the run. No elapsed limit applies.
 
 ### Pause, Resume and Step
 
@@ -39,11 +39,15 @@ The CONTROLS that reports a run as `paused` follows the data of the step at whic
 
 1. The checkpoint runs the GPU programs that are due at the held step. Until then, the run reads `pausing`.
 2. Before its checkpoint waits, the producer sends the snapshots and series values that the view calls of the run took, and the output of those programs.
-3. It sends that CONTROLS when none of its connections has such data left to send, or after `CALIPER_NET_ORDER_WAIT_MS` (2 seconds).
+3. It sends that CONTROLS after its earlier snapshots and series values leave the producer. Later series values do not extend the wait.
 
-Thus when a viewer reads `paused` on a connection, every SERIES message of the step at which the run stopped has already arrived on it. The last SNAPSHOT of each view that the viewer subscribes to there has also arrived, and so has the output of each GPU program at the held step. A program that already ran at that step, as in the hold of a paced run, keeps its output and does not run again. The exception is sending that took longer than 2 seconds, as it can for a viewer that has stopped reading.
+Thus when a viewer reads `paused` on a connection, every SERIES message of the step at which the run stopped has already arrived on it. The last SNAPSHOT of each view that the viewer subscribes to there has also arrived, and so has the output of each GPU program at the held step. A program that already ran at that step, as in the hold of a paced run, keeps its output and does not run again. This order also applies to the final control flush.
 
 The run reports `paused` without the output of a program of the held step in three cases. The first case is when no connection that may control the run is attached, because the programs run at a held step only for such a connection. The second case is a program that cannot run at the held step: its input has no tensor yet, it raises, or the native pass does not run it. When a try raises, every program that is due at the held step counts as tried, also a program that the try did not reach, and the output of those programs comes after `paused`. The third case is a program whose input a pending request would produce: when the GPU is idle, that input counts as waiting, and the output of the program comes after `paused`. The run tries such programs again while it waits. The resources of a piece can also arrive after `paused` when the backlog of a link to the piece is full.
+
+The viewer shows “Waiting for data before pause.” in its status line while the run reads `pausing`. Its **Stop** sends `resume` through the existing controls. The viewer shows “Stop requested.” until the producer confirms the result, then “Stopped.” Device copies stay owned by the ring until they complete, even after cancellation.
+
+The producer reports “Waiting for device copies.” or “Waiting for a controller.” on its terminal status stream when that wait starts. Each terminal notice includes “Press CTRL+C to quit”. These notices do not use the protocol output stream.
 
 A hub sends a run state to each viewer after the data it received before that state for that viewer. The hub has no time limit for this wait. If a newer snapshot replaces a pending snapshot, the hub sends the newer snapshot before the run state. A snapshot too large for a custom queue stays pending until a replacement or cancellation. Later series values do not extend the wait. This order does not apply to resources or scene updates. The hub can send a CONTROL_REPLY, a SELECTION or a VIEWS message while the run state waits.
 

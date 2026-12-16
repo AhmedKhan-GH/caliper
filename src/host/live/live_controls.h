@@ -205,6 +205,7 @@ private:
     std::map<uint32_t, std::string> ops_;      // pause/resume/step request -> op
     std::map<std::string, Result> results_;
     Result notice_;
+    uint32_t pause_stop_request_ = 0;
     uint64_t sel_version_ = 0;
     std::vector<LinkedSelection> selections_;
     std::string details_space_;

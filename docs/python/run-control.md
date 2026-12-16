@@ -51,7 +51,7 @@ stateDiagram-v2
     no_checkpoint --> running : first step()
     running --> pausing : Pause or pause()
     pausing --> paused : held step's programs ran
-    paused --> running : Resume or 10 s grace
+    paused --> running : Resume or last route loss
     paused --> stepping : Step N
     stepping --> pausing : N reaches 0
     paused --> [*] : caliper.stop or interrupt
@@ -67,7 +67,9 @@ stateDiagram-v2
 - **`stepping` (`RUN_STEPPING`):** A viewer requested `N` single steps, and each checkpoint decrements `steps_left` and returns to `pausing` at zero.
 - **`finished` (`RUN_FINISHED`)** keeps the final managed model available until the person stops the run or closes the app.
 
-A paused script never deadlocks permanently if all controlling viewers disappear. If no connection with control permission stays attached for 10 seconds, `caliper.step()` automatically releases the pause so training resumes. Closing the server or sending `KeyboardInterrupt` also ends the wait immediately.
+A route holds a pause when all controllers disconnect. A controller can reconnect and resume the run. The pause ends on explicit resume, loss of the last route, or `KeyboardInterrupt`. No elapsed limit applies.
+
+The viewer shows “Waiting for data before pause.” with **Stop** while data waits. Stop sends `resume` and shows “Stop requested.” until its reply, then “Stopped.” The producer reports device copy and controller waits on the terminal status stream, with “Press CTRL+C to quit”. The ring retains unfinished device copies after cancellation.
 
 In managed runs launched by Caliper App (`CALIPER_RUN_DIR` set), `caliper.watch()` registers the `caliper.checkpoint` and `caliper.stop` actions automatically. Invoking `caliper.stop` flushes pending frames, closes the stream server cleanly, and raises `SystemExit(0)` at the next checkpoint before weights change.
 

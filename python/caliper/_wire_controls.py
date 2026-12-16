@@ -72,8 +72,8 @@ MAX_DETAIL_FIELDS = 16
 DETAIL_TEXT_MAX = 256
 DETAILS_TIMEOUT_MS = 2000
 REPLY_WAIT_MS = 60_000
-RELEASE_GRACE_MS = 10_000
-ORDER_WAIT_MS = 2000
+RELEASE_GRACE_MS = 10_000  # Legacy constant. A route holds a pause without a deadline.
+ORDER_WAIT_MS = 2000      # Legacy constant. Earlier data precedes pause without a deadline.
 
 
 def _fits_type(p: dict, v) -> bool:

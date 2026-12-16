@@ -479,31 +479,6 @@ def test_close_releases_a_paused_run(make_server, ctl):
     run(go())
 
 
-def test_close_sends_a_held_run_state_before_bye(make_server, ctl, monkeypatch):
-    """The run state of a pause waits for the data of its step, here data that never goes out.
-    A close in that wait still sends it, before BYE and the close code 1001."""
-    from caliper import _net_controls
-    s = make_server()
-    monkeypatch.setattr(_net_controls.ControlsPort, "_data_pending", lambda self: True)
-
-    async def go():
-        async with Viewer(s) as v:
-            with Loop():
-                await v.state(lambda m: m.run["state"] == "running")
-                await v.control("pause")
-                await until(s.producer.controls.holding)
-                closing = asyncio.get_running_loop().run_in_executor(None, s.close)
-                bye = await v.expect(w.Bye)
-                await closing
-                await v.ws.wait_closed()
-                paused = [m for m in v.seen if isinstance(m, w.Controls)
-                          and m.run["state"] == "paused"]
-                assert paused and v.seen.index(paused[-1]) < v.seen.index(bye)
-                assert v.ws.close_code == w.CLOSE_GOING_AWAY
-    run(go())
-
-
-
 def test_close_leaves_the_controls_to_a_pump_thread_that_still_runs(monkeypatch):
     """The native sender's close flushes the controls only after its pump thread ended: a pump
     thread that did not end within PUMP_END_S flushes them itself, and two flushes at once
@@ -1264,7 +1239,8 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
     )
     port = _net_controls.ControlsPort(server, allow=True, native=False)
     try:
-        port._data_pending = lambda: True
+        sub = types.SimpleNamespace(snap=object(), snapshots_sent=0, series=None, next=0)
+        link.subs[1] = sub
         meta = {
             "run": {"state": C.RUN_PAUSED, "step": 1},
             "params": [],
@@ -1277,7 +1253,12 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
         assert len(link.pushed) == 0
         assert getattr(link, "_iv_points_rev", None) is None
 
-        port._data_pending = lambda: False
+        # Closing cannot announce a pause before the snapshot either.
+        port.flush(final=True)
+        assert port.holding() and not link.pushed
+        # The first snapshot leaves. A later snapshot does not extend this pause's boundary.
+        sub.snapshots_sent += 1
+        sub.snap = object()
         port.flush(final=False)
         assert not port.holding()
         assert len(link.pushed) == 1
@@ -1289,6 +1270,15 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
         port.flush(final=False)
         assert len(link.pushed) == 2
         assert "points" not in w.decode_frame(link.pushed[1]).meta["interventions"]
+
+        # Stop uses resume. It cancels an unsent pause even if more data remains.
+        port.broadcast_controls(meta, after_data=True, points_rev=1)
+        port.flush()
+        assert port.holding()
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_RUNNING, "step": 1}})
+        port.flush()
+        assert not port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_RUNNING
     finally:
         port.detach()
 
@@ -1394,3 +1384,59 @@ def test_controls_port_coalesced_points_preserved_before_drain():
         assert getattr(link, "_iv_points_rev", None) == 1
     finally:
         port.detach()
+
+
+def test_pause_device_copy_wait_completes_or_cancels(ctl):
+    from types import SimpleNamespace
+    from caliper import _net_controls
+
+    for release in ("complete", "resume", "detach"):
+        queried = threading.Event()
+        ready = threading.Event()
+        done = threading.Event()
+
+        class Copy:
+            def ready(self):
+                queried.set()
+                return ready.is_set()
+
+        copy = Copy()
+        ring = SimpleNamespace(lock=threading.Lock(), pending=[copy], series={}, flush=lambda **kw: 1)
+        producer = SimpleNamespace(links=[])
+        loop = SimpleNamespace(call_soon_threadsafe=lambda fn: None)
+        server = SimpleNamespace(closed=False, ring=ring, producer=producer, _loop=loop)
+        port = _net_controls.ControlsPort(server, allow=True, native=False)
+        with ctl.lock:
+            ctl.state = C.RUN_PAUSED
+        errors = []
+
+        def wait_copy():
+            try:
+                port._before_wait()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=wait_copy)
+        worker.start()
+        try:
+            queried.wait()
+            assert not done.is_set()
+            if release == "complete":
+                ready.set()
+            elif release == "resume":
+                ctl._release()
+            else:
+                port.route.detach()
+            with ctl.lock:
+                ctl.cond.notify_all()
+            done.wait()
+            assert not errors
+            assert ring.pending == [copy]  # Cancellation never frees an unfinished device copy.
+        finally:
+            ready.set()
+            with ctl.lock:
+                ctl.cond.notify_all()
+            worker.join()
+            port.detach()

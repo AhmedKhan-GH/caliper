@@ -431,8 +431,31 @@ Json NetSender::without_audio(const Json& views) {
     return out;
 }
 
-bool NetSender::data_pending() {
+bool NetSender::data_pending(bool ordered) {
     std::lock_guard<std::mutex> g(mu_);
+    if (ordered) {
+        if (!data_wait_) {
+            data_wait_.emplace();
+            for (const auto& [id, l] : links_) {
+                if (l.closing) continue;
+                for (const auto& [n, sub] : l.subs) {
+                    auto history = histories_.find(sub.view);
+                    const uint64_t end = sub.series && history != histories_.end() ? history->second.total : 0;
+                    data_wait_->emplace(std::make_pair(id, n),
+                                        DataWait{sub.view, sub.snapshots_sent + (sub.snap ? 1 : 0), end});
+                }
+            }
+        }
+        for (const auto& [key, target] : *data_wait_) {
+            auto link = links_.find(key.first);
+            if (link == links_.end() || link->second.closing) continue;
+            auto sub = link->second.subs.find(key.second);
+            if (sub == link->second.subs.end() || sub->second.view != target.view) continue;
+            if (sub->second.snap && sub->second.snapshots_sent < target.snapshot_end) return true;
+            if (sub->second.series && sub->second.next < target.series_end) return true;
+        }
+        return false;
+    }
     for (const auto& [id, l] : links_) {
         if (l.closing) continue;
         for (const auto& [n, sub] : l.subs) {
@@ -443,6 +466,11 @@ bool NetSender::data_pending() {
         }
     }
     return false;
+}
+
+void NetSender::reset_data_wait() {
+    std::lock_guard<std::mutex> g(mu_);
+    data_wait_.reset();
 }
 
 int NetSender::controllers_count() {
@@ -1082,6 +1110,7 @@ void NetSender::drop_sub(Link& l, uint32_t sub) {
             if (g->second.members.empty()) groups_.erase(g);
         }
     }
+    if (data_wait_) data_wait_->erase({l.id, sub});
     l.subs.erase(it);
 }
 
@@ -1586,6 +1615,7 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final, bool& requir
             m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, sn->stamp, sizeof sn->stamp);
         required = l.cap_eval_full_occlude && !best->eval_id.empty();
         if (SharedBytes f = encode_message(m)) {
+            ++best->snapshots_sent;
             if (required) eval_id = std::move(best->eval_id);
             return f;
         }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <future>
 #include <set>
 #include <stdexcept>
@@ -149,9 +150,8 @@ void ControlsState::set_hooks(ControlsTransportHooks hooks) {
     hooks_ = std::move(hooks);
 }
 
-void ControlsState::set_release_grace_ms(int ms) {
-    std::lock_guard<std::mutex> lk(mu_);
-    release_grace_ms_ = std::max(0, ms);
+void ControlsState::set_release_grace_ms(int) {
+    // Kept for source compatibility. A route holds the pause until explicit resume or close.
 }
 
 void ControlsState::notify_shutdown() {
@@ -871,67 +871,57 @@ void ControlsState::service_work() {
 }
 
 void ControlsState::wait_while_paused() {
-    std::function<bool()> data_pending_fn;
+    bool announced = false;
+    bool data_notice = false;
+    bool controller_notice = false;
+    std::function<void()> data_wait_done;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (state_ != CALIPER_NET_RUN_PAUSING || shutting_down_) return;
-        state_ = CALIPER_NET_RUN_PAUSED;
-        data_pending_fn = hooks_.data_pending;
+        data_wait_done = hooks_.data_wait_done;
     }
-    // Wait briefly for in-flight snapshot/series data before announcing paused.
-    if (data_pending_fn) {
-        const auto deadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(CALIPER_NET_ORDER_WAIT_MS);
-        while (data_pending_fn() && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(kControlsOrderPollMs));
-        }
-    }
-    broadcast_controls();
-
-    std::optional<std::chrono::steady_clock::time_point> absent_since;
+    struct DataWaitGuard {
+        std::function<void()> done;
+        ~DataWaitGuard() { if (done) done(); }
+    } data_wait{data_wait_done};
     for (;;) {
         service_work();
-        std::function<bool()> has_transport_fn;
-        std::function<int()> controllers_count_fn;
+        ControlsTransportHooks hooks;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            if (state_ != CALIPER_NET_RUN_PAUSED || shutting_down_) return;
-            has_transport_fn = hooks_.has_transport;
-            controllers_count_fn = hooks_.controllers_count;
+            if ((state_ != CALIPER_NET_RUN_PAUSING && state_ != CALIPER_NET_RUN_PAUSED) || shutting_down_) return;
+            hooks = hooks_;
         }
-        const bool has_net = has_transport_fn && has_transport_fn();
-        const int controllers = (has_net && controllers_count_fn) ? controllers_count_fn() : 0;
-        const auto now = std::chrono::steady_clock::now();
-        if (controllers > 0) {
-            absent_since.reset();
-        } else {
-            if (!has_net) {
-                resume();
-                return;
-            }
-            if (!absent_since.has_value()) {
-                absent_since = now;
+        // A listening server or hub route can accept a controller again. Only its removal releases the pause.
+        if (!hooks.has_transport || !hooks.has_transport()) {
+            resume();
+            return;
+        }
+        if (!announced) {
+            if (hooks.data_pending && hooks.data_pending()) {
+                if (!data_notice) {
+                    std::fputs("Waiting for data before pause. Press CTRL+C to quit.\n", stderr);
+                    data_notice = true;
+                }
             } else {
-                const auto elapsed_ms =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *absent_since).count();
-                int grace = 0;
                 {
                     std::lock_guard<std::mutex> lk(mu_);
-                    grace = release_grace_ms_;
+                    if (state_ != CALIPER_NET_RUN_PAUSING || shutting_down_) return;
+                    state_ = CALIPER_NET_RUN_PAUSED;
                 }
-                if (elapsed_ms >= grace) {
-                    resume();
-                    return;
-                }
+                broadcast_controls();
+                announced = true;
             }
         }
+        if ((!hooks.controllers_count || hooks.controllers_count() == 0) && !controller_notice) {
+            std::fputs("Waiting for a controller. Press CTRL+C to quit.\n", stderr);
+            controller_notice = true;
+        }
         std::unique_lock<std::mutex> lk(mu_);
-        if (state_ != CALIPER_NET_RUN_PAUSED || shutting_down_) return;
+        const auto held_state = announced ? CALIPER_NET_RUN_PAUSED : CALIPER_NET_RUN_PAUSING;
+        if (state_ != held_state || shutting_down_) return;
         if (pending_count_ == 0 && action_queue_.empty()) {
-            cv_.wait_for(lk, std::chrono::milliseconds(kControlsPausePollMs), [&] {
-                return state_ != CALIPER_NET_RUN_PAUSED || shutting_down_ || pending_count_ > 0 ||
-                       !action_queue_.empty();
-            });
+            // Poll device and transport progress without imposing a deadline. Resume and close wake this wait.
+            cv_.wait_for(lk, std::chrono::milliseconds(announced ? kControlsPausePollMs : kControlsOrderPollMs));
         }
     }
 }
