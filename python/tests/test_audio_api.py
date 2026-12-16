@@ -404,6 +404,11 @@ def test_e2e_wire_32_round_trip_gating_and_errors(isolated_env, monkeypatch, net
             # 1. Peer WITH "audio" and "timelines" capability sees kind 9 view and receives bit-exact PCM.
             async with _AudioClient(s.stream_url, [w.CAP_AUDIO, w.CAP_TIMELINES]) as audio_peer:
                 assert w.CAP_AUDIO in audio_peer.welcome.capabilities
+                # The hub can answer the attach before the producer's VIEWS with this view
+                # reaches it. A later VIEWS then names the view.
+                if not any(v["name"] == "speech_audio" for v in audio_peer.views):
+                    await audio_peer.expect(
+                        w.Views, pred=lambda m: any(v["name"] == "speech_audio" for v in m.views))
                 entry = next(v for v in audio_peer.views if v["name"] == "speech_audio")
                 assert entry["kind"] == int(w.Kind.AUDIO) == 9
                 assert entry["sample_rate"] == 16000
