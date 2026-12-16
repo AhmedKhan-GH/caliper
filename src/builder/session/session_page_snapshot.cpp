@@ -417,10 +417,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     m.u64(page_live);
     std::vector<std::int64_t> kept = history.kept_steps();
     m.u64(kept.size());
-    if (!kept.empty()) {
-        m.i64(kept.front());
-        m.i64(kept.back());
-    }
+    for (const std::int64_t step : kept) m.i64(step);
     const std::string run = history.run();
     m.str(run);
     std::vector<SnapshotResource> resources;
@@ -483,6 +480,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         m.str(n.command);
         m.str(n.error.code);
         m.str(n.error.message);
+        m.str(n.error.where);
     }
     Mix probe = m;
     std::vector<std::uint64_t> generations;

@@ -12,6 +12,7 @@
 #include <doctest/doctest.h>
 
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 
 #include "helpers.h"
@@ -59,6 +60,26 @@ struct Fixture {
         ok(*s, "blueprint.new");
         ok(*s, "blueprint.set_text", {{"text", kInstrument}});
         ok(*s, "instrument.save", {{"id", "run42"}});
+    }
+    void add_points_programs(std::initializer_list<const char*> ids) {
+        blueprint::ParseResult parsed = blueprint::parse_toml(kInstrument);
+        REQUIRE(parsed.ok());
+        blueprint::Panel world;
+        world.id = "world";
+        world.primitive = blueprint::Primitive::scene;
+        parsed.blueprint.panels.push_back(std::move(world));
+
+        const blueprint::Piece* points = PieceLibrary::builtin().find("points", 1);
+        REQUIRE(points);
+        for (const char* id : ids) {
+            blueprint::Program program;
+            program.id = id;
+            program.panel = "world";
+            program.piece = blueprint::PieceRef{points->name, points->version, points->hash, blueprint::PieceFrom::library};
+            program.bind = {{"positions", "live:emb.act"}, {"values", "live:emb.val"}};
+            parsed.blueprint.programs.push_back(std::move(program));
+        }
+        ok(*s, "blueprint.set_text", {{"text", blueprint::to_toml(parsed.blueprint)}});
     }
     PageSnapshot snapshot(json args) {
         const json r = ok(*s, "page.snapshot", std::move(args));
@@ -204,7 +225,7 @@ TEST_CASE("page snapshot: every part of a snapshot reads back to the same values
     f.progress = {{"state", "running"}, {"label", "Training"}, {"done", 3}, {"total", 10}};
     f.load_state = "paused";
     f.load_shaders = caliper::LoadUnits{1, 3};
-    f.notices = {{"digits", {"run.eval", Error("run.not_attached", "No script is attached.", "")}}};
+    f.notices = {{"digits", {"run.eval", Error("run.not_attached", "No script is attached.", "run")}}};
     s.frame = f;
 
     json encoded = page_snapshot_json(s);
@@ -268,6 +289,7 @@ TEST_CASE("page snapshot: every part of a snapshot reads back to the same values
     REQUIRE(g.notices.count("digits") == 1);
     CHECK(g.notices.at("digits").command == "run.eval");
     CHECK(g.notices.at("digits").error.code == "run.not_attached");
+    CHECK(g.notices.at("digits").error.where == "run");
 }
 
 TEST_CASE("page.snapshot gives the open instrument and leaves out the parts that the page has") {
@@ -372,22 +394,7 @@ options = { format = "Loss {loss:.2f}", fields = { loss = "live_scalar" } }
 
 TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
     Fixture f("page_snapshot_cursor_modes");
-    blueprint::ParseResult parsed = blueprint::parse_toml(kInstrument);
-    REQUIRE(parsed.ok());
-    blueprint::Panel world;
-    world.id = "world";
-    world.primitive = blueprint::Primitive::scene;
-    parsed.blueprint.panels.push_back(std::move(world));
-
-    const blueprint::Piece* points = PieceLibrary::builtin().find("points", 1);
-    REQUIRE(points);
-    blueprint::Program program;
-    program.id = "draw";
-    program.panel = "world";
-    program.piece = blueprint::PieceRef{points->name, points->version, points->hash, blueprint::PieceFrom::library};
-    program.bind = {{"positions", "live:emb.act"}, {"values", "live:emb.val"}};
-    parsed.blueprint.programs.push_back(program);
-    ok(*f.s, "blueprint.set_text", {{"text", blueprint::to_toml(parsed.blueprint)}});
+    f.add_points_programs({"draw"});
 
     StepHistory& history = f.s->history();
     for (const std::int64_t step : {2, 5, 9}) {
@@ -396,7 +403,7 @@ TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
         v.count = 1;
         v.stride = 32;
         v.bytes = std::make_shared<const std::vector<std::uint8_t>>(v.stride, 0);
-        history.append_resource(program.id, "points", 3, {}, std::move(v));
+        history.append_resource("draw", "points", 3, {}, std::move(v));
     }
     ok(*f.s, "cursor.set", {{"step", 2}});
 
@@ -435,6 +442,51 @@ TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
 
     const PageSnapshot same = f.snapshot({{"instrument", "run42"}, {"cursor_step", nullptr},
                                           {"known_frame", live.frame_version}});
+    CHECK_FALSE(same.frame);
+}
+
+TEST_CASE("page.snapshot sends an interior retained step change at a held cursor") {
+    Fixture f("page_snapshot_retained_steps");
+    f.add_points_programs({"anchors", "moving"});
+
+    StepHistory& history = f.s->history();
+    const auto publish = [&](const char* program, std::uint32_t keep, std::int64_t step) {
+        ResourceVersion v;
+        v.step = step;
+        v.count = 1;
+        v.stride = 32;
+        v.bytes = std::make_shared<const std::vector<std::uint8_t>>(v.stride, 0);
+        history.append_resource(program, "points", keep, {}, std::move(v));
+    };
+    publish("anchors", 2, 1);
+    publish("moving", 1, 4);
+    publish("anchors", 2, 10);
+
+    const PageSnapshot first = f.snapshot({{"cursor_step", 1}});
+    REQUIRE(first.frame);
+    CHECK(first.frame->kept_steps == std::vector<std::int64_t>{1, 4, 10});
+    REQUIRE(first.frame->resources.size() == 1);
+    CHECK(first.frame->resources[0].kept.key == "anchors/points");
+    REQUIRE(first.frame->resources[0].at);
+    CHECK(first.frame->resources[0].at->step == 1);
+
+    // The one-version ring replaces an interior step, beyond the page's held cursor.
+    publish("moving", 1, 5);
+    const PageSnapshot changed = f.snapshot({{"cursor_step", 1}, {"known_blueprint", first.blueprint_version},
+                                             {"known_frame", first.frame_version}});
+    CHECK(changed.frame_version != first.frame_version);
+    CHECK_FALSE(changed.blueprint_text);
+    REQUIRE(changed.frame);
+    CHECK(changed.frame->kept_steps == std::vector<std::int64_t>{1, 5, 10});
+    CHECK(changed.frame->page_step == std::optional<std::int64_t>(1));
+    REQUIRE(changed.frame->resources.size() == 1);
+    CHECK(changed.frame->resources[0].kept.key == "anchors/points");
+    REQUIRE(changed.frame->resources[0].at);
+    CHECK(changed.frame->resources[0].at->serial == first.frame->resources[0].at->serial);
+
+    const PageSnapshot same = f.snapshot({{"cursor_step", 1}, {"known_blueprint", changed.blueprint_version},
+                                          {"known_frame", changed.frame_version}});
+    CHECK(same.frame_version == changed.frame_version);
     CHECK_FALSE(same.frame);
 }
 
