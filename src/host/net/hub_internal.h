@@ -483,8 +483,9 @@ struct Hub::Impl {
                std::optional<uint32_t> in_reply_to = {}, bool fatal = false);
     void fatal(ConnId conn, uint16_t close_code, const std::string& code, const std::string& text);
     void reply_error(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view,
-                     const std::string& code, const std::string& text);
-    void reply_ok(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view, const Json& resolved);
+                     const std::string& code, const std::string& text, bool required = false);
+    void reply_ok(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view, const Json& resolved,
+                  bool required = false);
 
     // ---- sessions directory & viewers (hub_viewer.cpp) -----------------------------
     std::vector<hub_detail::Session*> ordered_sessions();
@@ -597,6 +598,7 @@ struct Hub::Impl {
     void producer_selection(hub_detail::Session& s, const wire::Selection& m, SharedBytes buf);
     void producer_views(hub_detail::Session& s, const wire::Views& m);
     void producer_reply(hub_detail::Session& s, const wire::ViewReply& m);
+    void producer_snapshot_error(hub_detail::Session& s, const wire::Error& error);
     void producer_snapshot(hub_detail::Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf);
     void producer_series(hub_detail::Session& s, const wire::Series& m);
     void enforce_budget();

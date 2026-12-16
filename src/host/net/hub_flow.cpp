@@ -634,11 +634,23 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
         encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, tail_len, &head, nullptr,
                                     CALIPER_NET_PROTOCOL_MINOR, snap->flags);
     }
+    const size_t frame_bytes = head.size() + tail_len;
+    const bool cannot_send = !encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes));
+    if (cannot_send && p.cap_eval_full_occlude && is_owned_single_eval(v.view)) {
+        wire::Error error;
+        error.code = CALIPER_NET_ERR_LIMIT;
+        error.message = "the hub could not send the evaluation snapshot";
+        error.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+        error.sub = v.sub;
+        error.view = v.view;
+        send_required(p.conn, error);
+        end_vsub(p, v.sub);
+        return false;
+    }
     if (!encoded) {
         v.pending.reset();
         return false;
     }
-    const size_t frame_bytes = head.size() + tail_len;
     if (!can_queue(p.conn, frame_bytes) ||
         !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;

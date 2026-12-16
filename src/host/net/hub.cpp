@@ -214,7 +214,7 @@ void Hub::Impl::fatal(ConnId conn, uint16_t close_code, const std::string& code,
 }
 
 void Hub::Impl::reply_error(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view,
-                            const std::string& code, const std::string& text) {
+                            const std::string& code, const std::string& text, bool required) {
     wire::ViewReply r;
     r.request_id = request_id;
     r.sub = sub;
@@ -223,17 +223,19 @@ void Hub::Impl::reply_error(ConnId conn, uint32_t request_id, uint32_t sub, cons
     e.set("code", code);
     e.set("message", text);
     r.error = e;
-    send(conn, r);
+    if (required) send_required(conn, r);
+    else send(conn, r);
 }
 
 void Hub::Impl::reply_ok(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view,
-                         const Json& resolved) {
+                         const Json& resolved, bool required) {
     wire::ViewReply r;
     r.request_id = request_id;
     r.sub = sub;
     r.view = view;
     r.data_view = resolved.is_object() ? resolved : Json::object();
-    send(conn, r);
+    if (required) send_required(conn, r);
+    else send(conn, r);
 }
 
 bool Hub::Impl::has_cap(const std::vector<std::string>& caps, const char* cap) {

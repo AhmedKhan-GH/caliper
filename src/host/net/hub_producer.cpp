@@ -692,8 +692,11 @@ void Hub::Impl::producer_reply(Session& s, const wire::ViewReply& m) {
     auto it = s.by_up_request.find(m.request_id);
     if (it == s.by_up_request.end()) return;
     const uint64_t id = it->second;
-    s.by_up_request.erase(it);
     Channel* ch = channel(s, id);
+    if (ch && s.eval_full_occlude_cap && is_owned_single_eval(ch->view) &&
+        (m.sub != ch->up_sub || m.view != ch->view))
+        return;
+    s.by_up_request.erase(it);
     if (!ch || ch->up_request != m.request_id) return;
     ch->up_request = 0;
     std::vector<Waiter> ws;
@@ -769,11 +772,40 @@ void Hub::Impl::producer_reply(Session& s, const wire::ViewReply& m) {
     settle(s, id);
 }
 
+// A producer refuses one subscription generation. Confirmed viewers get
+// their own scoped ERROR. Pending subscribers get their initial VIEW_REPLY.
+void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error) {
+    if (!s.eval_full_occlude_cap || !error.sub || !error.view || !is_owned_single_eval(*error.view) ||
+        (error.session && *error.session != s.id))
+        return;
+    auto it = s.by_up_sub.find(*error.sub);
+    if (it == s.by_up_sub.end()) return;
+    Channel* ch = channel(s, it->second);
+    if (!ch || ch->up_sub != *error.sub || ch->view != *error.view) return;
+    for (const SubKey& member : ch->members) {
+        auto pt = peers.find(member.conn);
+        VSub* sub = vsub(member);
+        if (pt == peers.end() || pt->second.closing || pt->second.attached != s.id ||
+            !sub || sub->channel != ch->id)
+            continue;
+        wire::Error reply;
+        reply.code = error.code;
+        reply.message = error.message;
+        reply.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+        reply.sub = member.sub;
+        reply.view = ch->view;
+        send_required(member.conn, reply);
+    }
+    destroy_channel(s, ch->id, error.code.c_str(), error.message);
+}
+
 void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf) {
     auto it = s.by_up_sub.find(m.sub);
     if (it == s.by_up_sub.end()) return;
     Channel* ch = channel(s, it->second);
     if (!ch || r.frame.sections.empty()) return;
+    if (s.eval_full_occlude_cap && is_owned_single_eval(ch->view) && (m.view != ch->view || m.kind != ch->kind))
+        return;
     auto snap = std::make_shared<Snap>();
     snap->frame = std::move(buf);
     snap->meta = std::move(r.frame.meta);
@@ -997,6 +1029,8 @@ void Hub::Impl::on_producer_message(Peer& p, wire::DecodeResult& r, wire::Messag
     } else if (auto* er = std::get_if<wire::Error>(&m)) {
         if (er->fatal) {
             close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
+        } else if (er->in_reply_to == CALIPER_NET_MSG_SNAPSHOT) {
+            producer_snapshot_error(s, *er);
         } else if (er->in_reply_to == CALIPER_NET_MSG_CONTROL && er->request_id) {
             const auto it = s.routes.find(*er->request_id);
             if (it != s.routes.end() && !it->second.evaluation_view.empty()) {

@@ -365,7 +365,8 @@ void Hub::Impl::fail_waiter(Session& s, const std::string& view, const Waiter& w
     Peer* p = nullptr;
     if (!waiter_valid(s, w, &p)) return;
     if (!w.view_request) p->pending_sub.erase(w.sub);
-    reply_error(p->conn, w.request_id, w.sub, view, code, text);
+    const bool required = p->cap_eval_full_occlude && is_owned_single_eval(view);
+    reply_error(p->conn, w.request_id, w.sub, view, code, text, required);
 }
 
 // Puts a viewer subscription on a channel.
@@ -431,7 +432,9 @@ void Hub::Impl::serve_waiter(Session& s, Channel& ch, const Waiter& w) {
         v.view = ch.view;
         v.ticket = w.ticket;
         v.rate = w.rate;
-        reply_ok(p->conn, w.request_id, w.sub, ch.view, ch.resolved);
+        const bool required = p->cap_eval_full_occlude && is_owned_single_eval(ch.view);
+        reply_ok(p->conn, w.request_id, w.sub, ch.view, ch.resolved, required);
+        if (required && p->closing) return;
         VSub& in = p->subs[w.sub] = v;
         join(s, *p, in, ch);
     } else {
