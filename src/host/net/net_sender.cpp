@@ -1651,7 +1651,7 @@ void NetSender::up_loop() {
                     wire::Identity got;
                     if (!w || w->role != CALIPER_NET_ROLE_HUB || !wire::Identity::parse(w->session, &got)) {
                         err = "the hub's first message was not a WELCOME with a session";
-                        client_->close(CALIPER_NET_CLOSE_PROTOCOL_ERROR, "no welcome");
+                        client_->close(CALIPER_NET_CLOSE_PROTOCOL_ERROR, err);
                         continue;
                     }
                     helloed = true;
@@ -1693,7 +1693,8 @@ void NetSender::up_loop() {
                     if (it != links_.end()) on_message(it->second, e);
                 } else if (e.type == T::Closed) {
                     closed = true;
-                    if (err.empty()) err = e.reason.empty() ? "closed with " + std::to_string(e.code) : e.reason;
+                    if (!e.reason.empty()) err = e.reason;
+                    else if (err.empty()) err = "closed with " + std::to_string(e.code);
                 }
             }
             if (closed) break;

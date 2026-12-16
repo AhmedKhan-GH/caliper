@@ -373,10 +373,8 @@ void Hub::Impl::log_close(const Event& e) {
                        role == Peer::Role::Retired ? "retired" : "pending";
     // Peer reasons can contain private data. Add only our fixed timeout messages.
     std::string timeout;
-    if (e.initiated_here && e.code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT)
-        timeout = std::string(" ") + kPeerHandshakeTimeout;
-    if (e.initiated_here && e.code == CALIPER_NET_CLOSE_IDLE_TIMEOUT)
-        timeout = std::string(" ") + kPeerPongTimeout;
+    if (e.initiated_here && (e.reason == kPeerHandshakeTimeout || e.reason == kPeerPongTimeout))
+        timeout = " " + e.reason;
     log("connection " + std::to_string(e.conn) + " closed: role=" + name +
         " code=" + std::to_string(e.code) +
         " local=" + (e.initiated_here ? "true" : "false") + timeout);
