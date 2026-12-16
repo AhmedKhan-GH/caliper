@@ -43,6 +43,7 @@ import time
 import zlib
 from pathlib import Path
 
+from desktop_gpu import GPU
 from mnist_history import HISTORY_STEPS, check_kept_steps, history_ready
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -135,6 +136,89 @@ class Fail(Exception):
 
 class Skip(Exception):
     pass
+
+
+def packaged_resources(app: Path) -> Path:
+    if GPU == "cuda":
+        return app.parent.parent / "share" / "caliper" / "wheels"
+    return app.parent.parent / "Resources" / "python"
+
+
+def installed_linux_python(app: Path) -> Path:
+    return packaged_resources(app).parent / "venv" / "bin" / "python"
+
+
+class AppLog:
+    """Save app output and let a driver wait for a log record or the end of output."""
+
+    def __init__(self, app: subprocess.Popen, path: Path):
+        self.app = app
+        self.path = path
+        self.changed = threading.Condition()
+        self.lines: list[str] = []
+        self.api_error = ""
+        self.ui_error = ""
+        self.ui_quit = False
+        self.closed = False
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self) -> None:
+        try:
+            assert self.app.stdout is not None
+            with self.app.stdout as source, self.path.open("w") as log:
+                for line in source:
+                    log.write(line)
+                    log.flush()
+                    with self.changed:
+                        self.lines.append(line)
+                        if "[api] not started:" in line or "outside agents cannot find the API" in line:
+                            self.api_error = line.strip()
+                        if "[ui] stopped:" in line:
+                            self.ui_error = line.strip()
+                        elif line.strip() == "[ui] quit":
+                            self.ui_quit = True
+                        self.changed.notify_all()
+        finally:
+            with self.changed:
+                self.closed = True
+                self.changed.notify_all()
+
+    def wait_for(self, match, check):
+        with self.changed:
+            offset = 0
+            while True:
+                check()
+                for line in self.lines[offset:]:
+                    result = match(line)
+                    if result:
+                        return result
+                offset = len(self.lines)
+                self.changed.wait()
+
+    def wait_for_ui_quit(self, what: str) -> None:
+        with self.changed:
+            self.changed.wait_for(lambda: self.ui_quit or self.ui_error or self.closed)
+            if self.ui_error or not self.ui_quit:
+                raise Fail(f"{what}: {self.ui_error or self.tail()}")
+
+    def tail(self) -> str:
+        with self.changed:
+            return "".join(self.lines[-30:])[-1200:]
+
+    def check(self, what: str) -> None:
+        if self.app.poll() is not None or self.closed or self.ui_error:
+            raise Fail(f"{what}: {self.tail()}")
+
+
+def wait_for_run_event(call, read):
+    """Recheck run state on API events. An empty long poll also permits a recheck."""
+    cursor = 0
+    while True:
+        result = read()
+        if result:
+            return result
+        cursor = call("events_wait", {"cursor": cursor, "kinds": ["run"]})["cursor"]
 
 
 def find_built(name: str) -> str | None:
@@ -860,7 +944,7 @@ def run_all(a: argparse.Namespace, driver=drive, prepare_workspace=None) -> dict
             raise Fail(f"child processes left alive: {left}")
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, legacy_limit: bool = False) -> argparse.ArgumentParser:
     app = find_built("caliper")
     default_dir = str(Path(app).parent / "mnist-agent-instrument") if app else "mnist-agent-instrument"
     ap = argparse.ArgumentParser(description="Build the MNIST agent instrument and run a filter intervention via caliper-mcp.")
@@ -871,7 +955,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--python", default=sys.executable, help="Python executable with torch and torchvision")
     ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR), help="MNIST dataset cache folder")
     ap.add_argument("--work", default=None, help="scratch work directory (default: <capture_dir>/work)")
-    ap.add_argument("--limit-s", type=int, default=300, help="overall timeout in seconds")
+    ap.add_argument("--limit-s", type=int, default=300,
+                    help=argparse.SUPPRESS if legacy_limit else "overall timeout in seconds")
     ap.add_argument("--ctest", action="store_true",
                     help="emit CTest pass/skip lines and exit 77 when skipped")
     ap.add_argument("--keep-work", action="store_true", help="keep the work directory after exit")

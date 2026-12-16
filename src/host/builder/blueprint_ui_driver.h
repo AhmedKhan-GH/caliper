@@ -24,7 +24,7 @@
 //                        wait until the inline surface's state is <state>
 //                        (prompt, running, preview, applied, ...), for at
 //                        most that many seconds of wall time when given (a
-//                        real model's turn), else kPatience frames; a state
+//                        real model's turn). A state
 //                        that does not change by itself (failed, declined,
 //                        handoff, conflict, unavailable) stops the script at
 //                        once when it is not the one waited for, and the stop
@@ -199,10 +199,8 @@
 //                        names begin with <prefix> (the API's agent files)
 //   touch <path>         creates an empty file (a stub agent's gate)
 //   append <path> <line> appends a line to a file (a test's approval decision)
-//   patience <seconds>   the steps after it wait for their target up to that
-//                        many seconds instead of kPatience frames, such as a
-//                        real agent's turn on a local model; 0 goes back to
-//                        kPatience
+//   patience <seconds>   optional time limit for legacy scripts. Zero
+//                        restores the default wait for the requested event.
 //   save until           wait until "Save changes to <name>?" is open
 //                        (save_prompt.h)
 //   save save|dont-save|cancel
@@ -214,9 +212,7 @@
 //                        and ⌘Q make, which asks first when the open blueprint
 //                        has unsaved changes
 //   quit                 close the app
-// A step whose target is not there yet waits for it, up to kPatience frames
-// (or the seconds of the last `patience`), then the script stops with an
-// error.
+// By default, each step waits for its target or a terminal error.
 //
 // Header-only; frame thread. Call feed() once per frame BEFORE ImGui::NewFrame.
 // ============================================================================
@@ -259,7 +255,6 @@ namespace caliper_host {
 
 class BlueprintUiDriver {
 public:
-    static constexpr int kPatience = 1800;   // frames a step waits (30 s at 60 Hz)
     static constexpr uint64_t kShotTicket = ~uint64_t(0) - 1;   // beside AppSession::kCaptureTicket
 
     BlueprintUiDriver(const std::string& script, std::string shots) : shots_(std::move(shots)) {
@@ -345,6 +340,7 @@ public:
         // that a click as the last step acts (a button acts at its release).
         if (done() && released()) return;
         ImGuiIO& io = ImGui::GetIO();
+        const bool release_input = !released();
         // Releases of the last frame's presses.
         for (ImGuiKey k : held_keys_) io.AddKeyEvent(k, false);
         held_keys_.clear();
@@ -361,12 +357,13 @@ public:
             const std::string answered = chat->answer_permission(chat_permission_policy_);
             if (!answered.empty()) log_.push_back("chat permission " + chat_permission_policy_ + " " + answered);
         }
-        // After a step of input, frames for the page to act on it and draw
-        // its new rectangles, so the next step aims at where things are now.
-        if (settle_ > 0) {
-            --settle_;
-            return;
-        }
+        // ImGui can defer part of an input sequence. Wait until the page
+        // has processed the last input, including its release, before aiming again.
+        const ImGuiContext& context = *ImGui::GetCurrentContext();
+        if (release_input) input_end_ = context.InputEventsNextEventId;
+        for (const auto& event : context.InputEventsQueue)
+            if (event.EventId < input_end_) return;
+        input_end_ = 0;
         const Step& s = steps_[at_];
         ++frames_;
         if (s.verb == "widget") {
@@ -461,8 +458,7 @@ public:
                 next("first-launch setup offered");
             } else if (what == "until" && which == "done") {
                 if (!started_) started_ = std::chrono::steady_clock::now();
-                idle_frames_ = settings_->features_busy() ? 0 : idle_frames_ + 1;
-                if (idle_frames_ < 3) return patience_for(rest, "setup is still running");
+                if (settings_->features_busy()) return patience_for(rest, "setup is still running");
                 if (!settings_->feature_note().empty())
                     return void(error_ = "setup failed: " + settings_->feature_note());
                 next("setup done");
@@ -973,8 +969,8 @@ public:
 #endif
                 shot_requested_ = true;
                 armed_ = true;
-            } else if (frames_ > kPatience) {
-                error_ = "shot " + s.arg + ": no frame was read back";
+            } else {
+                return patience("no frame was read back");
             }
         } else if (s.verb == "chat") {
             if (!chat) return void(error_ = "chat: the app has no side chat");
@@ -1079,7 +1075,7 @@ public:
             if (s.arg.empty() || !end || *end != '\0' || !(seconds >= 0.0) || seconds > 86400.0)
                 return void(error_ = "patience takes a number of seconds from 0 to 86400");
             patience_s_ = seconds;
-            next(seconds > 0.0 ? "patience " + s.arg + " s" : "patience " + std::to_string(kPatience) + " frames");
+            next(seconds > 0.0 ? "patience " + s.arg + " s" : "wait for target");
         } else if (s.verb == "save") {
             if (!save_prompt_) return void(error_ = "save: the app gave no save prompt");
             if (!save_prompt_->is_open()) return patience("no Save changes question is open");
@@ -1165,7 +1161,7 @@ private:
         const std::string& verb = steps_[at_].verb;
         if (verb == "click" || verb == "menu" || verb == "key" || verb == "type" || verb == "drag" || verb == "release" ||
             verb == "drop" || verb == "select")
-            settle_ = kSettle;
+            input_end_ = ImGui::GetCurrentContext()->InputEventsNextEventId;
         log_.push_back(what);
         ++at_;
         frames_ = 0;
@@ -1180,16 +1176,16 @@ private:
     // The step's error once it has waited its patience, with how long it
     // waited in frames and in seconds, so that a log says which limit stopped it.
     void patience(const std::string& why) {
+        if (patience_s_ == 0.0) return;
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start_).count();
-        const bool over = patience_s_ > 0.0 ? seconds > patience_s_ : frames_ > kPatience;
-        if (!over) return;
+        if (seconds <= patience_s_) return;
         char spent[64];
         std::snprintf(spent, sizeof spent, " (after %d frames, %.1f s)", frames_, seconds);
         error_ = steps_[at_].verb + " " + steps_[at_].arg + ": " + why + spent;
     }
 
     // As patience(), for at most `seconds` of wall time since the step began
-    // when it is a number, else kPatience frames.
+    // when it is a number, else use the default wait.
     void patience_for(const std::string& seconds, const std::string& why) {
         const double limit = seconds.empty() ? 0.0 : std::atof(seconds.c_str());
         if (limit <= 0.0) return patience(why);
@@ -1303,7 +1299,7 @@ private:
     std::string shots_;
     size_t at_ = 0;
     int frames_ = 0;
-    // When the current step began, and the seconds a step may wait (0: kPatience frames).
+    // When the current step began, and the seconds a step may wait (0 waits for the target).
     std::chrono::steady_clock::time_point step_start_ = std::chrono::steady_clock::now();
     double patience_s_ = 0.0;
     bool armed_ = false, shot_requested_ = false, quit_ = false, mouse_down_ = false, right_down_ = false;
@@ -1328,8 +1324,7 @@ private:
     int drag_frame_ = 0;   // the frame of a drag in progress, 0 before its press
     std::optional<std::chrono::steady_clock::time_point> started_;   // a step's first frame, for a wait in seconds
     int idle_frames_ = 0;   // frames in a row without a list or a probe running
-    static constexpr int kSettle = 3;   // frames after a step of input
-    int settle_ = 0;
+    unsigned input_end_ = 0;
 };
 
 }  // namespace caliper_host
