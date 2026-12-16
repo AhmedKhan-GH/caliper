@@ -119,33 +119,39 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
                             1000, 100, 300)
 
     async def check():
-        reconnected = asyncio.Event()
+        reconnected = asyncio.get_running_loop().create_future()
         attempts = 0
 
         async def hub(ws):
             nonlocal attempts
             attempts += 1
             attempt = attempts
-            await welcome(ws)
-            await receive(ws, w.Views)
-            if attempt == 1:
-                if local:
-                    try:
-                        while True:
-                            await ws.recv()
-                    except ConnectionClosed as exc:
-                        assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+            try:
+                await welcome(ws)
+                await receive(ws, w.Views)
+                if attempt == 1:
+                    if local:
+                        try:
+                            while True:
+                                await ws.recv()
+                        except ConnectionClosed as exc:
+                            assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+                    else:
+                        await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
                 else:
-                    await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
-            else:
-                reconnected.set()
-                await receive(ws, w.Bye)
+                    reconnected.set_result(None)
+                    await receive(ws, w.Bye)
+            except Exception as exc:
+                # The server only logs a handler error, thus the test gets it here.
+                if not reconnected.done():
+                    reconnected.set_exception(exc)
+                raise
 
         async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             nio.connect_upstream(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream",
                                  json.dumps(IDENTITY))
             try:
-                await reconnected.wait()
+                await reconnected
                 state = nio.upstream()
                 assert state["connected"] and state["connects"] == 2
             finally:
