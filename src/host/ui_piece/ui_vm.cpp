@@ -3860,6 +3860,7 @@ void UiVm::Impl::close() {
     staged_canvas_hits.clear();
     anim.clear();
     gestures.reset();
+    pen_epoch = 0;
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
@@ -4771,6 +4772,17 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->canvas_transform_depth = 0;
     impl_->reset_path_recording();
     impl_->staged_canvas_hits.clear();
+    // A cursor move or a failed pen draw retires the private drag. The
+    // first input in the new scope can itself be another press.
+    if (input.props.contains("stroke")) {
+        const auto& pen = input.props.at("stroke");
+        if (pen.contains("gesture") && pen.contains("square") &&
+            pen.contains("epoch") && pen.at("epoch").is_number_integer()) {
+            const auto epoch = pen.at("epoch").get<std::uint64_t>();
+            if (impl_->pen_epoch != epoch) impl_->gestures.cancel_active_capture();
+            impl_->pen_epoch = epoch;
+        }
+    }
     impl_->gestures.begin_frame();
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;

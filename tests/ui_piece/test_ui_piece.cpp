@@ -7873,6 +7873,21 @@ TEST_CASE("ui_piece: live pad repeats unconfirmed ink and submits the clamped re
         CHECK(right_edge);
         CHECK(*last.commands.back().buffers.at("values") != *request.buffers.at("values"));
     }
+    SUBCASE("A new held press starts a gesture after a scrub") {
+        input.cursor.live = false;
+        pen["epoch"] = 2;
+        pen["gesture"] = 0;
+        pen.erase("backup");
+        pad.pointer.x = 135;
+        pad.pointer.pressed.left = true;
+        const auto held = frame();
+        REQUIRE(held.commands.size() == 1);
+        CHECK(held.commands.front().name == "stroke.edit");
+        CHECK(held.commands.front().args.at("action") == "ink");
+        CHECK(*held.commands.front().buffers.at("backup") == *edit.buffers.at("raw"));
+        REQUIRE(held.cursor_writes.size() == 1);
+        CHECK(held.cursor_writes.front().live == true);
+    }
     SUBCASE("Escape restores a blank backup without a command to the model") {
         pad.escape = true;
         const auto cancelled = frame();

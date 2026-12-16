@@ -523,7 +523,9 @@ void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, flo
 
 void Controller::accept_scores() {
     if (bindings.combined) {
-        live_revision_ = full_->revision;
+        // A release can close a gesture without a new pixel or command.
+        live_revision_ = waiting_ || need_full_ ? full_->revision : revision_;
+        previous_ = false;
         full_->watch->retire();
         full_.reset();
         problem_.clear();
@@ -561,6 +563,7 @@ void Controller::change_square(int square) {
         revoke_scores();
         blocked_.reset();
         problem_.clear();
+        if (live_ && live_->square != square_) previous_ = true;
         if (waiting_) waiting_->args["expand"]["occlude"]["size"] = square_;
         else need_full_ = has_ink_ || (!revision_ && live_);
         return;
@@ -855,6 +858,7 @@ void Controller::accept_input(bool followed) {
     has_ink_ = std::any_of(pixels_.begin(), pixels_.end(), [](float v) { return v > 0; });
     if (!has_ink_ || edit.action == "stamp" || edit.action == "center" || edit.action == "cancel") {
         replace();
+        previous_ = bindings.combined && has_ink_ && live_;
         if (!has_ink_) {
             live_.reset();
             if (bindings.combined) history_.claim(source_.run());
@@ -911,6 +915,7 @@ void Controller::stage(Placements& places, cb::DataSources* sources) {
         // The piece supplies its own absence text once it draws the miss.
         if (retained && (place.mark_previous || (missing_ && shown_)))
             place.mark_previous = !retained->props.at("stroke").at("missing").get<bool>();
+        if (previous_ && cursor_.live && shown_) place.mark_previous = true;
     }
 }
 

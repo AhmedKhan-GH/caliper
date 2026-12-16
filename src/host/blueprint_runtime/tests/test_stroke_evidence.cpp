@@ -583,15 +583,12 @@ TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion throug
         p.begin();
         CHECK(pen.wanted == pen.current);
         CHECK_FALSE(saved.at(0));
-        *first->receipt = true;
     }
     SUBCASE("Control before data") {
         *first->receipt = true;
         p.begin();
         CHECK(pen.wanted == pen.current);
         CHECK_FALSE(pen.submit(group.pad));
-        watch->outcome.stamp = 0;
-        watch->outcome.frame = a;
     }
     SUBCASE("A refusal releases the lane only at the terminal poll") {
         watch->outcome.error = "Delivery failed";
@@ -606,6 +603,9 @@ TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion throug
         CHECK_FALSE(saved.at(0));
         return;
     }
+    watch->outcome.stamp = 0;
+    watch->outcome.frame = a;
+    *first->receipt = true;
     p.begin();
     REQUIRE(pen.current != pen.wanted);
     Controller::Placements pending;
@@ -619,6 +619,23 @@ TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion throug
     CHECK(candidate.bound_sources.front().parent_evaluation.empty());
     CHECK(candidate.bound_sources.front().evaluation_id == id('a'));
     CHECK(p.input(group.evidence, true).raw_sources.empty());
+    SUBCASE("An independent filter can return during preparation") {
+        auto pool = p.input("pool_inspector");
+        CHECK(pool.props["stroke"]["filter"] == false);
+        pool.tensors["conv1_filters"] = {{32, 1, 3, 3}, "f32", std::vector<double>(32 * 9)};
+        pool.bound_sources.push_back({"conv1_filters", "conv1_filters", caliper::SourceState::ready, 7});
+        pen.prepare(pool, false);
+        REQUIRE(pool.bound_sources.size() == 2);
+        CHECK(pool.props["stroke"]["filter"] == true);
+        CHECK(pool.bound_sources.back().step == 7);
+        CHECK(pool.raw_sources.at("eval_result").step == 0);
+        pool.tensors["conv1_filters"].truncated = true;
+        pen.prepare(pool, false);
+        REQUIRE(pool.bound_sources.size() == 1);
+        CHECK(pool.props["stroke"]["filter"] == false);
+        CHECK(pool.bound_sources.front().evaluation_id == id('a'));
+        CHECK_FALSE(watch->retired);
+    }
     SUBCASE("Scrub retains a valid completion without a second request") {
         p.scrub(0);
         REQUIRE(saved.at(0));
@@ -664,6 +681,63 @@ TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion throug
         CHECK_FALSE(pen.waiting_revision());
         CHECK_FALSE(pen.submit(group.pad));
         CHECK(pen.pixels().front() == 0);
+    }
+}
+
+TEST_CASE("Live Stroke Evidence keeps the accepted ink through release, cancel and worker loss") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(p.group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    p.edit('a', .25f, "release");
+    pen.accept_input(false);
+    CHECK_FALSE(pen.waiting_revision());
+    CHECK(pen.gesture() == 0);
+    SUBCASE("Restart does not repeat an unchanged endpoint") {
+        auto a = full(id('a'), 0, 0, {}, false, 6);
+        p.history.append_view(p.group.full.catalog, 0, a);
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = a;
+        *request->receipt = true;
+        p.scrub(0);
+        REQUIRE(watch->retired);
+        pen.begin(nullptr, 6, true, true, false, 0);
+        auto cursor = p.history.cursor();
+        cursor.live = true;
+        p.history.set_cursor(cursor);
+        p.begin();
+        CHECK_FALSE(pen.waiting_revision());
+        CHECK(p.input(p.group.pad).props["stroke"]["request_full"] == false);
+        return;
+    }
+    p.edit('b', .5f, "ink", 2);
+    pen.accept_input(false);
+    SUBCASE("A guard failure drops tentative ink") {
+        p.edit('c', .75f, "ink", 2);
+        pen.fail(p.group.pad);
+        pen.accept_input(false);
+        CHECK(pen.pixels().front() == .5f);
+        CHECK(pen.gesture() == 0);
+        CHECK(pen.waiting_revision() == 3);
+        CHECK_FALSE(p.input(p.group.pad).props["stroke"].contains("backup"));
+    }
+    SUBCASE("Cancel restores and requests the pre-gesture pixels") {
+        p.edit('c', .25f, "cancel", 2);
+        pen.accept_input(false);
+        CHECK(watch->retired);
+        CHECK(pen.pixels().front() == .25f);
+        CHECK_FALSE(pen.submit(p.group.pad));
+        *request->receipt = true;
+        p.begin();
+        auto next = pen.submit(p.group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK_FALSE(History(p.group, p.history).at(0));
     }
 }
 

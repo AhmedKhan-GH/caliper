@@ -181,7 +181,7 @@ private:
     std::optional<int> local_target_;
     std::int64_t scored_latest_ = -1;
     bool writable_ = false, missing_ = false, pad_stopped_ = false, evidence_stopped_ = false;
-    bool need_full_ = false, has_ink_ = false;
+    bool need_full_ = false, has_ink_ = false, previous_ = false;
     double full_retry_ = 1, scores_retry_ = 1;
 };
 

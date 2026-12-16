@@ -4624,8 +4624,11 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             const ViewLoading::Reports reported = ViewLoading::reports();
             const auto refused = ui_states_->command_notices.find(lp.id);
             e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
-            if (linked && lp.id == pen->bindings.pad && !pen->problem().empty())
-                e.view.command_notice = {PanelStateKind::error, "run.eval was refused", pen->problem()};
+            if (linked && pen->bindings.combined && lp.id == pen->bindings.pad) {
+                // The watch owns the refusal until Clear, a new edit or recovery.
+                e.view.command_notice = pen->problem().empty() ? PanelState{} :
+                    PanelState{PanelStateKind::error, "run.eval was refused", pen->problem()};
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             ui_states_->drawn_notices[lp.id] = f.notice;
             // The held mark takes the strip's info place only while the strip shows no notice.
