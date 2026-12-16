@@ -1202,9 +1202,9 @@ M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones exte
 5. **M17 (Saved Instruments):** Done. M17 added saved and editable blueprint-based instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`). [Saved Instruments](../builder/saved-instruments.md) shows the steps.
 6. **M19 (Node Editor):** In the Beta. Use the [Graph view](../builder/node-editor.md) to edit a blueprint and its connections in Caliper App. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 7. **M20 (Compiled WebAssembly Modules):** Planned. M20 adds sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`).
-8. **M22 (Browser Parity):** In progress. M22 brings M11 through M21 to Caliper Web with parity per component.
+8. **M22 (Browser Parity):** In progress. M22 brings M11 through M20 to Caliper Web with parity per component.
 
-Between M11 and M17, M12 delivered a 2-D vector surface on the GPU and a command for custom model input, M13 delivered Caliper C++, and M14 delivered on-the-spot generation checks. M16 runs the Stable Diffusion demo in Caliper App, M18 adds recordings and timelines, and M21 adds the World-Model Playground.
+Between M11 and M17, M12 delivered a 2-D vector surface on the GPU and a command for custom model input, M13 delivered Caliper C++, and M14 delivered on-the-spot generation checks. M16 runs the Stable Diffusion demo in Caliper App. M18 adds recordings and timelines.
 
 ## Alternatives
 

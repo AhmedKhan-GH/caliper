@@ -37,7 +37,6 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M19, Node Editor | The Graph view for blueprint edits in Caliper App | In the Beta | |
 | M20, Compiled WebAssembly Modules | Sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work (graph layout, live t-SNE or UMAP, clustering, nearest-neighbour search, computational geometry) in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`) | Planned | |
 | M30, Browser Producer | A very small producer that runs in the web page. A small model, such as the MNIST network, trains in the browser on WebGPU with an established library (ONNX Runtime Web training or TensorFlow.js) and sends its tensors to the Caliper Web runtime in the same page, with no Python process and no Caliper App. It is for small models only, and a page without WebGPU shows a recorded run | Planned | |
-| M21, World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action, MSAA (`REN-29`), and thick lines and ribbons (`REN-30`) in the scene view | Planned | |
 | M24, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M25, Library Completion | Other shapes as library pieces | Planned | |
 | M33, Multimodal Data | Instruments for sound, voice, and other data beyond images and tokens: audio waveforms and spectrograms, speech and voice models, time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments | Planned | |
@@ -52,7 +51,7 @@ Part two of M32 (Remote Sessions) comes first after the Beta. M23 (Training Debu
 
 M31 (GPU Continuous Integration) follows the Beta closely, alongside part one of M26 (Code Cleanup). M31 adds the full GPU and real-model gate to CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs can skip CTest suites when the runner lacks the required GPU support. The CTest summary reports these skips with a notice.
 
-After the Beta, M18 adds recordings and timelines, M20 adds compiled WebAssembly modules, and M21 adds the world-model playground ([Direction](direction.md)). M30 (Browser Producer) follows M20. It uses the browser runtime from M28 and the compiled modules from M20. The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
+After the Beta, M18 adds recordings and timelines. M20 then adds compiled WebAssembly modules. See [Product Direction](direction.md). M30 (Browser Producer) follows M20. It uses the browser runtime from M28 and the compiled modules from M20. The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
 
 M33 (Multimodal Data) comes after M24 and M25. Its audio views use the timelines of M18 and the image sequences of M24.
 
@@ -169,11 +168,11 @@ M20 (Compiled WebAssembly Modules) lets instruments include compiled Rust, C, or
 
 M30 (Browser Producer) lets a small model train in the web page itself. The page runs the training loop on WebGPU with an established library, ONNX Runtime Web training or TensorFlow.js, and sends the tensors of each step to the Caliper Web runtime in the same page. No Python process, server or Caliper App takes part, so a reader can try an instrument with no install. The milestone is for small models, such as the MNIST network. Instruments that need Python evaluation or interventions get browser versions or stay in Caliper App. A page without WebGPU shows a recorded run instead.
 
-M21 (World-Model Playground) shows a world model's predicted frames beside the real frames with a control for the next action as the first demo beyond tensor diagrams, and it adds MSAA (`REN-29`) and thick lines and ribbons (`REN-30`) to the scene view. M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview, and M25 (Library Completion) adds the other shapes as library pieces.
+M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview. M25 (Library Completion) adds the other shapes as library pieces.
 
 M33 (Multimodal Data) extends Caliper beyond images and tokens. Sound and voice come first. An instrument can play the audio of a step and show its waveform and spectrogram. It can also show the activations of a speech or voice model over time. Later parts add time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments. Each part adds the data types, library pieces, and views that its mode needs. Each part also appears in a demo.
 
-M22 (Browser Parity) brings M11 through M21 to Caliper Web with parity per component. M22 is in progress. The Beta takes in Caliper Web as a second window on the session of Caliper App on the same Mac, for the three hallmark instruments. The C++ runtime of the app, compiled to WebAssembly, draws each page, thus the browser and the app share one implementation. The app sends each frame to the page as one complete snapshot. The page needs WebGPU, and a browser without it shows a plate that names the supported browsers. Build mode and edits of saved instruments stay in the app for the Beta. A browser without the app, the other instruments and the other milestones in Caliper Web stay planned and follow the mechanical part of M26.
+M22 (Browser Parity) brings M11 through M20 to Caliper Web with parity per component. M22 is in progress. The Beta takes in Caliper Web as a second window on the session of Caliper App on the same Mac, for the three hallmark instruments. The C++ runtime of the app, compiled to WebAssembly, draws each page, thus the browser and the app share one implementation. The app sends each frame to the page as one complete snapshot. The page needs WebGPU, and a browser without it shows a plate that names the supported browsers. Build mode and edits of saved instruments stay in the app for the Beta. A browser without the app, the other instruments and the other milestones in Caliper Web stay planned and follow the mechanical part of M26.
 
 M29 (UI Pieces Off the UI Thread, `COR-56`) has three parts. Part one gives each UI piece a private context and adds replay of complete frames. Part two runs live pieces on separate threads in Caliper App and adds **Stop** and **Restart**. Part two also removes the live UI piece frame time limit.
 
@@ -208,7 +207,11 @@ M31 (GPU Continuous Integration) adds the full GPU and [real-model gate](../deve
 
 Hosted macOS can run native Metal suites when the runner exposes a Metal device. The hosted Build workflow can skip CTest suites that need GPU support the runner lacks, such as PyTorch MPS. Its CTest summary emits a notice in the CI log and lists the skips and their reasons in the job summary.
 
-No items remain deferred outside the numbered sequence. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
+Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
+
+### Scene Rendering
+
+The roadmap includes two planned updates for the scene view. Multisample anti-aliasing (MSAA, `REN-29`) will smooth the edges of shapes. The native and WebGPU renderers will draw thick lines and ribbons with widths in pixels (`REN-30`).
 
 ## Built-In Demos
 
