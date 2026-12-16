@@ -311,7 +311,18 @@ public:
     void set_page(std::string page) { page_ = std::move(page); }
     void clear_page_items() { page_items_.clear(); }
     void remember_page_item(const std::string& name, ImRect rect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}) {
-        if (rect.GetWidth() > 0.0f && rect.GetHeight() > 0.0f) page_items_[name] = rect;
+        if (rect.GetWidth() <= 0.0f || rect.GetHeight() <= 0.0f) return;
+        auto& item = page_items_[name];
+        item = {rect};
+        // An instrument supplies only a rectangle. A popup can draw once just to measure its contents.
+        if (page_ != "live" || ImGui::GetCurrentWindowRead()->Hidden) return;
+        const auto& g = *ImGui::GetCurrentContext();
+        item.id = ImGui::GetItemID();
+        item.hovered = g.HoveredId == item.id && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+        // ButtonBehavior clears the active ID, then sets this flag only if the release fired.
+        // Read it here, before another item can take the active ID or the page can change.
+        item.fired = g.HoveredId == item.id && ImGui::IsMouseReleased(0, item.id) &&
+                     ImGui::IsItemDeactivated() && g.ActiveIdHasBeenPressedBefore;
     }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
@@ -562,7 +573,11 @@ public:
             float fx = 0.5f, fy = 0.5f;
             words >> name >> fx >> fy;
             float x = 0, y = 0;
-            if (!item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
+            if (!live_click_.id && !item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
+            // Home and Detach can change the page before we read the release.
+            if (live_click_.id || (page_ == "live" && (name == "page:home" || name == "page:detach" ||
+                                                       name == "page:actions" || name == "page:chat")))
+                return click_live_button(name, {x, y});
             io.AddMousePosEvent(x, y);
             // Landing rows use AllowOverlap. Move onto the row before the press,
             // as the platform does when the pointer crosses into another pane.
@@ -1164,7 +1179,8 @@ private:
 
     void next(const std::string& what) {
         const std::string& verb = steps_[at_].verb;
-        if (verb == "click" || verb == "menu" || verb == "key" || verb == "type" || verb == "drag" || verb == "release" ||
+        const bool queued_click = verb == "click" && !live_click_.id;
+        if (queued_click || verb == "menu" || verb == "key" || verb == "type" || verb == "drag" || verb == "release" ||
             verb == "drop" || verb == "select")
             settle_ = kSettle;
         log_.push_back(what);
@@ -1174,6 +1190,7 @@ private:
         started_.reset();
         armed_ = false;
         click_hovered_ = false;
+        live_click_ = {};
         drag_frame_ = 0;
         step_start_ = std::chrono::steady_clock::now();
     }
@@ -1269,6 +1286,60 @@ private:
         held_keys_.assign(keys.rbegin(), keys.rend());
     }
 
+    struct PageItem {
+        ImRect rect;
+        ImGuiID id = 0;
+        bool hovered = false, fired = false;
+    };
+    struct LiveClick {
+        enum { Move, Press, Release } event = Move;
+        ImGuiID id = 0;
+        ImU32 input_end = 0;
+        ImVec2 point;
+    };
+
+    void click_live_button(const std::string& name, ImVec2 point) {
+        auto& g = *ImGui::GetCurrentContext();
+        auto& click = live_click_;
+        const auto it = page_items_.find(name);
+        if (!click.id) {
+            // A new window can draw the button before it participates in hit tests.
+            if (it == page_items_.end() || !it->second.id) return;
+            click.id = it->second.id;
+            click.point = point;
+            g.IO.AddMousePosEvent(point.x, point.y);
+            click.input_end = g.InputEventsNextEventId;
+            if (!it->second.hovered) return;
+        }
+        // ImGui can defer any of the three events. Later platform input need not drain.
+        for (const auto& event : g.InputEventsQueue)
+            if (event.EventId < click.input_end) return;
+
+        const bool same = it != page_items_.end() && it->second.id == click.id;
+        if (click.event == LiveClick::Move) {
+            if (!same || !it->second.hovered || g.IO.MousePos.x != click.point.x || g.IO.MousePos.y != click.point.y)
+                return void(error_ = "click " + name + ": the move did not hover the button");
+            click.event = LiveClick::Press;
+        } else if (click.event == LiveClick::Press) {
+            if (!g.IO.MouseClicked[0] || !g.IO.MouseDown[0]) return void(error_ = "click " + name + ": no left press");
+            if (!same || g.ActiveId != click.id || g.ActiveIdSource != ImGuiInputSource_Mouse ||
+                g.ActiveIdMouseButton != 0 || ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != click.id)
+                return void(error_ = "click " + name + ": the button did not capture the press");
+            click.event = LiveClick::Release;
+        } else {
+            if (!g.IO.MouseReleased[0]) return void(error_ = "click " + name + ": no left release");
+            if (!same || !it->second.fired)
+                return void(error_ = "click " + name + ": the release did not activate the button");
+            return next("clicked " + name);
+        }
+        const bool down = click.event == LiveClick::Press;
+        const ImU32 before = g.InputEventsNextEventId;
+        g.IO.AddMouseButtonEvent(0, down);
+        click.input_end = g.InputEventsNextEventId;
+        if (click.input_end == before)
+            error_ = "click " + name + ": ImGui rejected the " + (down ? "press" : "release");
+    }
+
     // A point of a builder item: fractions of it, or pixels from its far
     // edge for a negative value.
     bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
@@ -1277,7 +1348,7 @@ private:
         BlueprintRect r;
         float pr[4];
         if (auto it = page_items_.find(name); (page_ == "live" || page_ == "instrument") && it != page_items_.end()) {
-            const ImRect& item = it->second;
+            const ImRect& item = it->second.rect;
             r = BlueprintRect{item.Min.x, item.Min.y, item.GetWidth(), item.GetHeight()};
         } else if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr))
             r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
@@ -1314,7 +1385,8 @@ private:
 #if CALIPER_WITH_BUILDER
     AgentSettings* settings_ = nullptr;
 #endif
-    std::map<std::string, ImRect> page_items_;
+    std::map<std::string, PageItem> page_items_;
+    LiveClick live_click_;
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;
