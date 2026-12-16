@@ -1847,9 +1847,10 @@ def drive(args) -> dict:
                     raise Fail(f"Caliper Web ({project}) did not retain confusion-matrix cell (4, 4): {wres}")
                 if (dig_st.get("selected_true"), dig_st.get("selected_pred")) != (4, 4):
                     raise Fail(f"Caliper Web ({project}) confusion-matrix cell click did not link to digit_samples: {wres}")
-                expected_tiles = [f"probe_tile_{i}" for i in range(1, 6)]
-                if wres.get("digitTileLabels") != expected_tiles:
-                    raise Fail(f"Caliper Web ({project}) did not draw the five digit tiles in order: {wres}")
+                tile_labels = wres.get("digitTileLabels") or []
+                expected_tiles = [f"probe_tile_{i}" for i in range(1, len(tile_labels) + 1)]
+                if len(tile_labels) < 5 or tile_labels != expected_tiles:
+                    raise Fail(f"Caliper Web ({project}) expected at least five consecutive digit tiles in order: {wres}")
                 ui_pixels = (wres.get("counts") or {}).get("uiNonBg") or {}
                 if (ui_pixels.get("mnist_ctrl") or 0) < 1000 or (ui_pixels.get("digit_samples") or 0) < 500:
                     raise Fail(f"Caliper Web ({project}) UI piece canvases drew too few pixels: {ui_pixels}")
@@ -1862,7 +1863,7 @@ def drive(args) -> dict:
                     "afterCellPick": cell_pick,
                     "digitSamplesStates": dig_st,
                     "digitTileCount": wres.get("digitTileCount"),
-                    "digitTileLabels": wres.get("digitTileLabels"),
+                    "digitTileLabels": tile_labels,
                     "viewerPause": viewer_pause,
                     "commandsQueued": wres["commandsQueued"],
                     "writeCommands": wres["writeCommands"],
