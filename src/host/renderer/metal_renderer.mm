@@ -15,6 +15,7 @@
 #include "../pages/load_ui_textures.h"
 #include "host_renderer.h"
 #include "../env_gen.h"
+#include "gfx/colormap_keys.h"
 #include "gfx/gfx.h"
 #include "gfx/metal_backend.h"
 #include <caliper/services/tensor_bridge_v1_2.h>   // CALIPER_ALLOC_HANDLE_MTLBUFFER
@@ -45,20 +46,10 @@
 
 namespace caliper_host {
 
-// Resolve a colormap id to its 256-entry RGBA8 LUT (tensor_bridge.cpp, present
-// in every exe/test link scope that pulls this backend). Unlike
-// tex_update_from_device — where the bridge hands the renderer a resolved
-// lut256 — the v1.2 imported path receives the raw colormap id (the texture's
-// pinned mapping), so the renderer resolves it here.
-const uint32_t* colormap_lut(int32_t colormap);
-
 namespace {
 
-// Cross-backend determinism contract (§16): the compute colormap must produce
-// the SAME bytes as the CPU reference. The index math below is byte-identical
-//   idx = clamp((v - vmin)/(vmax - vmin), 0, 1) * 255 + 0.5  (floor)
-// to the staged path. LUT is 256 RGBA8 entries packed little-endian as
-// r | g<<8 | b<<16 | a<<24; RGBA8Unorm store rounds byte/255 back to byte.
+// The CPU reference supplies the first unsigned key for each colormap level.
+// The RGBA8Unorm store rounds the normalized LUT channels back to bytes.
 static const char* kColormapShaderSrc = R"metal(
 #include <metal_stdlib>
 using namespace metal;
@@ -68,22 +59,33 @@ struct CmapParams {
     uint  h;
     uint  sx;    // element stride along x
     uint  sy;    // element stride along y
-    float vmin;
-    float vmax;
+    uint  flip;
+    uint  keys[256];
 };
 
-kernel void cmap_f32(device const float*  src  [[buffer(0)]],
+uint colormap_index(uint bits, constant CmapParams& p) {
+    if ((bits & 0x7fffffffu) > 0x7f800000u) return 0u;  // NaN
+    uint key = ((bits >> 31u) ? ~bits : (bits | 0x80000000u)) ^ p.flip;
+    if (key < p.keys[1]) return 0u;
+    if (key >= p.keys[255]) return 255u;
+    uint lo = 1u, hi = 255u;
+    while (hi - lo > 1u) {
+        uint mid = (lo + hi) >> 1u;
+        if (key >= p.keys[mid]) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+kernel void cmap_f32(device const uint*   src  [[buffer(0)]],
                      device const uint*   lut  [[buffer(1)]],
                      constant CmapParams& p    [[buffer(2)]],
                      texture2d<float, access::write> dst [[texture(0)]],
                      uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= p.w || gid.y >= p.h) return;
-    float v = src[gid.y * p.sy + gid.x * p.sx];
-    float denom = p.vmax - p.vmin;
-    float t = denom != 0.0f ? (v - p.vmin) / denom : 0.0f;
-    t = clamp(t, 0.0f, 1.0f);
-    uint idx = (uint)(t * 255.0f + 0.5f);
+    uint bits = src[gid.y * p.sy + gid.x * p.sx];
+    uint idx = colormap_index(bits, p);
     uint packed = lut[idx];
     float4 c = float4(float(packed        & 0xffu),
                       float((packed >> 8)  & 0xffu),
@@ -94,8 +96,8 @@ kernel void cmap_f32(device const float*  src  [[buffer(0)]],
 )metal";
 
 struct CmapParams {
-    uint32_t w, h, sx, sy;
-    float    vmin, vmax;
+    uint32_t w, h, sx, sy, flip;
+    uint32_t keys[256];
 };
 
 // Byte extent a tensor addresses: (max linear element index + 1) * elem_size,
@@ -983,8 +985,11 @@ private:
         // Strides are in elements (§7.2). Fall back to row-major contiguous.
         p.sx = (t.ndim >= 1) ? (uint32_t)t.strides[t.ndim - 1] : 1u;
         p.sy = (t.ndim >= 2) ? (uint32_t)t.strides[t.ndim - 2] : p.w;
-        p.vmin = vmin;
-        p.vmax = vmax;
+        // Keys depend only on the range. Use one cache ID and upload lut256 as supplied.
+        const auto& block = *cmap_keys_.block(CALIPER_CMAP_VIRIDIS, vmin, vmax);
+        p.flip = block.flip;
+        for (uint32_t i = 0; i < 256; ++i)
+            p.keys[i] = block.levels[i][0];
 
         id<MTLBuffer> lutbuf = [device_ newBufferWithBytes:lut256
                                                     length:256 * sizeof(uint32_t)
@@ -1063,6 +1068,7 @@ private:
     CAMetalLayer*               layer_  = nil;
     MTLRenderPassDescriptor*    pass_desc_ = nil;
     id<MTLComputePipelineState> cmap_pipeline_ = nil;
+    caliper_gfx::cmap::KeyBlockCache cmap_keys_;
 
     // Window capture (window_capture_*). The state is shared with the copy's
     // completion handler, which may run after a frame and on another thread:
