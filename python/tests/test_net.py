@@ -8,12 +8,14 @@ import asyncio
 import gc
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
 import threading
 import time
 import types
+from concurrent.futures import Future
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +25,7 @@ import torch.nn.functional as F
 
 import caliper
 from caliper import _net, _wire as w
-from net_helpers import confirm_attachment
+from net_helpers import RawViewer, confirm_attachment
 
 PKG = Path(caliper.__file__).resolve().parent
 websockets = pytest.importorskip("websockets")
@@ -59,60 +61,108 @@ def server(mode):
     s.close()
 
 
-def run(coro, timeout=30.0):
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def _pump_until(event, pump):
+    """Drive training on this thread while the event loop receives the result."""
+    result = asyncio.ensure_future(event)
+    loop = asyncio.get_running_loop()
+    failed = loop.create_future()
+
+    def step():
+        if result.done() or failed.done():
+            return
+        try:
+            pump()
+        except BaseException as exc:
+            failed.set_result(exc)
+        else:
+            loop.call_soon(step)
+
+    loop.call_soon(step)
+    try:
+        done, _ = await asyncio.wait((result, failed), return_when=asyncio.FIRST_COMPLETED)
+        if failed in done:
+            raise failed.result()
+        return result.result()
+    finally:
+        failed.cancel()
+        if not result.done():
+            result.cancel()
+        await asyncio.gather(result, return_exceptions=True)
 
 
 class Client:
     """A viewer: HELLO, then everything decoded; helpers to wait for a type. The connection
     ends at the VIEWS that confirms the attachment (net_helpers.confirm_attachment)."""
 
-    def __init__(self, server, origin=None, url=None, max_queue=16):
+    def __init__(self, server, origin=None, url=None, max_queue=16, *, answer_ping=True):
         self.url = url or server.stream_url
         self.origin = origin
         self.max_queue = max_queue
+        self.answer_ping = answer_ping
         self.ws = None
         self.inbox: list = []
         self.views: set = set()               # names in the last VIEWS received
 
     async def __aenter__(self):
         kw = {"origin": self.origin} if self.origin else {}
-        self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1,
-                                max_queue=self.max_queue, **kw).__aenter__()
+        self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
+                                open_timeout=None, close_timeout=None, max_queue=self.max_queue,
+                                **kw)
         await self.send(w.Hello("viewer", software={"name": "test", "version": "0"}))
         self.welcome = await self.expect(w.Welcome)
         await confirm_attachment(self)
         return self
 
     async def __aexit__(self, *exc):
-        await self.ws.close()
+        await self.close()
+
+    async def close(self):
+        closing = asyncio.create_task(self.ws.close())
+        try:
+            # A full receive queue can pause reads before the peer's close frame.
+            async for _ in self.ws:
+                pass
+        except ConnectionClosed:
+            pass
+        finally:
+            await closing
 
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def recv(self, timeout=10.0):
-        m = w.decode(await asyncio.wait_for(self.ws.recv(), timeout))
+    async def recv_frame(self):
+        frame = await self.ws.recv()
+        m = w.decode(frame)
         if isinstance(m, w.Views):
             self.views = {v["name"] for v in m.views}
+        if type(m) is w.Ping and self.answer_ping:
+            await self.send(w.Pong(m.nonce))
+        return m, len(frame)
+
+    async def recv(self):
+        m, _ = await self.recv_frame()
         return m
 
-    async def expect(self, cls, timeout=10.0, pred=lambda m: True, pump=None):
-        """The next message of type ``cls`` matching ``pred``; ``pump()`` runs
-        (synchronously, as a training step would) while waiting."""
-        deadline = time.monotonic() + timeout
-        while True:
-            for i, m in enumerate(self.inbox):
+    async def expect(self, cls, pred=lambda m: True, pump=None):
+        """Return the first matching message and keep earlier messages in order."""
+        for i, m in enumerate(self.inbox):
+            if isinstance(m, cls) and pred(m):
+                return self.inbox.pop(i)
+
+        async def receive():
+            while True:
+                m = await self.recv()
                 if isinstance(m, cls) and pred(m):
-                    return self.inbox.pop(i)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"no {cls.__name__}; got {[type(m).__name__ for m in self.inbox]}")
-            if pump is not None:
-                pump()
-            try:
-                self.inbox.append(await self.recv(0.02 if pump is not None else left))
-            except asyncio.TimeoutError:
-                pass
+                    return m
+                self.inbox.append(m)
+
+        if pump is None:
+            return await receive()
+        return await _pump_until(receive(), pump)
 
     async def subscribe(self, sub, view, data_view=None, max_rate=None, pump=None):
         if view not in self.views:
@@ -124,7 +174,7 @@ class Client:
 
 def _http(port, path, headers, method="GET"):
     """A raw HTTP/1.1 request; returns (status, headers dict, body)."""
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+    with socket.create_connection(("127.0.0.1", port), timeout=None) as s:
         lines = [f"{method} {path} HTTP/1.1"] + [f"{k}: {v}" for k, v in headers.items()]
         s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
         data = b""
@@ -204,30 +254,20 @@ def test_context_manager(mode):
     assert s.closed and caliper._server is None
 
 
-def _wait_for(pred, timeout=10.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if pred():
-            return True
-        time.sleep(0.01)
-    return pred()
-
-
 def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
-    """serve() writes <app data>/streams/<pid>.json, owner-only, with the stream
-    URL and its token, which the app's session list (F4) reads; the view list
-    follows the views; close() removes it."""
+    """serve() publishes a private discovery record and updates its views."""
     data = tmp_path / "data"
     monkeypatch.setenv("CALIPER_DATA_DIR", str(data))
     assert _net.app_data_dir() == str(data)
-    path = data / "streams" / f"{os.getpid()}.json"
     s = caliper.serve()
     try:
-        assert path.is_file()
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert path.stat().st_mode & 0o777 == 0o600
         assert (data / "streams").stat().st_mode & 0o777 == 0o700
         info = json.loads(path.read_text())
-        assert info["version"] == 1
+        assert info["version"] == (2 if sys.platform == "linux" else 1)
         assert info["pid"] == os.getpid()
         assert info["host"] == socket.gethostname()
         assert info["session"] == s.session
@@ -239,19 +279,37 @@ def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
         assert info["stream_url"] == s.stream_url
         assert info["stream_url"].startswith(f"ws://127.0.0.1:{s.port}/v3/stream?token=")
         assert info["control"] is True
-        assert set(info) == {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
-                             "stream_url", "control", "views"}
+        fields = {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
+                  "stream_url", "control", "views"}
+        if sys.platform == "linux":
+            fields.update(("boot_id", "net_ns"))
+            assert info["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            assert info["net_ns"] == Path("/proc/thread-self/ns/net").stat().st_ino
+        assert set(info) == fields
         # A new view reaches the file from the pump thread (a series registers
         # its view at once; a heatmap only once a viewer is attached).
+        published = threading.Event()
+        write = s._stream_file.write
+
+        def record_write(views=None):
+            ok = write(views)
+            if views is not None and "loss_s" in views:
+                published.set()
+            return ok
+
+        monkeypatch.setattr(s._stream_file, "write", record_write)
         caliper.series(1.0, name="loss_s")
-        assert _wait_for(lambda: "loss_s" in json.loads(path.read_text())["views"])
+        published.wait()
+        assert "loss_s" in json.loads(path.read_text())["views"]
         assert not list((data / "streams").glob("*.tmp.*"))
     finally:
         s.close()
     assert not path.exists()
-    # A read-only server says so; a second serve() writes the file again.
     s = caliper.serve(control=False)
     try:
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert json.loads(path.read_text())["control"] is False
     finally:
         s.close()
@@ -273,7 +331,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
     s = caliper.serve()
     try:
         assert target.read_text() == "untouched\n"
-        assert not (streams / f"{os.getpid()}.json").exists()
+        assert not list(streams.glob("*.json"))
         err = capfd.readouterr().err
         assert "the stream file is not written" in err and "0700" in err
         assert s.token not in err
@@ -281,6 +339,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
         s.close()
 
 
+@pytest.mark.skipif(sys.platform == "linux", reason="fixed temporary name belongs to version 1")
 def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, monkeypatch):
     """In a folder of this user's alone, a leftover at the temporary name is
     removed and the file is made new, never written through."""
@@ -301,6 +360,114 @@ def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, mo
         assert target.read_text() == "untouched\n"
     finally:
         s.close()
+
+
+@pytest.fixture
+def linux_stream_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    server = types.SimpleNamespace(identity={"id": "clp-fixture", "script": "train.py", "start_unix_ms": 1},
+                                   port=54321, stream_url="ws://127.0.0.1:54321/v3/stream?token=fixture",
+                                   control=False)
+    record = _net.StreamFile(server, _net._stream_scope())
+    assert record.write(())
+    try:
+        yield record
+    finally:
+        record.remove()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks")
+def test_stream_file_locks_both_inodes_before_replacement(linux_stream_record, monkeypatch):
+    import fcntl
+
+    record = linux_stream_record
+    path = Path(record.path)
+    replace = os.replace
+    checked = []
+
+    def check_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if dst == path.name:
+            # The version 1 reader skips this name before it tests a PID.
+            assert src.startswith(f"{path.stem}.tmp.v2.")
+            assert ".json.tmp." not in src and not src.endswith(".json")
+            for name, directory in ((src, src_dir_fd), (dst, dst_dir_fd)):
+                with os.fdopen(os.open(name, os.O_RDWR, dir_fd=directory), "rb") as current:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            checked.append(dst)
+        return replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "replace", check_replace)
+    assert record.write(("second",))
+    assert checked == [path.name]
+    assert json.loads(path.read_text())["views"] == ["second"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux record names and ownership")
+def test_stream_file_collision_and_unowned_replacement(linux_stream_record, tmp_path):
+    record = linux_stream_record
+    original = Path(record.path)
+    other = _net.StreamFile(record.server, _net._stream_scope())
+    try:
+        assert other.path == record.path
+        assert other.write(("other",))
+        assert other.path != record.path
+        assert json.loads(original.read_text())["views"] == []
+        assert json.loads(Path(other.path).read_text())["views"] == ["other"]
+    finally:
+        other.remove()
+    assert not Path(other.path).exists()
+    assert original.exists()
+
+    replacement = tmp_path / "replacement"
+    replacement.write_text("other owner's file")
+    replacement.replace(original)
+    assert not record.write(("update",))
+    record.remove()
+    assert original.read_text() == "other owner's file"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks and fork")
+def test_stream_file_fork_child_releases_the_descriptor(linux_stream_record):
+    import errno
+    import fcntl
+    import signal
+
+    record = linux_stream_record
+    path = Path(record.path)
+    with record._lock:
+        fd = record._fd
+        assert fd is not None
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(5)
+            code = 1
+            try:
+                record.remove()
+                if not record.write(("fork child",)):
+                    try:
+                        os.fstat(fd)
+                    except OSError as e:
+                        code = int(e.errno != errno.EBADF)
+            finally:
+                os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    with path.open("r+b") as current:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert json.loads(path.read_text())["views"] == []
+    record.remove()
+    assert not path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux network namespace identity")
+def test_stream_file_without_network_identity_leaves_serve_working(mode, tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(_net, "_stream_scope", lambda: None)
+    with caliper.serve() as server:
+        assert not server.closed and server.url.startswith("http://127.0.0.1:")
+        assert not list((tmp_path / "streams").glob("*.json"))
 
 
 def test_stream_file_failure_leaves_serve_working(mode, tmp_path, monkeypatch):
@@ -381,7 +548,8 @@ def test_only_get(server, method):
 
 def test_producer_refused_4002(server):
     async def go():
-        async with connect(server.stream_url, max_size=None) as ws:
+        async with connect(server.stream_url, max_size=None, open_timeout=None,
+                           close_timeout=None, ping_interval=None) as ws:
             await ws.send(w.encode(w.Hello("producer", session={
                 "id": "clp-1-abc", "script": "x", "pid": 1, "start_unix_ms": 1})))
             m = w.decode(await ws.recv())
@@ -394,7 +562,8 @@ def test_producer_refused_4002(server):
 
 def test_wrong_major_4001(server):
     async def go():
-        async with connect(server.stream_url, max_size=None) as ws:
+        async with connect(server.stream_url, max_size=None, open_timeout=None,
+                           close_timeout=None, ping_interval=None) as ws:
             b = bytearray(w.encode(w.Hello("viewer")))
             b[4] = 4
             await ws.send(bytes(b))
@@ -417,7 +586,8 @@ def test_text_message_1003(server):
 
 def test_first_message_must_be_hello(server):
     async def go():
-        async with connect(server.stream_url, max_size=None) as ws:
+        async with connect(server.stream_url, max_size=None, open_timeout=None,
+                           close_timeout=None, ping_interval=None) as ws:
             await ws.send(w.encode(w.Ping(1)))
             with pytest.raises(ConnectionClosed):
                 while True:
@@ -431,9 +601,10 @@ def test_handshake_timeout_4003(mode, monkeypatch):
     server = caliper.serve()
 
     async def go():
-        async with connect(server.stream_url, max_size=None) as ws:
+        async with connect(server.stream_url, max_size=None, open_timeout=None,
+                           close_timeout=None, ping_interval=None) as ws:
             with pytest.raises(ConnectionClosed):
-                await asyncio.wait_for(ws.recv(), 5)
+                await ws.recv()
             return ws.close_code
     try:
         assert run(go()) == w.CLOSE_HANDSHAKE_TIMEOUT
@@ -447,8 +618,8 @@ def test_idle_ping_then_4004(mode, monkeypatch):
     server = caliper.serve()
 
     async def go():
-        async with Client(server) as c:
-            ping = await c.expect(w.Ping, timeout=5)
+        async with Client(server, answer_ping=False) as c:
+            ping = await c.expect(w.Ping)
             assert isinstance(ping.nonce, int)
             with pytest.raises(ConnectionClosed):
                 while True:
@@ -479,17 +650,8 @@ def test_handshake_sessions_views_ping(server):
             # The VIEWS of the detachment, and not a list that the server sent before it.
             v = await c.expect(w.Views, pred=lambda m: m.session is None)
             assert v.views == []
-            assert not server.transport.attached() or _wait(lambda: not server.transport.attached())
+            assert not server.transport.attached()
     run(go())
-
-
-def _wait(pred, timeout=5.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if pred():
-            return True
-        time.sleep(0.01)
-    return pred()
 
 
 # ---------------------------------------------------------------------------
@@ -791,9 +953,14 @@ def test_remove_ends_subscriptions(server):
             await c.subscribe(1, "gone", pump=show)
             await c.expect(w.Snapshot, pump=show)
             caliper.remove("gone")
-            v = await c.expect(w.Views, pred=lambda m: all(x["name"] != "gone" for x in m.views))
-            assert v is not None
-            assert _wait(lambda: server.stats()["connections"][0]["subscriptions"] == 0)
+            # Only a list after the snapshot can confirm removal. The inbox can
+            # still hold the empty list from the initial attachment.
+            while True:
+                v = await c.recv()
+                if isinstance(v, w.Views) and all(x["name"] != "gone" for x in v.views):
+                    break
+            assert v.session == server.session
+            assert server.stats()["connections"][0]["subscriptions"] == 0
     run(go())
 
 
@@ -878,11 +1045,11 @@ def test_slow_viewer_latest_wins(server, device):
 
             async def drain():
                 while True:
-                    await c.ws.recv()
-            reader = asyncio.ensure_future(drain())
-            await loop.run_in_executor(None, steps, 1.0)            # warm-up, the viewer reads
-            reader.cancel()
-            await asyncio.sleep(0.1)
+                    await c.recv()
+            async with asyncio.TaskGroup() as tasks:
+                reader = tasks.create_task(drain())
+                await loop.run_in_executor(None, steps, 1.0)        # warm-up, the viewer reads
+                reader.cancel()
             sent0 = server.stats()["connections"][0]["snapshots_sent"]
             rss, slow = [], 0.0
             for seconds in (0.0, stall_s, 2 * stall_s):              # the viewer reads nothing
@@ -892,10 +1059,10 @@ def test_slow_viewer_latest_wins(server, device):
             st = server.stats()["connections"][0]
             seq_last = server.stats()["views"]["big"]["seq"]
             # Latest wins: once the viewer reads again it gets the last snapshot taken. The
-            # wait for it is a fence with no clock (expect's timeout is the hang guard).
+            # sequence identifies the snapshot that completes the wait.
             last = await c.expect(w.Snapshot, pred=lambda m: m.seq == seq_last)
             return slow, rss, st, st["snapshots_sent"] - sent0, last
-    slow, rss, st, sent, last = run(go(), 60)
+    slow, rss, st, sent, last = run(go())
     assert slow < stall_s, slow                     # no call waits for the stalled socket
     assert st["superseded"] > 0 and sent < 20      # stalled sends; newer snapshots replaced older
     # Nothing queues up: the long window grows no more than the short one, but for what can be in
@@ -952,11 +1119,14 @@ def test_two_viewers_share_a_group(server):
 # ---------------------------------------------------------------------------
 def test_events_reach_python(server):
     seen, threads = [], []
+    delivered = threading.Event()
 
     @server.on_event
     def handler(ev):
         seen.append(ev)
         threads.append(threading.current_thread().name)
+        if len(seen) == 2:
+            delivered.set()
 
     async def go():
         async with Client(server) as c:
@@ -966,7 +1136,8 @@ def test_events_reach_python(server):
             await c.send(w.Ping(1))
             await c.expect(w.Pong)
     run(go())
-    assert _wait(lambda: len(seen) == 2)
+    delivered.wait()
+    assert len(seen) == 2
     assert [e["type"] for e in seen] == ["select", "pick"]
     assert seen[0]["detail"] == {"rows": [1, 5], "cols": [0, 3]} and seen[0]["seq"] == 4
     assert set(threads) == {"caliper.events"}
@@ -977,8 +1148,14 @@ def test_events_reach_python(server):
 
 def test_event_handler_errors_do_not_stop_delivery(server):
     got = []
+    delivered = threading.Event()
     server.on_event(lambda ev: 1 / 0)
-    server.on_event(got.append)
+
+    @server.on_event
+    def record(ev):
+        got.append(ev)
+        if len(got) == 3:
+            delivered.set()
 
     async def go():
         async with Client(server) as c:
@@ -989,10 +1166,25 @@ def test_event_handler_errors_do_not_stop_delivery(server):
             await c.expect(w.Pong)
     with pytest.warns(RuntimeWarning):
         run(go())
-        assert _wait(lambda: len(got) == 3)
+        delivered.wait()
+        assert len(got) == 3
 
 
-def test_event_queue_is_bounded(server):
+@pytest.fixture
+def viewer_closed(server, monkeypatch):
+    closed = threading.Event()
+    close = _net.Link.close
+
+    def record_close(link):
+        close(link)
+        if link.p is server.producer:
+            closed.set()
+
+    monkeypatch.setattr(_net.Link, "close", record_close)
+    return closed
+
+
+def test_event_queue_is_bounded(server, viewer_closed):
     async def go():
         async with Client(server) as c:
             await c.expect(w.Views)
@@ -1001,7 +1193,8 @@ def test_event_queue_is_bounded(server):
             await c.send(w.Ping(1))
             await c.expect(w.Pong)
     run(go())
-    assert _wait(lambda: server.counters["connections"] == 1 and not server.producer.links)
+    viewer_closed.wait()
+    assert server.counters["connections"] == 1 and not server.producer.links
     evs = server.events()
     assert len(evs) == w.MAX_QUEUED_EVENTS and evs[-1]["detail"] == {"step": w.MAX_QUEUED_EVENTS + 49}
 
@@ -1028,20 +1221,21 @@ def test_close_with_a_viewer_connected(mode):
     assert run(go()) == w.CLOSE_GOING_AWAY
     assert server.closed and caliper._server is None
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", port), timeout=1).close()
-    assert _wait(lambda: not any(t.name == "caliper.net" and t.is_alive()
-                                 for t in threading.enumerate()))
+        socket.create_connection(("127.0.0.1", port), timeout=None).close()
+    server._thread.join()
+    assert not any(t.name == "caliper.net" and t.is_alive() for t in threading.enumerate())
     gc.collect()
     assert caliper.show(W, name="w") is False          # no route left
 
 
-def test_viewer_disconnect_detaches(server):
+def test_viewer_disconnect_detaches(server, viewer_closed):
     async def go():
         async with Client(server) as c:
             await c.expect(w.Views)
-            assert _wait(lambda: server.transport.attached())
+            assert server.transport.attached()
     run(go())
-    assert _wait(lambda: not server.transport.attached())
+    viewer_closed.wait()
+    assert not server.transport.attached()
 
 
 # ---------------------------------------------------------------------------
@@ -1050,71 +1244,108 @@ def test_viewer_disconnect_detaches(server):
 DEV = "mps" if MPS else "cpu"
 
 
-def _raw_viewer(server):
-    """A WebSocket viewer on a bare socket (to reset it in the middle of a frame)."""
-    import base64
-    s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
-    key = base64.b64encode(os.urandom(16)).decode()
-    s.sendall((f"GET /v3/stream?token={server.token} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
-               f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-               "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-    head = b""
-    while b"\r\n\r\n" not in head:
-        head += s.recv(1)
-    assert b" 101 " in head.split(b"\r\n")[0]
-    return s
+async def _write_blocked(server):
+    """Check the writer independently of the snapshot rate."""
+    if hasattr(server, "nio"):
+        def probe():
+            # A control frame has no subscription interval. On an existing
+            # listener, listen() waits for the sender loop. stats() acquires
+            # its lock after that loop has pumped every connection.
+            conn, = server.stats()["connections"]
+            if not conn["control_frames"]:
+                assert server.nio.send(conn["id"], w.encode(w.Pong(0)))
+            assert server.nio.listen(server.port) == server.port
+            conns = server.stats()["connections"]
+            assert conns, "viewer disconnected before shutdown"
+            return bool(conns[0]["control_frames"])
+
+        return await asyncio.to_thread(probe)
+
+    async def paused():
+        # The transport calls pause_writing when the writer must drain.
+        conns = server._listener.conns
+        assert conns, "viewer disconnected before shutdown"
+        ws, = conns
+        return ws.paused
+
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(paused(), server._loop))
 
 
-def _raw_send(s, payload: bytes) -> None:
-    import struct as st
-    mask = os.urandom(4)
-    n = len(payload)
-    if n < 126:
-        hdr = bytes((0x82, 0x80 | n))
-    elif n < 65536:
-        hdr = bytes((0x82, 0x80 | 126)) + st.pack("!H", n)
-    else:
-        hdr = bytes((0x82, 0x80 | 127)) + st.pack("!Q", n)
-    m = np.frombuffer(mask * (n // 4 + 1), np.uint8)[:n]
-    s.sendall(hdr + mask + (np.frombuffer(payload, np.uint8) ^ m).tobytes())
-
-
-def test_viewer_resets_in_the_middle_of_a_frame(server):
-    W = torch.randn(2048, 2048, device=DEV)
-    show = lambda: caliper.show(W, name="big", rate=0)  # noqa: E731
-    s = _raw_viewer(server)
-    _raw_send(s, w.encode(w.Hello("viewer")))
-    end = time.monotonic() + 10
-    while "big" not in server.stats()["views"] and time.monotonic() < end:
+async def _wait_for_stall(server, show, replacements):
+    """Observe replacement while a socket write is blocked."""
+    baseline = None
+    while True:
         show()
-        time.sleep(0.01)
-    _raw_send(s, w.encode(w.Subscribe(1, "big", 1, 240.0, {"budget": {"max_extent": 2048}})))
-    got = 0
-    while got < 6 << 20:                    # into the middle of a 16 MB snapshot frame
-        show()
-        got += len(s.recv(1 << 20))
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct_linger_zero())
-    s.close()                               # RST, mid-frame
-    for _ in range(50):
-        show()
-    assert _wait(lambda: not server.stats()["connections"])
+        if not await _write_blocked(server):
+            baseline = None
+            continue
+        conns = server.stats()["connections"]
+        assert conns, "viewer disconnected during the stall"
+        count = conns[0].get("superseded", 0)
+        if baseline is None:
+            baseline = count
+        elif count - baseline >= replacements:
+            return
+
+
+def test_viewer_resets_in_the_middle_of_a_frame(server, monkeypatch):
+    producer = server.producer
+    join = producer.join
+    disconnected = threading.Event()
+
+    def subscribe_and_show(viewer, name, tensor, data_view=None, max_rate=None):
+        def record_join(link, sub):
+            join(link, sub)
+            if sub.view == "big":
+                close = link.close
+
+                def record_close():
+                    close()
+                    disconnected.set()
+
+                monkeypatch.setattr(link, "close", record_close)
+            signal.sendall(b"J")
+
+        viewer.send(w.Hello("viewer"))
+        assert isinstance(viewer.next(), w.Welcome)
+        viewer.expect(lambda m: isinstance(m, w.Views) and m.session == server.session, "attached VIEWS")
+        caliper.show(tensor, name=name, rate=0)  # The first call registers the offer.
+        viewer.expect(lambda m: isinstance(m, w.Views) and any(
+            v["name"] == name and v["sources"] for v in m.views), f"VIEWS with {name}")
+        ready, signal = socket.socketpair()
+        with ready, signal, monkeypatch.context() as hooks:
+            hooks.setattr(producer, "join", record_join)
+            viewer.send(w.Subscribe(1, name, 1, max_rate=max_rate, data_view=data_view))
+            reply = viewer.expect(lambda m: isinstance(m, w.ViewReply) and m.request_id == 1, "VIEW_REPLY")
+            assert reply.error is None
+            # VIEW_REPLY can precede the group join. Answer PINGs until the join completes.
+            while ready not in select.select([ready, viewer.s], [], [])[0]:
+                assert viewer.next() is not None, "closed before the group join"
+            assert ready.recv(1) == b"J"
+        assert server.ring.snapshot_subscriptions([name])
+        with server.ring.immediate_publish():
+            assert caliper.show(tensor, name=name, rate=0)
+
+    big = torch.randn(2048, 2048, device=DEV)
+    with RawViewer(server) as viewer:
+        subscribe_and_show(viewer, "big", big, {"budget": {"max_extent": big.shape[0]}}, max_rate=240.0)
+        viewer.reset_mid_snapshot()
+        for _ in range(50):
+            caliper.show(big, name="big", rate=0)
+
+    disconnected.wait()
+    connections = server.stats()["connections"]
+    assert not connections
+
     small = torch.randn(64, 64, device=DEV)
-
-    async def go():                         # the server serves the next viewer as before
-        async with Client(server) as c:
-            await c.subscribe(1, "small", pump=lambda: caliper.show(small, name="small", rate=0))
-            sn = await c.expect(w.Snapshot, pump=lambda: caliper.show(small, name="small", rate=0))
-            assert sn.data.array().shape == (64, 64)
-    run(go())
+    with RawViewer(server) as viewer:
+        subscribe_and_show(viewer, "small", small)
+        sn = viewer.expect(lambda m: isinstance(m, w.Snapshot) and m.view == "small" and m.sub == 1,
+                           "the small snapshot")
+        assert sn.data.array().shape == (64, 64)
 
 
-def struct_linger_zero() -> bytes:
-    import struct as st
-    return st.pack("ii", 1, 0)
-
-
-def test_shutdown_with_frames_queued(mode):
-    server = caliper.serve()
+def test_shutdown_with_frames_queued(server):
     port = server.port
     W = torch.randn(2048, 2048, device=DEV)
     show = lambda: caliper.show(W, name="big", rate=0)  # noqa: E731
@@ -1123,21 +1354,19 @@ def test_shutdown_with_frames_queued(mode):
         async with Client(server, max_queue=1) as c:
             await c.subscribe(1, "big", {"budget": {"max_extent": 2048}}, max_rate=240, pump=show)
             await c.expect(w.Snapshot, pump=show)
-            loop = asyncio.get_running_loop()
-            end = time.monotonic() + 1.0
-            while time.monotonic() < end:     # the viewer reads nothing: its socket fills
-                show()
-                await asyncio.sleep(0)
-            t0 = time.monotonic()
-            await loop.run_in_executor(None, server.close)
-            return time.monotonic() - t0
-    took = run(go(), 60)
-    assert took < 8, took
+            c.ws.transport.pause_reading()
+            try:
+                await _wait_for_stall(server, show, replacements=1)
+                # Close must return before the viewer resumes reads.
+                await asyncio.to_thread(server.close)
+            finally:
+                c.ws.transport.resume_reading()
+    run(go())
     assert server.closed and caliper._server is None
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", port), timeout=1).close()
-    assert _wait(lambda: not any(t.name == "caliper.net" and t.is_alive()
-                                 for t in threading.enumerate()))
+        socket.create_connection(("127.0.0.1", port), timeout=None).close()
+    server._thread.join()
+    assert not any(t.name == "caliper.net" and t.is_alive() for t in threading.enumerate())
 
 
 def test_flood_of_control_messages(server):
@@ -1166,9 +1395,9 @@ def test_flood_of_control_messages(server):
                 await c.ws.send(f)
             await fut
             await c.send(w.Ping(9))
-            pong = await c.expect(w.Pong, timeout=60)
+            pong = await c.expect(w.Pong)
             return pong, float(np.median(base)), float(np.median(worst))
-    pong, base, med = run(go(), 120)
+    pong, base, med = run(go())
     assert pong.nonce == 9
     assert med < max(0.02, 10 * base), (med, base)   # a call stays cheap during the flood
     assert len(server.events()) <= w.MAX_QUEUED_EVENTS
@@ -1196,22 +1425,24 @@ def test_memory_flat_long_run(server):
 
             async def drain():
                 while True:
-                    largest[0] = max(largest[0], len(await c.ws.recv()))
-            reader = asyncio.ensure_future(drain())
-
+                    _, size = await c.recv_frame()
+                    largest[0] = max(largest[0], size)
             def run_for(seconds):
                 end = time.monotonic() + seconds
                 while time.monotonic() < end:
                     step()
-            await loop.run_in_executor(None, run_for, 2.0)          # warm-up
-            rss = []
-            for seconds in (0.0, 6.0, 12.0):                        # a window of 6 s, then 12 s
-                await loop.run_in_executor(None, run_for, seconds)
-                gc.collect()
-                rss.append(_memory_now_mb())
-            reader.cancel()
+            # Join the reader before Client.close starts to drain the socket.
+            async with asyncio.TaskGroup() as tasks:
+                reader = tasks.create_task(drain())
+                await loop.run_in_executor(None, run_for, 2.0)          # warm-up
+                rss = []
+                for seconds in (0.0, 6.0, 12.0):                        # a window of 6 s, then 12 s
+                    await loop.run_in_executor(None, run_for, seconds)
+                    gc.collect()
+                    rss.append(_memory_now_mb())
+                reader.cancel()
             return rss, largest[0]
-    rss, largest = run(go(), 90)
+    rss, largest = run(go())
     # The long window grows no more than the short one, but for what can be in flight
     # (_growth_check). The frames of the three views take at most _held_mb of the largest frame
     # that the viewer received, which is the 1.6 MB frame of the 100,000 points and their labels:
@@ -1239,12 +1470,14 @@ class FakeHub:
     def __init__(self, token="hubtoken-0123456789abcdefghij"):
         self.token = token
         self.hellos, self.msgs, self.closes = [], [], []
+        self.msg_connections = []
         self.ws = None
         self.loop = asyncio.new_event_loop()
-        self.ready = threading.Event()
+        self.ready = Future()
+        self.changed = asyncio.Event()
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
-        assert self.ready.wait(10)
+        self.ready.result()
 
     @property
     def url(self):
@@ -1252,9 +1485,15 @@ class FakeHub:
 
     def _run(self):
         asyncio.set_event_loop(self.loop)
-        self.loop.run_until_complete(self._start())
-        self.ready.set()
-        self.loop.run_forever()
+        try:
+            self.loop.run_until_complete(self._start())
+        except Exception as exc:
+            self.ready.set_exception(exc)
+        else:
+            self.ready.set_result(None)
+            self.loop.run_forever()
+        finally:
+            self.loop.close()
 
     async def _start(self):
         from websockets.asyncio.server import serve
@@ -1265,6 +1504,7 @@ class FakeHub:
                 return
             hello = w.decode(await ws.recv())
             self.hellos.append(hello)
+            connection = len(self.hellos)
             sid = hello.session["id"]
             if len(self.hellos) == 1:
                 sid += "-hub"
@@ -1272,18 +1512,24 @@ class FakeHub:
                                              dict(hello.session, id=sid))))
             self.ws = ws
             try:
-                async for m in ws:
-                    self.msgs.append(w.decode(m))
+                async for frame in ws:
+                    m = w.decode(frame)
+                    self.msgs.append(m)
+                    self.msg_connections.append(connection)
+                    self.changed.set()
+                    if type(m) is w.Ping:
+                        await ws.send(w.encode(w.Pong(m.nonce)))
             except ConnectionClosed:
                 pass
             self.closes.append(ws.close_code)
+            self.changed.set()
 
         self.server = await serve(handler, "127.0.0.1", 0, compression=None, max_size=None,
-                                  ping_interval=None)
+                                  open_timeout=None, close_timeout=None, ping_interval=None)
         self.port = self.server.sockets[0].getsockname()[1]
 
-    def call(self, coro, timeout=10):
-        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+    def call(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result()
 
     def send(self, msg):
         async def go():
@@ -1295,16 +1541,33 @@ class FakeHub:
             await self.ws.close(code)
         self.call(go())
 
-    def wait_for(self, pred, timeout=10.0, pump=None):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            for m in list(self.msgs):
-                if pred(m):
-                    return m
-            if pump is not None:
-                pump()
-            time.sleep(0.01)
-        raise TimeoutError(f"got {[type(m).__name__ for m in self.msgs]}")
+    def wait_for(self, pred, pump=None, *, connection=None):
+        async def receive():
+            cursor = 0
+            while True:
+                for i, m in enumerate(self.msgs[cursor:], cursor):
+                    if (connection is None or self.msg_connections[i] == connection) and pred(m):
+                        return m
+                cursor = len(self.msgs)
+                self.changed.clear()
+                await self.changed.wait()
+
+        if pump is None:
+            return self.call(receive())
+
+        async def go():
+            pending = asyncio.run_coroutine_threadsafe(receive(), self.loop)
+            return await _pump_until(asyncio.wrap_future(pending), pump)
+
+        return run(go())
+
+    def wait_closed(self):
+        async def receive():
+            while not self.closes:
+                self.changed.clear()
+                await self.changed.wait()
+
+        self.call(receive())
 
     def close(self):
         async def go():
@@ -1314,6 +1577,7 @@ class FakeHub:
             self.call(go())
         finally:
             self.loop.call_soon_threadsafe(self.loop.stop)
+            self.t.join()
 
 
 needs_native = pytest.mark.skipif(not NATIVE, reason="caliper.connect() needs caliper._netio")
@@ -1332,7 +1596,8 @@ def hub(monkeypatch):
 @needs_native
 def test_connect_streams_to_a_hub(hub):
     conn = caliper.connect(hub.url)
-    assert conn.wait_connected()
+    hub.wait_for(lambda m: isinstance(m, w.Views))
+    assert conn.connected
     (hello,) = hub.hellos
     assert hello.role == "producer" and hello.session["pid"] == os.getpid()
     assert conn.session == hello.session["id"] + "-hub"              # the hub's assignment
@@ -1351,30 +1616,46 @@ def test_connect_streams_to_a_hub(hub):
         caliper.series(float(i), name="loss")
     hub.wait_for(lambda m: isinstance(m, w.Views) and any(v["name"] == "loss" for v in m.views))
     hub.send(w.Subscribe(8, "loss", 80))
-    vals = []
-    end = time.monotonic() + 10
-    while len(vals) < 100 and time.monotonic() < end:
-        vals = [x for m in hub.msgs if isinstance(m, w.Series) and m.sub == 8
-                for x in m.values.array().tolist()]
-        time.sleep(0.02)
+    hub.wait_for(lambda m: isinstance(m, w.Series) and m.sub == 8
+                 and m.start + len(m.values.array()) >= 100)
+    vals = [x for m in hub.msgs if isinstance(m, w.Series) and m.sub == 8
+            for x in m.values.array().tolist()]
     assert vals == [float(i) for i in range(100)]                   # the backfill
-    hub.send(w.Event("w", "pick", {"row": 3, "col": 4}, sub=7))
     s = _net.current_server() or _net._producer
-    assert _wait(lambda: [e["detail"] for e in s.events()] == [{"row": 3, "col": 4}])
+    delivered = threading.Event()
+    s.on_event(lambda ev: delivered.set())
+    hub.send(w.Event("w", "pick", {"row": 3, "col": 4}, sub=7))
+    delivered.wait()
+    assert [e["detail"] for e in s.events()] == [{"row": 3, "col": 4}]
     assert caliper._server is None                                  # nothing listens for viewers
 
 
 @needs_native
-def test_connect_reconnects_and_resumes(hub):
+def test_connect_reconnects_and_resumes(hub, monkeypatch):
     conn = caliper.connect(hub.url)
-    assert conn.wait_connected()
+    hub.wait_for(lambda m: isinstance(m, w.Views))
+    assert conn.connected
     assigned = conn.session
+    closed = threading.Event()
+    closed_connections = []
+    on_control = conn._p._on_control
+
+    def record_close(kind, conn_id, frame):
+        on_control(kind, conn_id, frame)
+        if kind == "closed":
+            closed_connections.append(conn_id)
+            if len(closed_connections) == 2:
+                closed.set()
+
+    monkeypatch.setattr(conn._p, "_on_control", record_close)
     hub.drop()
-    assert _wait(lambda: len(hub.hellos) == 2, timeout=10)
+    hub.wait_for(lambda m: isinstance(m, w.Views), connection=2)
+    assert len(hub.hellos) == 2
     assert hub.hellos[1].session["id"] == assigned                  # proposes the assigned id
-    assert conn.wait_connected() and conn.stats()["connects"] == 2
+    assert conn.connected and conn.stats()["connects"] == 2
     hub.send(w.Bye(w.BYE_REPLACED, "another connection of this session"))
-    assert _wait(lambda: conn.state == "replaced", timeout=5)
+    closed.wait()
+    assert conn.state == "replaced"
     # The client's loop sets "replaced" in the iteration that ends it, so no later
     # attempt follows, whatever the back-off: the attempt count stays.
     assert conn.stats()["attempts"] == 2 and len(hub.hellos) == 2
@@ -1419,7 +1700,8 @@ def test_connect_finds_the_hub(hub, monkeypatch, tmp_path):
     assert _net.hub_stream_url(hub.url) == hub.url
     monkeypatch.delenv("CALIPER_HUB_URL")
     conn = caliper.connect()                                        # through the hub file
-    assert conn.wait_connected()
+    hub.wait_for(lambda m: isinstance(m, w.Views))
+    assert conn.connected
     monkeypatch.setenv("CALIPER_HUB_FILE", str(tmp_path / "missing.json"))
     with pytest.raises(RuntimeError, match="no hub runs"):
         _net.hub_stream_url()
@@ -1428,10 +1710,18 @@ def test_connect_finds_the_hub(hub, monkeypatch, tmp_path):
 
 
 @needs_native
-def test_serve_and_connect_share_one_producer(hub):
+def test_serve_and_connect_share_one_producer(hub, monkeypatch):
     conn = caliper.connect(hub.url)
+    if sys.platform == "linux":
+        scope = _net._stream_scope()
+        assert scope is not None
+        monkeypatch.setattr(_net, "_stream_scope", lambda: None)
     server = caliper.serve()                                        # starts listening on the same producer
-    assert conn.wait_connected() and server is _net._producer
+    hub.wait_for(lambda m: isinstance(m, w.Views))
+    assert conn.connected and server is _net._producer
+    if sys.platform == "linux":
+        info = json.loads(Path(server._stream_file.path).read_text())
+        assert (info["boot_id"], info["net_ns"]) == scope
     W = torch.randn(64, 64, device=DEV)
     show = lambda: caliper.show(W, name="w", rate=0)  # noqa: E731
     hub.wait_for(lambda m: isinstance(m, w.Views) and any(v["name"] == "w" for v in m.views), pump=show)
@@ -1446,7 +1736,8 @@ def test_serve_and_connect_share_one_producer(hub):
     assert local.data.array().shape == remote.data.array().shape == (64, 64)
     assert server.stats()["views"]["w"]["groups"] == 1               # computed once for both
     caliper.close()
-    assert _wait(lambda: w.CLOSE_GOING_AWAY in hub.closes)
+    hub.wait_closed()
+    assert w.CLOSE_GOING_AWAY in hub.closes
     assert any(isinstance(m, w.Bye) and m.reason == w.BYE_SHUTDOWN for m in hub.msgs)
 
 
@@ -1716,7 +2007,7 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server):
         left = len(conns())
         ws.transport.abort()
         return closed, peak, n, left
-    closed, peak, n, left = run(go(), timeout=60)
+    closed, peak, n, left = run(go())
     assert n == 1 and left == 0
     assert peak <= limit
     assert caliper.show(W, name="w") is False         # still returns at once, nothing attached
@@ -1731,40 +2022,22 @@ def test_producer_state_broadcasts_coalesce_without_overflow(server, mode):
 
     async def go():
         ws = await connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
-                           close_timeout=1, max_queue=1)
-        await ws.send(w.encode(w.Hello(
+                           open_timeout=None, close_timeout=None, max_queue=1)
+        c = Client(server)
+        c.ws = ws
+        await c.send(w.Hello(
             "viewer",
             capabilities=[w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS],
             software={"name": "slow", "version": "0"},
-        )))
+        ))
         # Complete handshake and wait for initial attachment before calling show().
-        while True:
-            m = w.decode(await asyncio.wait_for(ws.recv(), 10.0))
-            if isinstance(m, w.Views) and m.session is not None:
-                break
-        got_views = False
-        while not got_views:
-            caliper.show(big, name="big", rate=0)
-            try:
-                m = w.decode(await asyncio.wait_for(ws.recv(), 0.05))
-            except asyncio.TimeoutError:
-                continue
-            if isinstance(m, w.Views) and any(v["name"] == "big" for v in m.views):
-                got_views = True
-        await ws.send(w.encode(w.Subscribe(1, "big", 101, 240.0)))
-        while True:
-            m = w.decode(await asyncio.wait_for(ws.recv(), 10.0))
-            if isinstance(m, w.ViewReply) and m.request_id == 101:
-                break
+        await c.expect(w.Views, pred=lambda m: m.session is not None)
+        show = lambda: caliper.show(big, name="big", rate=0)  # noqa: E731
+        reply = await c.subscribe(1, "big", max_rate=240.0, pump=show)
+        assert reply.error is None
 
         # Stop reading on `ws` and fill its transport buffer until snapshots supersede.
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            caliper.show(big, name="big", rate=0)
-            conns = server.stats()["connections"]
-            if conns and conns[0].get("superseded", 0) >= 3:
-                break
-            await asyncio.sleep(0.002)
+        await _wait_for_stall(server, show, replacements=3)
         conns = server.stats()["connections"]
         assert conns and conns[0].get("superseded", 0) >= 3, conns
         conn_id = conns[0]["id"]
@@ -1819,7 +2092,7 @@ def test_producer_state_broadcasts_coalesce_without_overflow(server, mode):
                     done.set()
 
             server._loop.call_soon_threadsafe(burst_on_loop)
-            assert done.wait(10.0)
+            done.wait()
             if err:
                 raise err[0]
 
@@ -1832,10 +2105,8 @@ def test_producer_state_broadcasts_coalesce_without_overflow(server, mode):
         last_ctl_step = None
         last_sel = {}
         last_ps_step = None
-        read_deadline = time.monotonic() + 15.0
-        while time.monotonic() < read_deadline:
-            raw = await asyncio.wait_for(ws.recv(), 5.0)
-            m = w.decode(raw)
+        while True:
+            m = await c.recv()
             if isinstance(m, w.Controls):
                 last_ctl_step = m.run.get("step")
             elif isinstance(m, w.Selection):
@@ -1845,10 +2116,10 @@ def test_producer_state_broadcasts_coalesce_without_overflow(server, mode):
             if (last_ctl_step == 150 and last_sel.get("samples") == [150]
                     and last_sel.get("step") == [1150] and last_ps_step == 150):
                 break
-        await ws.close()
+        await c.close()
         return last_ctl_step, last_sel, last_ps_step, server.stats()["producer"].get("overflow_closed", 0)
 
-    ctl_step, sel, ps_step, overflow = run(go(), timeout=45.0)
+    ctl_step, sel, ps_step, overflow = run(go())
     assert ctl_step == 150
     assert sel == {"samples": [150], "step": [1150]}
     assert ps_step == 150
@@ -1926,7 +2197,7 @@ def test_a_view_too_large_for_a_frame_is_refused(server):
     assert run(go()) == (1024, 1024)
 
 
-def test_a_snapshot_over_the_frame_limit_is_not_sent(server, mode):
+def test_a_snapshot_over_the_frame_limit_is_not_sent(server, mode, monkeypatch):
     """A snapshot that cannot be encoded (only possible past resolution, so it
     is handed to the native sender directly here) is counted and dropped, not
     sent as an empty message, and the connection goes on."""
@@ -1940,19 +2211,34 @@ def test_a_snapshot_over_the_frame_limit_is_not_sent(server, mode):
         async with Client(server) as c:
             await c.subscribe(1, "w", pump=show)
             await c.expect(w.Snapshot, pump=show, pred=lambda m: m.sub == 1)
-            v = server.ring.views["w"]
+            caliper.show(W, name="oversize", rate=0)
+            joined = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            join = server.producer.join
+
+            def record_join(link, sub):
+                join(link, sub)
+                if sub.view == "oversize":
+                    loop.call_soon_threadsafe(joined.set)
+
+            with monkeypatch.context() as hooks:
+                hooks.setattr(server.producer, "join", record_join)
+                reply = await c.subscribe(2, "oversize")
+                assert reply.error is None
+                await joined.wait()
+            v = server.ring.views["oversize"]
             gid = next(iter(v.groups.values())).__dict__["gid"]
-            server.nio.publish(gid, "w", 10_000, 0, int(w.Kind.HEATMAP), "[]", "", 0, 0, 0.0, 1.0, 0, 0,
+            failed = server.stats()["producer"]["encode_failed"]
+            server.nio.publish(gid, "oversize", 10_000, 0, int(w.Kind.HEATMAP), "[]", "", 0, 0,
+                               0.0, 1.0, 0, 0,
                                0, -1, int(w.DType.F32), [big.size, 1], big.ctypes.data, big.nbytes, 0, 0,
                                "", False, 0, 0)
-            # the native thread tries to send it and counts the failure
-            deadline = time.monotonic() + 10
-            while not server.stats()["producer"]["encode_failed"] and time.monotonic() < deadline:
-                await asyncio.sleep(0.01)
-            assert server.stats()["producer"]["encode_failed"] == 1
-            # the connection goes on: an empty message would have failed to decode here
-            await c.expect(w.Snapshot, pump=show, pred=lambda m: m.sub == 1 and m.seq < 10_000)
-            assert not any(isinstance(m, w.Snapshot) and m.seq == 10_000 for m in c.inbox)
+            # The native sender serves the least recently sent subscription first.
+            # Sub 2 has never sent a frame, so it precedes a new snapshot from sub 1.
+            seq = server.ring.views["w"].seq
+            await c.expect(w.Snapshot, pump=show, pred=lambda m: m.sub == 1 and m.seq > seq)
+            assert server.stats()["producer"]["encode_failed"] == failed + 1
+            assert not any(isinstance(m, w.Snapshot) and m.sub == 2 for m in c.inbox)
     run(go())
 
 
@@ -2025,7 +2311,7 @@ def test_native_close_from_two_threads_joins_once():
         for t in ts:
             t.start()
         for t in ts:
-            t.join(10)
+            t.join()
         assert len(done) == 3 and not any(t.is_alive() for t in ts)
         del nio                                       # the destructor's close() after both
 
@@ -2049,7 +2335,7 @@ def test_native_listen_after_close_fails_at_once():
             out.append(str(e))
     t = threading.Thread(target=listen, daemon=True)
     t.start()
-    t.join(10)
+    t.join()
     assert out == ["listen: the server is closed"]
 
 

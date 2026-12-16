@@ -8,19 +8,19 @@ The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 There are three ways to the pane:
 
-- **A new instrument.** In a project's workspace, F3 New Instrument in the page bar, **+** at the end of the tabs, or **New Instrument** in a project without instruments makes a new blueprint and opens it in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
+- **A new instrument.** In a project, click **New Instrument** or **+** at the end of the tabs. You can also press F3. The new blueprint opens in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
 - **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled instrument opens when no blueprint is open. On the live page, a new Untitled instrument opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
-- **An open blueprint.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
+- **An open blueprint.** Click **Build** in the page bar to turn build mode on or off. Press ⌘B on macOS or Ctrl+B elsewhere to do the same. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
-⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
+Click **Save** or press ⌘S to save the blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
 
 The first save of an instrument that was never saved opens the **Save Instrument** dialog. **Name** shows the title, and **ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. The ID follows the name until you edit the ID. Press Return or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
 
-The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. **Open in browser** (⌘O) opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
 
-The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before New Instrument, before you open another instrument or another project, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
+The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before New Instrument, before you open another instrument or another project, and before you close the window or quit with ⌘Q. The name is the blueprint's title. Click **Save** or press Enter to save and continue. **Don't Save** continues without a save. Click **Cancel** or press Esc to keep the current instrument.
 
-While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own instrument do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
+While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with **Cancel**. Esc cancels the wait. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own instrument do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
 ## Session Recovery
 
@@ -41,13 +41,13 @@ Build mode keeps the page bar, the status bar, the jobs tray and the approval ca
 | Sources | Left column, upper part | Above Primitives |
 | Primitives | Left column, lower part | Its eight primitive rows (`scene` included) |
 | Canvas | Center | The rest, always the largest region |
-| Blueprint text | Under the canvas, while ⌘T Text is on | 30 % of the center height, at least 9 lines |
+| Blueprint text | Under the canvas, when Text is open | 30 % of the center height, at least 9 lines |
 | Properties | Right column, upper part | The whole column, or 45 % of it above the side chat |
-| Side chat | Right column, lower part, while ⌘L Chat is on | 55 % of the column |
+| Side chat | Right column, lower part, when Chat is open | 55 % of the column |
 
 The left column is 17 % of the width (18 % with the chat open). The right column is 21 % (28 % with the chat open). On a small window, the text strip goes first, then the right column, then the left. The canvas keeps its minimum.
 
-The page bar holds, after Home and the blueprint's title, ⌘B Build and Lock Layout. In build mode it also holds ⌘T Text, ⌘Z Undo, ⇧⌘Z Redo and ⌘S Save. ⌘O Open in browser, ⌘L Chat and ⌘K Command are at its right end. When the bar is too narrow, only Build stays, and the other buttons keep their keys. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
+The page bar shows **Home**, the blueprint title, **Build** and **Lock Layout**. In build mode, it also shows **Text**, **Undo**, **Redo** and **Save**. **Open in browser**, **Chat** and **Command** appear at the right. When the builder actions do not fit, **Build** stays and the shortcuts remain available. The tooltips show the shortcuts. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
 
 ## Sources
 
@@ -118,7 +118,7 @@ With a panel focused, Properties shows:
 - **Bindings:** one row for each slot of the primitive, with required slots marked by an asterisk. A series has one row per line and one more to add a line. A click opens the choice of the blueprint's sources and their columns. The ones that do not fit are faint, with the reason in their tooltip. × removes a binding, except from a required slot.
 - **Options:** exactly the options of the primitive. These are labels, ranges, the log flags, the colormap as four swatches, bins, a table's columns as one flag each, and a text panel's text. A range is empty until set, and the data's extent shows dimmed as a placeholder.
 
-With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source of the open blueprint, ⌘K beside what it reads and beside its transforms opens the Caliper AI prompt for that property ([Caliper AI](../agents/widget-agent.md)).
+With a source selected, Properties shows its id, its catalog id and its shape. For a tensor it also shows its transforms, each with its fields and the shape after it. Slice, Reduce and Normalize add a transform, and × removes one. A catalog source that the blueprint does not read yet is added by its first transform or by the first panel made from it. For a source in the open blueprint, click **Command** beside what it reads or beside its transforms. The Caliper AI prompt opens for that property ([Caliper AI](../agents/widget-agent.md)).
 
 A slice's or a reduce's axis is a choice of every axis of the step's input, each with its index range, such as `axis 1 · 0–3` for an axis of 4. Where the source carries names, the axis also has its name, as in `axis 0 layer · 0–3`. A tensor from a safetensors file has no names. While the shape is not known, as for a live view before its first snapshot, the axis is a number. A slice takes one axis. A reduce takes a list of axes, and a click on an axis adds it or takes it out. The last axis stays, because a reduce over no axis is not a reduce.
 
@@ -128,11 +128,11 @@ With nothing focused, Properties shows the blueprint's title, description, Lock 
 
 ## Blueprint Text
 
-⌘T Text opens a strip under the canvas with the open blueprint's text, in the canonical TOML that the app saves. ⌘E Edit turns the strip into an editor, and Esc Done turns it back. An edit applies as soon as the text is a valid blueprint, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid blueprint, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
+Click **Text** or press ⌘T to show the blueprint TOML beneath the canvas. Click **Edit** or press ⌘E to edit it. Click **Done** or press Esc to leave the editor. An edit applies as soon as the text is a valid blueprint, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid blueprint, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
 
 ## Browser Preview
 
-⌘O Open in browser opens the saved instrument that the page shows in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the instrument as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+Click **Open in browser** or press ⌘O to open the saved instrument in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the instrument as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
 The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved instrument". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 

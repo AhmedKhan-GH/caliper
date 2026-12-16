@@ -103,7 +103,9 @@ After WELCOME, the producer sends VIEWS. On this connection the hub acts as the 
 
 ### Keepalive and Closing
 
-A peer that has received nothing for 10 seconds sends PING, and the other side answers with PONG that carries the same nonce. A peer that has received nothing for 30 seconds closes with code 4004. The protocol has its own ping because a browser cannot send WebSocket control pings.
+A peer sends PING after 10 seconds without input. The other peer answers each PING with a PONG that carries the same nonce. After 30 seconds without input, a peer closes with code 4004. The protocol has its own ping because a browser cannot send WebSocket control pings.
+
+Caliper App and Caliper Viewer also measure [round-trip time](../python/viewer.md#session-timing). They send PING after WELCOME and every 10 seconds, even when data arrives.
 
 To close, a peer sends BYE with a reason. It then closes the WebSocket with the [close code](#close-codes) that matches the reason. The code is 1000 for `normal` and `replaced`, 1001 for `shutdown`, and the code of the error for `error`.
 
@@ -150,6 +152,7 @@ These pages define the messages:
 A slow viewer cannot block a producer, and a connection never blocks training. These rules apply:
 
 - A producer takes no snapshot of a view that no subscription names. With no subscription at all, a call costs one check, as in protocol v2.
+- `caliper.serve()` keeps the last published snapshot for each [resolved data view](data-view-messages.md#subscribe) of a source. A new subscriber can receive it before the next training step.
 - A producer retains appended series values whether or not anyone subscribes, so a late viewer receives the whole curve as backfill. It does not synchronize with its device to do this. It retains at least 4096 values per series.
 - A sender hands one data message (SNAPSHOT or SERIES) at a time to its socket. It chooses the next message only after the previous one drains. A message that is not yet handed over is pending.
 - Per connection, a sender keeps at most one pending snapshot per subscription, and a newer snapshot replaces it. A viewer with one subscription per view has one pending snapshot per view.
@@ -188,7 +191,7 @@ A slow viewer cannot block a producer, and a connection never blocks training. T
 | `CALIPER_NET_LIMIT_RATE_HZ` | 240 | Largest `max_rate` |
 | `CALIPER_NET_MAX_QUEUED_EVENTS` | 256 | Unread events a producer keeps per connection |
 | `CALIPER_NET_HANDSHAKE_TIMEOUT_MS` | 10,000 | Wait for HELLO or WELCOME |
-| `CALIPER_NET_PING_INTERVAL_MS` | 10,000 | Silence before a PING |
+| `CALIPER_NET_PING_INTERVAL_MS` | 10,000 | Idle interval or viewer probe interval |
 | `CALIPER_NET_IDLE_TIMEOUT_MS` | 30,000 | Silence before closing |
 | `CALIPER_NET_MAX_PARAMS` | 64 | Parameters of a session (3.1) |
 | `CALIPER_NET_MAX_ACTIONS` | 64 | Actions of a session (3.1) |
@@ -206,7 +209,7 @@ A slow viewer cannot block a producer, and a connection never blocks training. T
 | `CALIPER_NET_DETAILS_TIMEOUT_MS` | 2,000 | The time the details function of the script has (3.1) |
 | `CALIPER_NET_REPLY_WAIT_MS` | 60,000 | A hub answers a CONTROL `timeout` when the producer has not answered it by then (3.1) |
 | `CALIPER_NET_RELEASE_GRACE_MS` | 10,000 | A paused run resumes when no connection that may control it has been open this long (3.1) |
-| `CALIPER_NET_ORDER_WAIT_MS` | 2,000 | The longest the run state of a pause waits for the data of its step to go out (3.1) |
+| `CALIPER_NET_ORDER_WAIT_MS` | 2,000 | The producer waits up to this long for data before it sends a pause. The hub has no such limit (3.1). |
 
 With the defaults, a heatmap snapshot is at most 1 MiB, an image snapshot is at most 1 MiB, and a 2-D points snapshot with values is at most 1.2 MB.
 

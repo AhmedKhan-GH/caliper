@@ -6,7 +6,7 @@ ref: main
 summary: The Milestone M19 plan page design/node-editor.md specifying the off-by-default Blueprint v4 node graph editor in Caliper App.
 not_features:
 - Library Comparison
-- Three-Step Build Plan
+- Build Plan
 entries:
 - heading: Purpose and Production Reference
   item: View and edit an open Version 4 blueprint instrument as a left-to-right node graph sharing one Session document with the Builder Canvas and Side Chat.

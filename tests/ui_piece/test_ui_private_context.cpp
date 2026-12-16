@@ -4735,3 +4735,111 @@ end }
         CHECK(changed.count("ks_b") == 1);
     }
 }
+
+TEST_CASE("ui_piece: completed live draw preserves read-only run.eval across sibling display state edits") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 0;
+    host.set_piece("live_stateful_run_eval", "live_stateful_run_eval", R"luau(
+local pending_tag: number? = nil
+local completed_digits = 0
+
+return { draw = function(_ctx: UiContext)
+    local reply_tag = (state.get("reply_tag") :: number?) or 0
+    if pending_tag ~= nil and reply_tag == pending_tag then
+        completed_digits = 512
+        pending_tag = nil
+    end
+    if completed_digits == 0 and pending_tag == nil and state.get("start_scan") then
+        pending_tag = 77
+        cmd.run("run.eval", { key = "scan", tag = 77 })
+        cmd.run("run.set_param", { lr = 0.05 })
+    end
+    local land_done = state.get("sr_land_done") :: number
+    state.set("sr_scan_digits", completed_digits)
+    state.set("seen_land_done", land_done)
+    ui.text(string.format("digits=%d land=%d", completed_digits, land_done))
+end }
+)luau", limits);
+
+    UiFrameInput input;
+    input.panel_id = "probe_scores";
+    input.run = "run_a";
+    input.cursor.live = true;
+    input.states = {{"start_scan", false}, {"sr_land_done", 0}, {"reply_tag", 0}};
+
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto publish = [&] {
+        return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+    };
+
+    REQUIRE(publish().published);
+
+    // Dispatch a completed worker draw that commits pending_tag = 77 in VM state,
+    // emits run.eval + run.set_param, and reads sibling display state sr_land_done.
+    input.states["start_scan"] = true;
+    REQUIRE_FALSE(draw().published);
+    // Sibling panel updates sr_land_done before probe_scores publishes.
+    input.states["sr_land_done"] = 13;
+    const auto first_pub = publish();
+    CHECK(first_pub.state_writes.empty());
+    REQUIRE(first_pub.commands.size() == 1);
+    CHECK(first_pub.commands_queued == 1);
+    CHECK(first_pub.commands.front().name == "run.eval");
+    CHECK(first_pub.commands.front().args["key"] == "scan");
+    CHECK(first_pub.commands.front().args["tag"] == 77);
+
+    // Deliver the evaluation reply for tag 77: the piece completes 512 digits without stalling.
+    input.states["reply_tag"] = 77;
+    REQUIRE_FALSE(draw().published);
+    const auto finished_pub = publish();
+    bool saw_completed = false;
+    for (const auto& w : finished_pub.state_writes) {
+        if (w.id == "sr_scan_digits") {
+            CHECK(w.value == 512);
+            saw_completed = true;
+        }
+    }
+    CHECK(saw_completed);
+
+    // Changing run or cursor step in filter_published_outputs still drops run.eval.
+    for (const bool change_run : {true, false}) {
+        UiFrameInput before_in;
+        before_in.run = "run_a";
+        before_in.cursor.live = false;
+        before_in.cursor.step = 40;
+        before_in.states = {{"sr_land_done", 0}};
+        UiFrameInput now_in = before_in;
+        if (change_run) now_in.run = "run_b";
+        else now_in.cursor.step = 41;
+
+        std::vector<UiStateWrite> writes = {{"sr_scan_digits", 512}};
+        std::vector<UiPickWrite> pick_writes;
+        std::optional<UiPickWrite> pick_write;
+        std::vector<UiCursorWrite> cursor_writes;
+        std::vector<UiCommandCall> commands;
+        UiCommandCall eval_cmd;
+        eval_cmd.name = "run.eval";
+        eval_cmd.args = {{"key", "scan"}, {"tag", 77}};
+        commands.push_back(eval_cmd);
+        std::size_t queued = commands.size();
+
+        const auto res = filter_published_outputs(
+            make_dispatch_snapshot(before_in),
+            make_dispatch_snapshot(now_in),
+            {"sr_land_done"}, {}, {}, nullptr,
+            writes, pick_writes, pick_write, cursor_writes, commands, queued);
+        CHECK(res.dropped_effects);
+        CHECK(commands.empty());
+        CHECK(queued == 0);
+    }
+}

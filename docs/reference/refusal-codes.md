@@ -739,7 +739,7 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.over_memory` | `src/builder/include/caliper_builder/programs/sandbox.h` | Producer program outputs and tensors exceed `memory_mb` or the runtime memory budget. |
 | `program.over_web_limits` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups. |
 | `program.params_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | The declared `params` names or types disagree with `struct Params` in WGSL. |
-| `program.pass_failed` | `src/host/producer/producer.mm` | The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass. |
+| `program.pass_failed` | `src/host/producer/producer_runtime.inc` | The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass. |
 | `program.reserved_name` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`. |
 | `program.resource_too_large` | `src/builder/include/caliper_builder/programs/pieces.h` | A published resource version exceeds the declared byte or dimension cap of the piece resource. |
 | `program.resources_unavailable` | `src/builder/include/caliper_builder/programs/pieces.h` | The attached producer does not announce the wire `resources` capability required by pieces. |

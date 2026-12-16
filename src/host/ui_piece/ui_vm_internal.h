@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui_piece/ui_anim.h"
+#include "ui_piece/ui_audio_vm.h"
 #include "ui_piece/ui_vm.h"
 
 #include "lua.h"
@@ -49,6 +50,23 @@ struct UiVm::Impl {
         return canceled;
     }
     std::uint64_t synchronous_steps = 0;
+
+    struct CursorFrameState {
+        Impl* owner = nullptr;
+        UiCursorInfo working_cursor;
+        std::optional<UiCursorWrite> folded_write;
+        UiCursorWrite area_cursor;
+        std::size_t write_count = 0;
+    };
+#ifdef __EMSCRIPTEN__
+    double deadline_ms = 0;
+    bool resume_instruction = false;
+    int prepare_ref = LUA_NOREF;
+    int export_ref = LUA_NOREF;
+    CursorFrameState cursor;
+    ScopedUiAudioFrame::State audio;
+    std::chrono::steady_clock::time_point paused_at{};
+#endif
 
     // Active frame execution state.
     std::chrono::steady_clock::time_point frame_start{};

@@ -477,7 +477,7 @@ features:
     title: UI Pieces Off the UI Thread
     status: planned
     scope: core
-    summary: M29 runs UI piece scripts off the UI thread, thus a slow or runaway piece never freezes the app, and a person can stop and restart it. Approved by the founder on 6 December 2026.
+    summary: M29 gives each live UI piece a private context. Caliper App runs each piece on a separate thread. Caliper Web runs each piece in slices on the page's main thread. Both provide Stop and Restart. The founder approved M29 on 6 December 2026.
     depends_on: []
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import re
 import time
 import warnings
@@ -31,7 +30,7 @@ import torch
 
 import caliper
 from caliper import _net_scene, _scene, _wire as w
-from net_helpers import confirm_attachment, views_entry
+from net_helpers import RawViewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -459,13 +458,18 @@ def test_remove_ends_the_scene(server):
         async with Viewer(server) as v:
             await v.subscribe(1, "gone")
             await v.state(1, 0)
+            # Drain any pre-remove VIEWS frames left in v.inbox (such as an initial empty VIEWS
+            # from confirm_attachment) so the post-remove expect observes the server broadcast.
+            v.inbox[:] = [m for m in v.inbox if not isinstance(m, w.Views)]
             assert sc.points("p", torch.zeros(1, 3), static=True)
             assert caliper.remove("gone") is False
-            await v.expect(w.Views, lambda m: all(x["name"] != "gone" for x in m.views))
+            removed = await v.expect(w.Views, lambda m: all(x["name"] != "gone" for x in m.views))
+            assert removed.session == server.identity["id"]
             assert "gone" not in _scene.SCENES
             # A call on its object makes it again, empty, as a view call makes its view.
             assert sc.points("q", torch.zeros(1, 3)) is False       # nobody subscribes yet
-            await v.expect(w.Views, lambda m: any(x["name"] == "gone" for x in m.views))
+            recreated = await v.expect(w.Views, lambda m: any(x["name"] == "gone" for x in m.views))
+            assert recreated.session == server.identity["id"]
             await v.subscribe(2, "gone")
             assert await v.state(2, 0) == []
             assert sc.points("q", torch.ones(1, 3))                 # watched now
@@ -481,6 +485,93 @@ def test_remove_ends_the_scene(server):
                 stale.points("p", torch.zeros(1, 3))
             assert again.points("p", torch.zeros(1, 3)) is False
     run(body())
+
+
+def test_remove_ends_watch_before_pump_drains(monkeypatch):
+    """caliper.remove ends the watched state immediately on the caller thread before the network
+    pump processes views_changed and calls SceneRoute.leave. Recreating the scene by the same name
+    starts unwatched until a viewer subscribes to the new view identity, and a late leave of the
+    removed scene's subscription does not disturb the new subscription."""
+    import types
+    from caliper._net import Link, NetTransport, _Producer
+    from caliper._net_ring import NetRing
+
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    ring = NetRing()
+    transport = NetTransport()
+    transport.ring = ring
+    producer = _Producer(ring, {"id": "test-session"}, transport)
+    route = types.SimpleNamespace(ring=ring, transport=transport, sync=False, closed=False)
+    with caliper.LOCK:
+        caliper._extra_routes.append(route)
+        caliper._set_routes()
+    try:
+        sc = caliper.scene("gone")
+        sr = _net_scene.route_of(ring)
+        link = Link(producer, peer="test")
+        link.caps = frozenset((w.CAP_SCENES, w.CAP_SCENE_PIECES))
+        producer.links.add(link)
+        link.start()
+        producer.pump_once()
+
+        link.handle(w.encode(w.Subscribe(1, "gone", 101)))
+        assert sr.watched("gone") is True
+        assert sc.points("p", torch.zeros(1, 3), rate=0) is True
+        producer.pump_once()
+
+        # Remove on the caller thread without running producer.pump_once() / views_changed().
+        assert caliper.remove("gone") is False
+        assert "gone" in sr.subs
+        assert sr.watched("gone") is False
+        assert sc.points("q", torch.zeros(1, 3), rate=0) is False
+        assert sr.watched("gone") is False
+
+        # Removing and recreating with caliper.scene("gone") also starts unwatched.
+        assert caliper.remove("gone") is False
+        again = caliper.scene("gone")
+        assert sr.watched("gone") is False
+        assert again.points("q", torch.zeros(1, 3), rate=0) is False
+
+        # Subscribing to the recreated scene watches the new view identity before the old sub leaves.
+        link.handle(w.encode(w.Subscribe(2, "gone", 102)))
+        assert sr.watched("gone") is True
+        assert again.points("r", torch.ones(1, 3), rate=0) is True
+
+        # When the pump finally runs views_changed, stale sub 1 leaves while sub 2 stays watched
+        # and stale held state from the removed view identity is gone.
+        producer.pump_once()
+        assert 1 not in link.subs and 2 in link.subs
+        assert sr.watched("gone") is True
+        assert again.points("r", torch.full((1, 3), 2.0), rate=0) is True
+        new_vid = ring.views["gone"].id
+        assert all(vid == new_vid for _name, vid in sr.held)
+        assert ("p", w.PART_POINTS) not in sr.held.get(("gone", new_vid), {})
+    finally:
+        with caliper.LOCK:
+            if route in caliper._extra_routes:
+                caliper._extra_routes.remove(route)
+                caliper._set_routes()
+        ring.close()
+
+
+def test_remove_ends_the_scene_with_stale_empty_views_in_inbox(server, monkeypatch):
+    """test_remove_ends_the_scene succeeds even when confirm_attachment leaves a stale empty
+    VIEWS frame in v.inbox during subscription."""
+    import sys
+
+    real_confirm = confirm_attachment
+    injected = 0
+
+    async def stale_confirm(viewer):
+        nonlocal injected
+        m = await real_confirm(viewer)
+        viewer.inbox.insert(0, w.Views([], "stale-empty"))
+        injected += 1
+        return m
+
+    monkeypatch.setattr(sys.modules[__name__], "confirm_attachment", stale_confirm)
+    test_remove_ends_the_scene(server)
+    assert injected == 1
 
 
 def test_widget_takes_the_scene_kind(server):
@@ -865,76 +956,6 @@ def test_native_pump_waits_until_a_rate_limited_scene_frame_is_due():
 # ---------------------------------------------------------------------------
 # the native sender: scene frames up to the protocol's frame limit
 # ---------------------------------------------------------------------------
-class RawViewer:
-    """A viewer on a bare socket with a small receive buffer, so that it can stop reading and
-    make the sender queue frames for it. It reads the WebSocket frames itself."""
-
-    def __init__(self, server, rcvbuf=64 << 10):
-        import base64
-        import socket
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
-        s.settimeout(20)
-        s.connect(("127.0.0.1", server.port))
-        key = base64.b64encode(os.urandom(16)).decode()
-        s.sendall((f"GET /v3/stream?token={server.token} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
-                   f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                   "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            head += s.recv(1)
-        assert b" 101 " in head.split(b"\r\n")[0]
-        self.s = s
-        self.close_code = None
-
-    def send(self, msg) -> None:
-        import struct
-        payload = w.encode(msg)
-        n = len(payload)
-        hdr = bytes((0x82, 0x80 | n)) if n < 126 else bytes((0x82, 0x80 | 126)) + struct.pack("!H", n)
-        mask = os.urandom(4)
-        m = np.frombuffer(mask * (n // 4 + 1), np.uint8)[:n]
-        self.s.sendall(hdr + mask + (np.frombuffer(payload, np.uint8) ^ m).tobytes())
-
-    def _read(self, n: int) -> bytes:
-        out = bytearray()
-        while len(out) < n:
-            b = self.s.recv(min(n - len(out), 1 << 20))
-            if not b:
-                raise ConnectionError("the server closed the socket")
-            out += b
-        return bytes(out)
-
-    def next(self):
-        """The next wire message, or None once the server closed the connection (close_code)."""
-        import struct
-        b0, b1 = self._read(2)
-        n = b1 & 0x7F
-        if n == 126:
-            n = struct.unpack("!H", self._read(2))[0]
-        elif n == 127:
-            n = struct.unpack("!Q", self._read(8))[0]
-        payload = self._read(n)
-        op = b0 & 0x0F
-        if op == 0x8:
-            self.close_code = struct.unpack("!H", payload[:2])[0] if n >= 2 else 1005
-            return None
-        if op in (0x9, 0xA):
-            return self.next()
-        assert op == 0x2 and b0 & 0x80, f"opcode {op}"
-        return w.decode(payload)
-
-    def expect(self, pred, what: str):
-        while True:
-            m = self.next()
-            assert m is not None, f"closed with {self.close_code} waiting for {what}"
-            if pred(m):
-                return m
-
-    def close(self) -> None:
-        self.s.close()
-
-
 def _native_scene_frames(server, big_mib: float, waiting_mib: float) -> None:
     """One mesh frame of about ``big_mib`` MiB reaches a viewer that reads; then, with the viewer
     not reading, three of about ``waiting_mib`` MiB each, the first in the socket and two waiting

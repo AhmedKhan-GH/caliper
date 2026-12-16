@@ -9,10 +9,15 @@ inputs:
   torch-version:
     description: The torch of the test Python (ACCEPTANCE_TORCH_VERSION of the workflow).
     required: true
+outputs:
+  save-key:
+    description: The primary key unless an exact archive already exists.
+    value: ${{ steps.restore.outputs.cache-hit != 'true' && steps.restore.outputs.cache-primary-key || '' }}
 runs:
   using: composite
   steps:
-    - uses: actions/cache@v6
+    - id: restore
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/uv
         key: uv-acceptance-macos-arm64-interp-agent-torch${{ inputs.torch-version }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}

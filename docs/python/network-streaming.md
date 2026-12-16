@@ -77,6 +77,8 @@ ssh -L <port>:127.0.0.1:<port> <user>@<host>
 
 Run that SSH command on your local machine to forward the remote loopback port to `127.0.0.1:<port>`. On macOS, attach Caliper App with `caliper --url <http-url>`, or paste the URL into **Sessions** in Caliper App. You can also open the same `http://127.0.0.1:<port>/?token=<token>` URL directly in Caliper Web. Keep the token private and out of shared logs because any local client with that URL can access the stream.
 
+Caliper App shows the round-trip time of the stream connection in its status bar. The measurement includes application and SSH tunnel time. See [Session Timing](viewer.md#session-timing).
+
 ## Limits
 
 Network streaming delivers reduced snapshots over loopback on one machine or through SSH port forwarding with the following bounds.

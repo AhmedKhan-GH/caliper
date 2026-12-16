@@ -842,17 +842,17 @@ def _list_offered(ring, entries) -> None:
     for an ``offer()`` after ``serve()`` and, from ``serve()``, for one before it: a viewer then
     sees them in VIEWS and subscribes before the script's first ``update()``, so that the first
     update takes the run's first frame. The offer comes from the registry, with no device work."""
-    take_call = getattr(ring, "take_call", None)
-    if take_call is None:
+    register_offer = getattr(ring, "register_offer", None)
+    if register_offer is None:
         return
     now = time.perf_counter()
     with LOCK:
         for e in entries:
             source = e.sources.get(e.state[2])
-            if e.name in ring.views or source is None or source.get is None:
+            if source is None or source.get is None:
                 continue
             call = _dataview.DataCall(e, source.name, None, e.options)
-            take_call(e.name, _dataview.net_plan(call), now, None)   # registers the view, takes nothing
+            register_offer(e.name, _dataview.net_plan(call), now)
 
 
 def update(name: str | None = None):
@@ -1658,7 +1658,7 @@ def serve(port: int = 0, *, control: bool = True):
     returns the same server. [`close`][caliper.close] stops it.
 
     The server listens on 127.0.0.1 only and makes a new random session token. While it listens,
-    it writes the stream file `streams/<pid>.json` in the app-data folder of Caliper
+    it writes a JSON file in the `streams/` subfolder of the Caliper data folder
     (`$CALIPER_DATA_DIR` when set, see [Environment](../reference/folders-and-environment.md)).
     The file has mode 0600 in a folder of mode 0700. It holds the pid, the machine name, the
     session id, the script name, the start time, the port, the stream link with its token,

@@ -266,6 +266,7 @@ add_executable(caliper_ui_tests
     ui_piece/test_ui_piece.cpp
     ui_piece/test_ui_audio.cpp
     ui_piece/test_ui_limits_recovery.cpp
+    ui_piece/test_ui_display_frame_budget.cpp
     ui_piece/test_ui_anim.cpp
     ui_piece/test_ui_area.cpp
     ui_piece/test_ui_private_context.cpp
@@ -657,7 +658,7 @@ if(TARGET caliper)
         if(APPLE)
             add_test(NAME caliper_app_live_controls
                      COMMAND caliper_tests "--test-case=app: the hidden app's run bar*")
-            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23
+            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23 RESOURCE_LOCK gpu
                 ENVIRONMENT "${_api_env}"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()

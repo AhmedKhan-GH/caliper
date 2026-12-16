@@ -13,10 +13,9 @@ encoding and the sends, all without the GIL. Python keeps three jobs:
   released; it wakes for a control message, a wake from the training thread,
   every ``POLL_MS`` while snapshots are in flight, or when a scene frame that
   waits for its rate is due (``wait_ms``), polls their MPS events
-  (``torch.mps.Event.query`` needs the GIL), and hands each completed one to
-  the native side with one ``publish()`` call, which copies the bytes with the
-  GIL released before it returns: from then on the native side owns them, so
-  the pinned memory is reused at once;
+  (``torch.mps.Event.query`` needs the GIL), then copies each completed snapshot
+  to native memory with the GIL released. Python keeps an opaque reference to
+  the host snapshot for new subscribers, and the pinned stage is free for reuse;
 * SUBSCRIBE, UNSUBSCRIBE, VIEW_REQUEST, EVENT and (wire protocol 3.1)
   CONTROL, which need the data view engine or Python code, arrive as frames
   through a queue the native side bounds (256 per connection) and are answered
@@ -33,12 +32,16 @@ import os
 import threading
 import time
 import weakref
+from typing import TYPE_CHECKING
 
 from . import _wire
-from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, _Producer,
+from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, Sub, _Producer,
                    _audio_enabled, _script_name)
-from ._net_ring import NetRing
+from ._net_ring import Group, NetRing, Pending
 from ._ring import KIND_SERIES
+
+if TYPE_CHECKING:
+    from ._audio import _AudioPending
 
 __all__ = ["NativeServer"]
 
@@ -165,33 +168,13 @@ class _NativeProducer(_Producer):
             self.ring.changed()
             return
         super().join(link, s)
-        g = s.group
-        if g is None:
-            return
-        gid = g.__dict__.get("gid")
+
+    def _open_snapshot_sub(self, link: _NativeLink, s: Sub, group: Group, snap) -> None:
+        gid = group.__dict__.get("gid")
         if gid is None:
             self._gids += 1
-            gid = g.__dict__["gid"] = self._gids
-        self.nio.sub_open(link.conn, s.sub, s.view, int(s.kind), gid,
-                          json.dumps(s.resolved, sort_keys=True), s.max_rate, 0)
-        if s.kind == _wire.Kind.AUDIO:
-            with self.ring.lock:
-                v = self.ring.views.get(s.view)
-                latest = getattr(v, "latest", None) if v is not None and v.id == s.view_id else None
-            if latest is not None:
-                steps = latest.stamp_steps
-                step = _wire.STAMP_ABSENT if steps is None or steps[0] is None else int(steps[0])
-                self.nio.publish(
-                    gid, s.view, latest.seq, latest.stamp_ns, int(_wire.Kind.AUDIO), "[]", "",
-                    0, 0, 0.0, 1.0,
-                    _ptr(latest.stats), len(latest.stats_list),
-                    0, -1,
-                    int(_wire.DType.F32), list(latest.data.shape), _ptr(latest.data),
-                    _nbytes(latest.data),
-                    0, 0,
-                    "",
-                    steps is not None, step, int(steps[1]) if steps is not None else 0,
-                    int(latest.sample_rate))
+            gid = group.__dict__["gid"] = self._gids
+        self.nio.sub_open(link.conn, s.sub, s.view, int(s.kind), gid, group.key, s.max_rate, 0, snap)
 
     def leave(self, link: _NativeLink, s) -> None:
         self.nio.sub_close(link.conn, s.sub)
@@ -304,37 +287,30 @@ class _NativeProducer(_Producer):
         self.nio.series_append(name, a.buffer_info()[0], len(a), stamp,
                                s.buffer_info()[0] if s is not None else 0)
 
-    def deliver(self, p) -> None:
-        """Hand a completed snapshot to the native side, which copies it before
-        it returns; the pinned stage is free again at once."""
+    def _copy_snapshot(self, p: Pending | _AudioPending):
         stage, red, g = p.stage, p.red, p.group
-        gid = g.__dict__.get("gid")
-        if gid is not None:
-            # (run step or None, wall ns) of the view call: the native side stamps the SNAPSHOT
-            # of a peer that announced "timelines" with it, as Link._snapshot_frame does.
-            steps = p.stamp_steps
-            step = _wire.STAMP_ABSENT if steps is None or steps[0] is None else int(steps[0])
-            data = stage.data
-            aux = stage.aux
-            axes = g.__dict__.get("axes_json")
-            if axes is None or g.__dict__.get("axes") != red.axes:
-                axes = json.dumps(red.axes, sort_keys=True)
-                g.__dict__["axes"], g.__dict__["axes_json"] = red.axes, axes
-            sample_rate = int(getattr(p, "sample_rate", 0) or 0)
-            self.nio.publish(
-                gid, p.view, p.seq, p.stamp_ns, int(p.kind), axes,
-                json.dumps(red.tile, sort_keys=True) if red.tile is not None else "",
-                int(red.colormap), int(red.flags), float(red.vmin), float(red.vmax),
-                _ptr(stage.stats) if red.stats is not None else 0, int(red.stats_count),
-                int(red.points_dims or 0), int(red.label_count if red.label_count is not None else -1),
-                int(_DTYPE[str(data.dtype)]), list(data.shape), _ptr(data),
-                _nbytes(data),
-                _ptr(aux), _numel(aux),
-                json.dumps(p.cadence, sort_keys=True) if p.cadence else "",
-                steps is not None, step, int(steps[1]) if steps is not None else 0,
-                sample_rate)
-        stage.busy = False
-        self.counters["published"] += 1
+        steps = p.stamp_steps
+        step = _wire.STAMP_ABSENT if steps is None or steps[0] is None else int(steps[0])
+        data = stage.data
+        aux = stage.aux
+        axes = g.__dict__.get("axes_json")
+        if axes is None or g.__dict__.get("axes") != red.axes:
+            axes = json.dumps(red.axes, sort_keys=True)
+            g.__dict__["axes"], g.__dict__["axes_json"] = red.axes, axes
+        return self.nio._copy_snapshot(
+            p.view, p.seq, p.stamp_ns, int(p.kind), axes,
+            json.dumps(red.tile, sort_keys=True) if red.tile is not None else "",
+            int(red.colormap), int(red.flags), float(red.vmin), float(red.vmax),
+            _ptr(stage.stats) if red.stats is not None else 0, int(red.stats_count),
+            int(red.points_dims or 0), int(red.label_count if red.label_count is not None else -1),
+            int(_DTYPE[str(data.dtype)]), list(data.shape), _ptr(data), _nbytes(data),
+            _ptr(aux), _numel(aux),
+            json.dumps(p.cadence, sort_keys=True) if p.cadence else "",
+            steps is not None, step, int(steps[1]) if steps is not None else 0,
+            getattr(p, "sample_rate", 0))
+
+    def _publish_snapshot(self, group: Group | None, snap) -> None:
+        self.nio._publish_snapshot(group.__dict__["gid"] if group is not None else -1, snap)
 
 
 class NativeServer(NetServer):

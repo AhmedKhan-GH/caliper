@@ -18,14 +18,14 @@ Caliper App and Caliper Viewer (`caliper-viewer`) attach to a live session or a 
 | `--data-dir <root>` | Session-file root, `$CALIPER_DATA_DIR` by default, then the app-data folder |
 | `--exit-after <s>` | Close the window after `s` seconds |
 | `--size <w>x<h>` | Window size in points, 1280x800 by default |
-| `--stats` | Print a stats line to stderr each 2 s: fps, updates, step-to-screen median, p95 and maximum, skipped and client-dropped counts, renderer path and copies of each view, RSS and footprint, and the copies per frame, frame times and GPU times of the renderer ([Copy Counters and Frame Statistics](../instruments/rendering.md#copy-counters-and-frame-statistics)) |
-| `--latency-log <file>` | Write each latency sample as `t_ns lat_ms` on one line, and imply `--stats` |
+| `--stats` | Print a stats line to stderr each 2 s. The line includes fps, updates, dropped counts, renderer statistics, memory use, and the timing data below. See [Copy Counters and Frame Statistics](../instruments/rendering.md#copy-counters-and-frame-statistics). |
+| `--latency-log <file>` | Write each shared-memory latency sample as `t_ns lat_ms` on one line. This option also sets `--stats`. |
 | `--headless` | Use an offscreen canvas and no window, for CI and tests. It needs `--session` or `--url`, and prints one `received` line for each view when it exits |
 | `--dump-dir <dir>` | With `--headless`, write the pixels or values of each view to `<dir>` when its sequence number changes |
 
 ## Session List
 
-The Sessions section of Caliper App and the "Live sessions" window of Caliper Viewer list the sessions and relist them each second. The app lists the newest first, with the script, the PID, the start time (clock time and how long ago), the state and the view names of each. The viewer window shows the script, the PID, the start time, the number of views, the state and an **Attach** button. The app also lists the streams of this computer with the state `stream`, as [Network Streams](stream-links.md#stream-listing) shows. A row that cannot attach is faint in the app, and `⏎ Attach` is off with the reason beside it.
+The Sessions section of Caliper App and the "Live sessions" window of Caliper Viewer list the sessions and relist them each second. The app lists the newest first, with the script, the PID, the start time (clock time and how long ago), the state and the view names of each. The viewer window shows the script, the PID, the start time, the number of views, the state and an **Attach** button. The app also lists the streams of this computer with the state `stream`, as [Network Streams](stream-links.md#stream-listing) shows. A row that cannot attach is faint in the app, and **Attach** is off with the reason beside it.
 
 | State | Meaning | Attach |
 |---|---|---|
@@ -45,10 +45,10 @@ The live page of Caliper App has four parts.
 
 | Part | Shows |
 |---|---|
-| Bar | `esc Home`, `⌘D Detach`, the script name and its state |
+| Bar | **Home**, **Detach**, the script name and its state |
 | Run bar | For a stream only: run state, Pause or Resume, Step, parameters and actions |
 | Views | One window for each view on a grid |
-| Status bar | Backend and GPU, pid of the script, number of views, frame rate and step-to-screen latency of the last second |
+| Status bar | Backend and GPU, pid of the script, number of views, frame rate, and session timing |
 
 The state in the bar is a filled, breathing diamond and `live` while the script runs. It is `waiting for the session to start` before that, and an outlined diamond and `SESSION ENDED` after the script stops. The grid fills the page and lays itself out again when the page narrows. The layout of the windows that you move, resize or dock is kept in `imgui.ini`.
 
@@ -64,12 +64,20 @@ The window title of Caliper Viewer is `caliper: <script> (<pid>)` while attached
 | State | "running", "waiting for the session to start", or "SESSION ENDED: the script is gone; showing the last frames received" |
 | Frames | Frame count, fps and number of views |
 | Counters | Updates applied, snapshots skipped because a newer one came first, and refused updates |
-| Latency | Step-to-screen median and p95 for the recent samples |
-| Per view | Name, kind, last sequence number, latency, `dropped@client` and the error of a refused update |
+| Session timing | Step-to-screen median and p95 for shared memory, or round-trip time for a network stream |
+| Per view | Name, kind, last sequence number, shared-memory latency, `dropped@client` and the error of a refused update |
 | Controls | For a stream: the run bar and the details of the selection |
 | Buttons | **Detach** and **Pause** or **Resume** |
 
 The value `dropped@client` counts the snapshots that the script dropped because it had no free slot. The **Pause** button freezes the display only. The snapshots continue to come and the viewer drops them, and thus the training does not slow down. To hold the training loop, use Pause in the run bar.
+
+### Session Timing
+
+For a shared-memory session, the app status bar shows the last second's median step-to-screen latency. Caliper Viewer reports a median, p95, and maximum for each `--stats` interval.
+
+For a network stream, the app status bar and the viewer status window show the latest round-trip time (RTT). The viewer's `--stats` line reports it as `rtt_ms`. On each connection, the value first appears after a PONG with the PING's nonce. The viewer sends a PING after WELCOME and every 10 seconds, even during data transfer.
+
+The viewer measures from the PING send to the matching PONG on its own monotonic clock. This application measurement includes time at both endpoints and in the SSH tunnel when one is in use. If the viewer connects to a hub, the hub answers the probe. The viewer hides the RTT when the producer session ends, even if the hub stays connected. See [RFC 2681, Section 2.6](https://www.rfc-editor.org/rfc/rfc2681.html#section-2.6).
 
 ### View Windows
 
@@ -77,7 +85,7 @@ Each view has its own window on a grid that fills the page. The windows come in 
 
 The header of a window shows the name of the view on the left and a short summary on the right. The summaries are `64×32  -0.53 … 0.57` for a heatmap, `64 points  2-D  values` for points, `457 steps  last 0.0263` for a series and `32 bins  -0.53 … 0.57  n 2048` for a histogram. The header also has tools: `pause` for all views, `log` for a series or a histogram, `follow` for a series and `rotate` for 3-D points. A dot shows the state of the stream. It is bronze while the stream is live and the view has data, an outline while the view waits for its first data, and grey after the script stops.
 
-With `CALIPER_VIEWS_DEBUG=1`, a line under each header also shows the diagnostics of the view. The line has the size, the renderer path, the sequence number, the step-to-screen latency, the update count and the number of snapshots that Caliper skipped while the view was paused.
+With `CALIPER_VIEWS_DEBUG=1`, a line under each header also shows the diagnostics of the view. The line has the size, the renderer path, the sequence number, the update count, and the number of snapshots skipped during a pause. For shared memory, it also shows the step-to-screen latency.
 
 | View | Display | Input | Hover |
 |---|---|---|---|

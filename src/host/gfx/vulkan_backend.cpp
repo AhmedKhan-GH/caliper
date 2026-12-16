@@ -379,7 +379,9 @@ protected:
     bool on_import_buffer(uint32_t slot, const ExternalBuffer& ext, ImportResult* result) override {
         if (!healthy(&result->reason)) return false;
         VulkanBuffer buffer;
-        if (!objects_->device->import_host(buffer, ext, &result->reason)) return false;
+        if (ext.kind == ExternalKind::VulkanBuffer) {
+            if (!objects_->device->retain_buffer(buffer, ext, &result->reason)) return false;
+        } else if (!objects_->device->import_host(buffer, ext, &result->reason)) return false;
         grow(objects_->buffers, slot);
         objects_->buffers[slot] = std::move(buffer);
         result->route = Route::InPlace;
