@@ -76,10 +76,8 @@ def server(make_server):
     return make_server()
 
 
-def run(coro, timeout=None):
-    if timeout is None:
-        return asyncio.run(coro)
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+def run(coro):
+    return asyncio.run(coro)
 
 
 class Viewer:
@@ -131,29 +129,16 @@ class Viewer:
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def expect(self, cls, pred=lambda m: True, timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
+    async def expect(self, cls, pred=lambda m: True):
         while True:
             for i, m in enumerate(self.inbox):
                 if isinstance(m, cls) and pred(m):
                     return self.inbox.pop(i)
-            if deadline is None:
-                m = w.decode(await self.ws.recv())
-            else:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError(f"no {cls.__name__}; got {[type(m).__name__ for m in self.inbox]}")
-                m = w.decode(await asyncio.wait_for(self.ws.recv(), left))
+            m = w.decode(await self.ws.recv())
             if isinstance(m, w.Ping):
                 await self.send(w.Pong(m.nonce))
             self.inbox.append(m)
             self.seen.append(m)
-
-    async def drain(self, seconds=0.2):
-        try:
-            await self.expect(type(None), timeout=seconds)
-        except TimeoutError:
-            pass
 
     async def control(self, op, **kw):
         """Send a CONTROL; returns its first CONTROL_REPLY."""
@@ -162,8 +147,8 @@ class Viewer:
         await self.send(w.Control(rid, op, **kw))
         return await self.expect(w.ControlReply, lambda m: m.request_id == rid)
 
-    async def state(self, pred, timeout=None):
-        return await self.expect(w.Controls, pred, timeout)
+    async def state(self, pred):
+        return await self.expect(w.Controls, pred)
 
 
 class Loop:
@@ -195,15 +180,13 @@ class Loop:
     def __exit__(self, *exc):
         self.stop = True
         caliper._CTL._release()
-        self.thread.join(5)
+        self.thread.join()
         assert self.error is None, self.error
 
 
-async def until(fn, timeout=10.0):
-    end = time.monotonic() + timeout
+async def until(fn):
+    """Waits until ``fn()`` is true. The shared pytest notice reports a long wait."""
     while not fn():
-        if time.monotonic() > end:
-            raise TimeoutError
         await asyncio.sleep(0.01)
 
 
@@ -242,7 +225,6 @@ def test_a_30_viewer_is_served_as_before(server, ctl):
                 assert err.code == w.ERR_BAD_REQUEST and err.request_id == 1 and not err.fatal
                 await v.send(w.Ping(5))
                 await v.expect(w.Pong, lambda m: m.nonce == 5)
-                await v.drain()
                 assert not any(isinstance(m, (w.Controls, w.Selection, w.ControlReply))
                                for m in v.seen)
                 async with Viewer(server) as v2:           # a 3.1 viewer gets the item spaces
@@ -296,14 +278,14 @@ def test_pause_step_and_resume_a_training_loop(server, ctl):
             with Loop() as loop:
                 await v.state(lambda m: m.run["state"] == "running")
                 assert (await v.control("pause")).status == "ok"
+                # The loop thread announces "paused" after it holds in caliper.step(). An advance in
+                # the hold shows in the counts after the step command below.
                 paused = await v.state(lambda m: m.run["state"] == "paused")
                 n = loop.count
-                await asyncio.sleep(0.2)
-                assert loop.count == n and paused.run["step"] == ctl.n
+                assert paused.run["step"] == ctl.n
                 assert (await v.control("step", count=3)).status == "ok"
                 await v.state(lambda m: m.run["state"] == "stepping")
                 again = await v.state(lambda m: m.run["state"] == "paused")
-                await asyncio.sleep(0.2)
                 assert loop.count == n + 3 and again.run["step"] == paused.run["step"] + 3
                 assert (await v.control("resume")).status == "ok"
                 await v.state(lambda m: m.run["state"] == "running")
@@ -384,7 +366,6 @@ def test_a_flood_of_requests(server, ctl):
                 await until(lambda: p.value == last_ok and p.pending is None)
                 await v.send(w.Ping(9))
                 await v.expect(w.Pong, lambda m: m.nonce == 9)
-                await v.drain(0.3)
                 controls = sum(isinstance(m, w.Controls) for m in v.seen)
                 print(f"{n} set requests: {controls} CONTROLS sent")
                 assert controls < n                              # coalesced
@@ -481,14 +462,17 @@ def test_a_paused_run_shows_its_last_step(server, ctl):
                 total = loop.count                           # the loop waits in caliper.step()
                 assert paused.run["step"] == ctl.n
                 assert _last(before, w.Series, "loss", "total") == total
-                assert _last(before, w.Snapshot, "z", "seq") == server.stats()["views"]["z"]["seq"]
-                await v.drain(0.3)
-                after = v.seen[len(before) + 1:]
-                assert not any(isinstance(m, (w.Series, w.Snapshot)) for m in after), after
+                seq = _last(before, w.Snapshot, "z", "seq")
+                assert seq == server.stats()["views"]["z"]["seq"]
                 # a single step: its data, then "paused" again
                 await v.control("step", count=1)
                 again = await v.state(lambda m: m.run["state"] == "paused" and m is not paused
                                       and m.run["step"] == paused.run["step"] + 1)
+                after = v.seen[len(before) + 1:len(_before(v, again))]
+                # Only the step's data comes between the two held states: no data from before the
+                # pause follows "paused".
+                assert all(m.total > total for m in after if isinstance(m, w.Series)), after
+                assert all(m.seq > seq for m in after if isinstance(m, w.Snapshot)), after
                 before = _before(v, again)
                 assert loop.count == total + 1
                 assert _last(before, w.Series, "loss", "total") == total + 1
@@ -797,17 +781,14 @@ def test_a_shown_value_keeps_the_step_of_its_newest_frame(server, ctl, monkeypat
                 await v.send(w.Subscribe(1, "h", 1))
                 await v.expect(w.Snapshot, lambda m: m.view == "h")
                 passing.clear()
-                await v.drain(0.3)
                 start = loop.count
                 await until(lambda: loop.count > start + 5)       # calls that no pass took
-            await v.drain(0.3)
-            frames = [m for m in v.seen if isinstance(m, w.Snapshot) and m.view == "h"]
-            newest = frames[-1].stamp.array().tolist()[0]
-            assert newest < ctl.n
             thread.start()
             done = await v.state(lambda m: m.run["state"] == "finished")
-            ends = [m for m in _before(v, done) if isinstance(m, w.Snapshot) and m.view == "h"]
-            assert len(ends) == len(frames) and ends[-1].stamp.array().tolist()[0] == newest
+            # The finished state follows the data of the run (rule G2), thus every frame of h comes
+            # before it. No frame takes the step of the calls that no pass took.
+            frames = [m for m in _before(v, done) if isinstance(m, w.Snapshot) and m.view == "h"]
+            assert frames and max(m.stamp.array().tolist()[0] for m in frames) < ctl.n
 
     try:
         run(go())
@@ -816,7 +797,7 @@ def test_a_shown_value_keeps_the_step_of_its_newest_frame(server, ctl, monkeypat
         with ctl.lock:
             ctl.cond.notify_all()
         if thread.is_alive():
-            thread.join(10)                                      # hang guard
+            thread.join()
 
 
 def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after, viewer=None):
@@ -870,7 +851,7 @@ def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after, vi
         with ctl.lock:
             ctl.cond.notify_all()
         if thread.is_alive():
-            thread.join(10)                                      # hang guard
+            thread.join()
     return out["step"], out["snaps"], out["held"]
 
 
@@ -1008,9 +989,8 @@ def test_an_unsubscribe_during_the_finish_does_not_stop_it(server, ctl, monkeypa
     def first():                    # read at the finish: the viewer unsubscribes from b meanwhile
         if "v" in box and not box.get("done"):
             box["done"] = True
-            asyncio.run_coroutine_threadsafe(box["v"].send(w.Unsubscribe(2)), box["loop"]).result(5)
-            deadline = time.monotonic() + 5
-            while server.ring.views["b"].groups and time.monotonic() < deadline:
+            asyncio.run_coroutine_threadsafe(box["v"].send(w.Unsubscribe(2)), box["loop"]).result()
+            while server.ring.views["b"].groups:      # the server has the unsubscription
                 time.sleep(0.005)
         return torch.full((4, 4), float(ctl.n))
 

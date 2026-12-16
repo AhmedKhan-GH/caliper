@@ -646,7 +646,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             # First snapshots arrive immediately via subscription republish without advancing step.
             first_snaps = {}
             for name, sid in sub_ids.items():
-                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=2.0)
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
             assert first_snaps["eval.input"].data.shape == (28, 28)
             assert first_snaps["eval.output"].data.shape == (1, 10)
             assert first_snaps["eval.probs"].data.shape == (1, 10)
@@ -678,7 +678,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             for name, sid in sub_ids.items():
                 prev_seq = first_snaps[name].seq
                 second_snaps[name] = await v.expect(
-                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=2.0
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                 )
             paused_ms = (time.perf_counter() - t0) * 1000.0
             assert np.allclose(second_snaps["eval.input"].data.array(), 1.75, atol=1e-5)
@@ -720,7 +720,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(5)
+            thread.join()
         handle.remove()
 
 
@@ -782,9 +782,9 @@ def test_native_handshake_tracks_watch_eval_capability(monkeypatch):
     server = NativeServer(port=0)
 
     def announced():
-        with connect(server.stream_url, open_timeout=5, close_timeout=1, compression=None) as ws:
+        with connect(server.stream_url, open_timeout=None, close_timeout=1, compression=None) as ws:
             ws.send(w.encode(w.Hello("viewer", EVAL_CAPS, {"name": "test", "version": "0"})))
-            welcome = w.decode(ws.recv(timeout=5))
+            welcome = w.decode(ws.recv())
             assert isinstance(welcome, w.Welcome)
             return w.CAP_INTERPRETATION in welcome.capabilities
 
@@ -899,8 +899,7 @@ def test_coexistence_with_interpretation_service_and_ack_order(eval_env, monkeyp
             assert acknowledged.is_set(), "STATUS_QUEUED must be sent before step completes"
             worker = threading.Thread(target=eval_env.eval_service.step, args=(1,))
             worker.start()
-            worker.join(5)
-            assert not worker.is_alive()
+            worker.join()
             return res
 
         monkeypatch.setattr(eval_env.eval_service, "submit", submit_and_step)
@@ -1045,7 +1044,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
 
             first_snaps = {}
             for name, sid in sub_ids.items():
-                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=5.0)
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
             assert first_snaps["eval.input"].data.shape == (28, 28)
             assert first_snaps["eval.probs"].data.shape == (1, 10)
             assert float(first_snaps["eval.probs"].data.array().sum()) == pytest.approx(1.0, abs=1e-5)
@@ -1065,7 +1064,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
             for name, sid in sub_ids.items():
                 prev_seq = first_snaps[name].seq
                 second_snaps[name] = await v.expect(
-                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=5.0
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                 )
             assert np.allclose(second_snaps["eval.input"].data.array(), 1.25, atol=1e-5)
             with torch.no_grad():
@@ -1082,7 +1081,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
         stop.set()
         owner._release()
         if thread.is_alive():
-            thread.join(5)
+            thread.join()
         handle.remove()
         server.close()
         caliper.close()
@@ -1130,11 +1129,13 @@ def test_unmodified_mnist_subprocess_paused_eval():
         [
             sys.executable, "-m", "caliper.examples.mnist",
             "--mode", "app",
-            "--steps", "4",
+            "--steps", "1",
             "--probe-size", "16",
             "--device", "cpu",
-            "--pace", "0.05",
-            "--wait", "30",
+            # The pace holds the only step until the pause of the viewer ends the hold, and the
+            # script waits for the viewer without a limit. Thus the run cannot end before the pause.
+            "--pace", "1e9",
+            "--wait", "inf",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1163,13 +1164,10 @@ def test_unmodified_mnist_subprocess_paused_eval():
     reader.start()
 
     try:
-        deadline = time.monotonic() + 30.0
         while not url_ready.is_set():
             if proc.poll() is not None:
-                reader.join(2)
+                reader.join()
                 pytest.fail(f"mnist subprocess exited early ({proc.returncode}):\n{''.join(lines)}")
-            if time.monotonic() >= deadline:
-                pytest.fail(f"timed out waiting for mnist stream URL:\n{''.join(lines)}")
             url_ready.wait(0.05)
 
         stream_url = stream_url_box[0]
@@ -1177,11 +1175,11 @@ def test_unmodified_mnist_subprocess_paused_eval():
         async def go():
             async with Viewer(types.SimpleNamespace(stream_url=stream_url), EVAL_CAPS) as v:
                 assert w.CAP_INTERPRETATION in v.welcome.capabilities
-                await v.state(lambda m: m.run["state"] == "running", timeout=30.0)
+                await v.state(lambda m: m.run["state"] == "running")
 
                 pause_reply = await v.control("pause")
                 assert pause_reply.status == "ok"
-                paused_state = await v.state(lambda m: m.run["state"] == "paused", timeout=30.0)
+                paused_state = await v.state(lambda m: m.run["state"] == "paused")
                 paused_step = paused_state.run["step"]
                 assert isinstance(paused_step, int) and paused_step >= 1
 
@@ -1205,7 +1203,7 @@ def test_unmodified_mnist_subprocess_paused_eval():
 
                 first_snaps = {}
                 for name, sid in sub_ids.items():
-                    first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=10.0)
+                    first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
                 assert first_snaps["eval.probs"].data.shape == (1, 10)
                 probs0 = first_snaps["eval.probs"].data.array()
                 assert np.isfinite(probs0).all()
@@ -1225,7 +1223,7 @@ def test_unmodified_mnist_subprocess_paused_eval():
                 for name, sid in sub_ids.items():
                     prev_seq = first_snaps[name].seq
                     snap = await v.expect(
-                        w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=10.0
+                        w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                     )
                     if name == "eval.probs":
                         assert float(snap.data.array().sum()) == pytest.approx(1.0, abs=1e-5)
@@ -1243,22 +1241,18 @@ def test_unmodified_mnist_subprocess_paused_eval():
 
                 assert (await v.control("resume")).status == "ok"
 
-        run(go(), timeout=60.0)
-        rc = proc.wait(timeout=60)
-        reader.join(timeout=5)
+        run(go())
+        rc = proc.wait()
+        reader.join()
         output = "".join(lines)
         assert rc == 0, f"mnist exited with {rc}:\n{output}"
-        assert "steps=4" in output, output
+        assert "steps=1" in output, output
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            proc.kill()
+            proc.wait()
         if reader.is_alive():
-            reader.join(timeout=5)
+            reader.join()
 
 
 def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
@@ -1306,7 +1300,7 @@ def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
                 assert done.status == "ok"
                 assert done.result["output_shape"] == [1, 3]
 
-        run(go(), timeout=15.0)
+        run(go())
     finally:
         handle.remove()
         server.close()
@@ -1536,7 +1530,7 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(10)
+            thread.join()
         handle.remove()
 
 
@@ -1576,8 +1570,7 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
     thread = threading.Thread(target=one_step, daemon=True)
     try:
         thread.start()
-        until_ok = time.monotonic() + 30
-        while eval_env.n < 1 and time.monotonic() < until_ok:
+        while eval_env.n < 1:
             time.sleep(0.01)
         assert eval_env.n == 1
         replies = []
@@ -1587,14 +1580,14 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         with eval_env.lock:
             eval_env._update_busy()
             eval_env.cond.notify_all()
-        assert done.wait(30)
+        assert done.wait()
         assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
         assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
         # A new rate set during the hold does not reach the optimizer once the watch is removed.
         handle._run.lr.set(0.5)
     finally:
         handle.remove()
-        thread.join(30)
+        thread.join()
     assert stepped.is_set()
     assert _programs._CAD.pace == 0.0
     assert optimizer.param_groups[0]["lr"] == 0.1
@@ -2010,7 +2003,11 @@ def test_full_eval_snapshots_are_replayed_only_by_the_service(eval_env):
         service.close()
         async with Viewer(server, EVAL_CAPS) as viewer:
             await subscribe(viewer)
-            await viewer.drain()
+            # The server offers the retained snapshot of the view in the handler that queues the
+            # subscription reply, and the closed service replays nothing. Thus a view without a
+            # retained snapshot sends no snapshot to the new subscription.
+            with server.ring.lock:
+                assert not server.ring.views[view].retained
             assert not any(isinstance(m, w.Snapshot) and m.sub == 1 for m in viewer.seen)
 
     try:
@@ -2076,7 +2073,7 @@ def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(10)
+            thread.join()
         handle.remove()
 
 

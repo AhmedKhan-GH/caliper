@@ -13,9 +13,9 @@ The scripts pace their loops with a short sleep; the tests wait only on files an
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
-import signal
 import stat
 import subprocess
 import sys
@@ -125,14 +125,12 @@ class Run:
     def output(self) -> str:
         return (self.dir / "output.log").read_text(errors="replace")
 
-    def wait_for(self, fn, what, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
-        end = time.monotonic() + timeout
+    def wait_for(self, fn, what):
         while True:
             got = fn()
             if got:
                 return got
             assert self.proc.poll() is None, f"the script ended before {what}:\n{self.output()}"
-            assert time.monotonic() < end, f"no {what} after {timeout} s:\n{self.output()}"
             time.sleep(0.02)
 
     def link(self) -> str:
@@ -151,7 +149,7 @@ class Run:
     def close(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()                      # by its own pid
-        self.proc.wait(10)  # hang guard
+        self.proc.wait()
         self.log.close()
 
 
@@ -178,13 +176,12 @@ def _act(link: str, name: str, run_state="running"):
     async def go():
         async with Viewer(_stream(link), CAPS + [w.CAP_FINISHED_RUNS]) as v:
             state = await v.state(lambda m: m.run["state"] == run_state and {
-                a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP}, timeout=30)  # hang guard
+                a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP})
             r = await v.control("run", name=name)
             assert r.status == "queued", r
-            done = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id,
-                                  timeout=30)  # hang guard
+            done = await v.expect(w.ControlReply, lambda m: m.request_id == r.request_id)
             return state, done
-    return run(go(), timeout=90)  # hang guard
+    return run(go())
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -232,7 +229,7 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
     for r in (parent, child):
         _, done = _act(r.link(), M.STOP)
         assert done.status == "ok" and done.message.startswith("stopping at step"), done
-        assert r.proc.wait(30) == 0, r.output()  # hang guard
+        assert r.proc.wait() == 0, r.output()
         assert "stops at step" in r.output()
 
 
@@ -249,7 +246,7 @@ def test_mnist_waits_for_a_processed_app_attachment(monkeypatch):
         slept.append(seconds)
         link.attached = True
     monkeypatch.setattr(mnist.time, "sleep", sleep)
-    assert mnist.wait_for_app(0.2)
+    assert mnist.wait_for_app(math.inf)          # no limit: the attachment ends the wait
     assert slept == [0.05]
 
 
@@ -270,7 +267,7 @@ def test_finished_model_can_fork_from_its_last_update(tmp_path, runs, mode):
     assert state.run["step"] == 2 and reply.status == "ok"
     _, reply = _act(parent.link(), M.STOP, "finished")
     assert reply.status == "ok"
-    assert parent.proc.wait(timeout=30) == child.proc.wait(timeout=30) == 0
+    assert parent.proc.wait() == child.proc.wait() == 0
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -292,24 +289,24 @@ def test_a_stop_sends_its_replies_before_the_close(tmp_path, runs, mode):
                                                                          "version": "0"})))
             async with Viewer(stream) as v:
                 await v.state(lambda m: m.run["state"] == "running" and {
-                    a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP}, timeout=30)  # hang guard
+                    a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP})
                 ck = await v.control("run", name=M.CHECKPOINT)
                 st = await v.control("run", name=M.STOP)
                 assert ck.status == "queued" and st.status == "queued", (ck, st)
                 got = [await v.expect(w.ControlReply, lambda m, rid=q.request_id:
-                                      m.request_id == rid, timeout=30) for q in (ck, st)]  # hang guard
-                bye = await v.expect(w.Bye, timeout=30)  # hang guard
+                                      m.request_id == rid) for q in (ck, st)]
+                bye = await v.expect(w.Bye)
                 await v.ws.wait_closed()
                 return got, bye, v.ws.close_code, v.seen
         finally:
             idle.transport.abort()
 
-    (ck, st), bye, code, seen = run(go(), timeout=90)  # hang guard
+    (ck, st), bye, code, seen = run(go())
     assert ck.status == "ok" and pathlib.Path(ck.message).is_file(), ck
     assert st.status == "ok" and st.message.startswith("stopping at step"), st
     assert bye.reason == w.BYE_SHUTDOWN and code == w.CLOSE_GOING_AWAY, (bye, code)
     assert seen.index(st) < seen.index(bye)
-    assert r.proc.wait(30) == 0, r.output()  # hang guard
+    assert r.proc.wait() == 0, r.output()
     assert "stops at step" in r.output()
 
 
@@ -324,7 +321,7 @@ def test_watch_model_alone_serves_an_inference_loop(tmp_path, runs, mode):
     assert set(ckpt["model"]) == {"0.weight", "0.bias"}
     _, done = _act(r.link(), M.STOP)
     assert done.status == "ok", done
-    assert r.proc.wait(30) == 0, r.output()  # hang guard
+    assert r.proc.wait() == 0, r.output()
 
 
 def test_values_that_do_not_fit_warn_or_clamp(tmp_path, monkeypatch):
@@ -352,8 +349,7 @@ child = subprocess.Popen([sys.executable, script, steps], stdout=open(log, "wb")
                          stderr=subprocess.STDOUT)
 with open(pid_file, "w") as f:
     f.write(str(child.pid))
-end = time.monotonic() + 60
-while not os.path.exists(link) and child.poll() is None and time.monotonic() < end:
+while not os.path.exists(link) and child.poll() is None:
     time.sleep(0.02)
 os._exit(0)                       # as in a crash of the app: nothing ends the child
 """
@@ -362,7 +358,7 @@ os._exit(0)                       # as in a crash of the app: nothing ends the c
 @pytest.mark.skipif(os.name != "posix", reason="the job object of the runner covers Windows")
 def test_a_run_ends_when_the_process_that_started_it_ends(tmp_path):
     """The parent of a serving managed run exits without ending it; the run sees its new parent
-    and exits within a few seconds, and says why in its output."""
+    and exits, and says why in its output."""
     run_dir = tmp_path / "runs" / "orphan"
     run_dir.mkdir(parents=True)
     script, launch = tmp_path / "script.py", tmp_path / "launch.py"
@@ -375,22 +371,17 @@ def test_a_run_ends_when_the_process_that_started_it_ends(tmp_path):
     for k in ("CALIPER_RUN_PARAMS", "CALIPER_RUN_RESUME", "CALIPER_RUN_PARENT"):
         env.pop(k, None)
     subprocess.run([sys.executable, str(launch), str(script), str(run_dir / "steps.jsonl"),
-                    str(pid_file), str(log), str(link)], env=env, timeout=120, check=True)  # hang guard
+                    str(pid_file), str(log), str(link)], env=env, check=True)
     pid = int(pid_file.read_text())
-    alive = True
-    end = time.monotonic() + 15  # hang guard
-    while time.monotonic() < end:
+    # The orphaned run is not a child of the test, thus the test looks for its pid until it is gone.
+    while True:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            alive = False
             break
         time.sleep(0.05)
-    if alive:
-        os.kill(pid, signal.SIGKILL)      # by its own pid, so that no process is left
     text = log.read_text(errors="replace")
     assert link.exists(), text
-    assert not alive, f"the run {pid} outlived its parent:\n{text}"
     assert "that started this managed run ended" in text
 
 
@@ -399,7 +390,7 @@ def test_a_run_ends_when_its_app_ended_before_the_import(tmp_path):
     """The app named by CALIPER_RUN_APP_PID ended before the script imported the managed-run code
     and before any watch(); the run exits at the import, with the reason in its output."""
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
-    gone.wait(timeout=60)                 # hang guard: an app that ended has no process now
+    gone.wait()
     run_dir = tmp_path / "runs" / "early"
     run_dir.mkdir(parents=True)
     script = tmp_path / "script.py"
@@ -411,11 +402,7 @@ def test_a_run_ends_when_its_app_ended_before_the_import(tmp_path):
         env.pop(k, None)
     proc = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
-    try:
-        out, _ = proc.communicate(timeout=30)  # hang guard
-    except subprocess.TimeoutExpired:
-        proc.kill()                       # by its own pid, so that no process is left
-        out, _ = proc.communicate()
+    out, _ = proc.communicate()
     text = out.decode(errors="replace")
     assert proc.returncode == M.PARENT_GONE_EXIT, text
     assert f"the process {gone.pid} that started this managed run ended" in text
@@ -426,7 +413,7 @@ def test_import_caliper_alone_ends_a_run_whose_app_ended(tmp_path):
     """A script that imports caliper and calls neither watch() nor param() still ends when the app
     named by CALIPER_RUN_APP_PID ended, with the reason in its output."""
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
-    gone.wait(timeout=60)                 # hang guard: an app that ended has no process now
+    gone.wait()
     run_dir = tmp_path / "runs" / "bare"
     run_dir.mkdir(parents=True)
     script = tmp_path / "script.py"
@@ -438,11 +425,7 @@ def test_import_caliper_alone_ends_a_run_whose_app_ended(tmp_path):
         env.pop(k, None)
     proc = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
-    try:
-        out, _ = proc.communicate(timeout=20)  # hang guard
-    except subprocess.TimeoutExpired:
-        proc.kill()                       # by its own pid, so that no process is left
-        out, _ = proc.communicate()
+    out, _ = proc.communicate()
     text = out.decode(errors="replace")
     assert proc.returncode == M.PARENT_GONE_EXIT, text
     assert f"the process {gone.pid} that started this managed run ended" in text
@@ -465,7 +448,7 @@ def test_import_caliper_watches_the_app_only_when_the_app_is_named(tmp_path):
 
     def probe(env):
         done = subprocess.run([sys.executable, "-c", IMPORT_PROBE], env=env, cwd=str(tmp_path),
-                              capture_output=True, timeout=60)  # hang guard
+                              capture_output=True)
         assert done.returncode == 0, done.stderr.decode(errors="replace")
         return json.loads(done.stdout.decode().strip().splitlines()[-1])
 

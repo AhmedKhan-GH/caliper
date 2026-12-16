@@ -850,18 +850,19 @@ def watching(monkeypatch):
     NP.disable()
 
 
-async def _collect(url, caps, until, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
-    """A viewer that announces ``caps`` and keeps every frame until ``until(frames)``."""
+async def _collect(url, caps, until, frames):
+    """A viewer that announces ``caps`` and keeps each frame in ``frames`` until ``until(frames)`` or a
+    cancellation. It then aborts the connection, because no check reads the reply to a close."""
     from websockets.asyncio.client import connect
-    frames = []
-    async with connect(url, max_size=None, compression=None, ping_interval=None, close_timeout=1) as ws:
+    ws = await connect(url, max_size=None, compression=None, ping_interval=None, open_timeout=None,
+                       close_timeout=None)
+    try:
         await ws.send(w.encode(w.Hello("viewer", list(caps), {"name": "test", "version": "0"})))
-        deadline = time.monotonic() + timeout
-        while not until(frames) and time.monotonic() < deadline:
-            try:
-                frames.append(w.decode_frame(await asyncio.wait_for(ws.recv(), 0.05)))
-            except asyncio.TimeoutError:
-                continue
+        while not until(frames):
+            frames.append(w.decode_frame(await ws.recv()))
+    finally:
+        ws.transport.abort()
+        await ws.wait_closed()
     return frames
 
 
@@ -889,29 +890,35 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
         return bool(steps) and steps[-1] > steps[0]
 
     async def both():
-        with_res = asyncio.ensure_future(_collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_advanced))
-        without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: with_res.done(), 90.0))  # hang guard
-        await asyncio.sleep(0)
-        return await with_res, await without
+        other = []
+        with_res = asyncio.ensure_future(
+            _collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_advanced, []))
+        # The viewer without resources reads until the other viewer has its frames, or until it fails.
+        without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: False, other))
+        await asyncio.wait({with_res, without}, return_when=asyncio.FIRST_COMPLETED)
+        without.cancel()
+        try:
+            await without
+        except asyncio.CancelledError:
+            pass
+        return await with_res, other
 
     trainer = None
     try:
         def start():
             nonlocal trainer
             # The viewers are attached before the install, thus the install relays to them.
-            deadline = time.monotonic() + 20  # hang guard
-            while time.monotonic() < deadline and len(
-                    [ln for c in P._controls_ports() for ln in P._resource_links(c)]) < 1:
+            while len([ln for c in P._controls_ports() for ln in P._resource_links(c)]) < 1:
                 time.sleep(0.01)
             _install()
             trainer = threading.Thread(target=train, daemon=True)
             trainer.start()
         threading.Thread(target=start, daemon=True).start()
-        got, other = asyncio.run(asyncio.wait_for(both(), 120))  # hang guard
+        got, other = asyncio.run(both())
     finally:
         stop.set()
         if trainer is not None:
-            trainer.join(30)  # hang guard
+            trainer.join()
         P.detach()
         rt = P._STATE["rt"]
         if rt is not None:
@@ -974,10 +981,9 @@ class _Reader(threading.Thread):
             self.closed = e.rcvd.code if e.rcvd is not None else -1
 
 
-def _wait(cond, what, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
-    deadline = time.monotonic() + timeout
+def _wait(cond, what):
+    """Wait until ``cond()`` is true. ``what`` names the event for a reader of the test."""
     while not cond():
-        assert time.monotonic() < deadline, what
         time.sleep(0.01)
 
 
@@ -1006,7 +1012,7 @@ def test_both_senders_carry_a_version_in_parts_to_a_viewer_whole(server, watchin
         assert len(reader.got) == 10 and reader.parts.dropped == reader.parts.discarded == 0
     finally:
         reader.stop.set()
-        reader.join(10)
+        reader.join()
 
 
 def _check_two_programs_share_admission(server, monkeypatch, payload_bytes, *, bounded=False):
@@ -1068,8 +1074,7 @@ def _check_two_programs_share_admission(server, monkeypatch, payload_bytes, *, b
         assert [p.skipped for p in progs] == [2, 2]
     finally:
         reader.stop.set()
-        reader.join(10)
-        assert not reader.is_alive(), "the viewer reader did not stop"
+        reader.join()
 
 
 def test_two_programs_of_one_chunk_each_reach_one_viewer_in_turn(server, watching, monkeypatch):

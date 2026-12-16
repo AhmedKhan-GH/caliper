@@ -15,9 +15,7 @@ every time here, and a test that waits for the condition it needs passes every t
   (docs/reference/wire-protocol.md, Session Choice).
 * T4: an action runs on the thread that calls caliper.step() and warns there, possibly before
   the viewer reads the "queued" reply of its request.
-* T5: a broadcast still waits in the controls port when a new viewer receives a newer snapshot.
-
-Every wait on an Event has the timeout of the viewer helpers as its hang guard."""
+* T5: a broadcast still waits in the controls port when a new viewer receives a newer snapshot."""
 from __future__ import annotations
 
 import asyncio
@@ -36,8 +34,6 @@ import test_net_controls
 import test_net_dataview
 import test_net_scene
 from test_net_controls import ctl, make_server, mode, server  # noqa: F401  (fixtures of T2 and T4)
-
-HANG_S = 10.0                       # the default timeout of the viewer helpers' expect()
 
 
 def watch_decode(monkeypatch, pred) -> threading.Event:
@@ -80,14 +76,14 @@ def test_first_views_from_before_the_scene(monkeypatch):
     def pump_once():
         entered.set()
         if not first_views.is_set():
-            held.append(first_views.wait(HANG_S))
+            held.append(first_views.wait())
         return real()
     monkeypatch.setattr(s.producer, "pump_once", pump_once)
     try:
         # One pass through the seam before the scene: the pump thread makes one pass at a time,
         # so no pass that began before the seam can hand over the list with the scene.
         s.nio.wake()
-        assert entered.wait(HANG_S)
+        assert entered.wait()
         test_net_scene.test_2d_scene_mesh(s)
         assert held == [True]               # the seam held the pump, and the first VIEWS released it
     finally:
@@ -113,7 +109,7 @@ def test_views_list_a_view_before_its_offer(server, ctl, monkeypatch):
         if call.name == "embedding" and not held:
             # A registration that lists the view only together with its offer leaves no VIEWS
             # without the sources to force: then nothing is held (None).
-            held.append(listed.wait(HANG_S) if call.name in server.ring.views else None)
+            held.append(listed.wait() if call.name in server.ring.views else None)
         return real(call)
     monkeypatch.setattr(engine, "offer", offer)
     try:
@@ -151,7 +147,7 @@ def test_one_shot_call_before_the_attachment(body, monkeypatch):
     real_start = _net.Link.start
 
     def start(link):
-        held.append(gate.wait(HANG_S))
+        held.append(gate.wait())
         return real_start(link)
 
     real_attached = s.transport.attached
@@ -203,7 +199,7 @@ def test_action_warns_before_the_queued_reply_is_read(server, ctl, monkeypatch):
     async def control(self, op, **kw):
         r = await real_control(self, op, **kw)
         if op == "run" and kw.get("name") == "boom":
-            forced.append(await asyncio.to_thread(ran.wait, HANG_S))
+            forced.append(await asyncio.to_thread(ran.wait))
         return r
     monkeypatch.setattr(C.Controls, "_run_action", run_action)
     monkeypatch.setattr(test_net_controls.Viewer, "control", control)

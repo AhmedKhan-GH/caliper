@@ -276,7 +276,7 @@ _run_cuda_mnist({request.param!r})
 @pytest.mark.parametrize("managed_cuda_mnist", ["pace", "link", "no-viewer"], indirect=True)
 def test_managed_cuda_mnist_releases_probes_on_startup_exit(managed_cuda_mnist):
     child = managed_cuda_mnist
-    assert child.proc.wait(timeout=60) == 0, child.output()  # Hang guard.
+    assert child.proc.wait() == 0, child.output()
 
 
 # One pixel, label, draw step, horizontal shift and ten class scores for the first digit.
@@ -366,4 +366,4 @@ def test_managed_cuda_mnist_refreshes_importable_probes(managed_cuda_mnist):
             assert (await viewer.expect(w.Bye)).reason == w.BYE_SHUTDOWN
 
     run(exercise())
-    assert child.proc.wait(timeout=60) == 0, child.output()  # Hang guard.
+    assert child.proc.wait() == 0, child.output()
