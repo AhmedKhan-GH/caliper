@@ -26,6 +26,7 @@
 #include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
+#include "retained_evaluation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -396,6 +397,8 @@ struct StepHistory::Impl {
         std::vector<TensorTransform> steps;   // the prefix, parsed
         std::int64_t depth = 0;               // after the budget
         std::map<std::int64_t, TensorData> values;
+        std::optional<AcceptedEvaluations> accepted;  // only on the owned scores ring
+        std::uint64_t displaced = 0;          // packed bytes no longer shared with values
         std::uint64_t bytes = 0;
         std::uint64_t step_bytes = 0;         // largest value in the mixed-shape ring
         std::string note;                     // why the budget shortened it
@@ -460,7 +463,7 @@ struct StepHistory::Impl {
     std::uint64_t bytes() const {
         std::uint64_t total = resource_bytes + pending_bytes;
         for (const auto& [_, ring] : rings)
-            if (!archive_of(ring)) total += ring.bytes;
+            if (!archive_of(ring)) total += ring.bytes + ring.displaced;
         return total;
     }
 
@@ -538,12 +541,88 @@ struct StepHistory::Impl {
         }
     }
 
+    static auto first_of(const Ring& ring, std::int64_t depth) {
+        if (ring.values.size() <= static_cast<std::size_t>(depth)) return ring.values.begin();
+        return std::prev(ring.values.end(), depth);
+    }
+
+    const AcceptedEvaluations* accepted_for(const std::string& catalog) const {
+        for (const auto& [id, ring] : rings)
+            if (ring.accepted && (id == catalog || ring.accepted->full.catalog == catalog))
+                return &*ring.accepted;
+        return nullptr;
+    }
+
+    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step) const {
+        const auto it = rings.find(lane.catalog);
+        return lane.depth && it != rings.end() && it->second.values.count(step) &&
+               step >= first_of(it->second, lane.depth)->first;
+    }
+
+    // Same-step replacement keeps a pair eligible. Losing either step or
+    // falling outside either role's depth removes it, also on a closed tab.
+    bool prune_pairs() {
+        std::uint64_t before = 0, after = 0;
+        bool resized = false;
+        for (auto& [id, ring] : rings) {
+            before += ring.displaced;
+            ring.displaced = 0;
+        }
+        for (auto& [id, scores] : rings) {
+            if (!scores.accepted) continue;
+            auto& list = *scores.accepted;
+            auto parent = rings.find(list.full.catalog);
+            if (parent == rings.end()) {
+                list.records.clear();
+                continue;
+            }
+            auto& full = parent->second;
+            const auto full_bytes = full.step_bytes, scores_bytes = scores.step_bytes;
+            const auto first_full = first_of(full, list.full.depth);
+            const auto first_scores = first_of(scores, list.scores.depth);
+            // Several scores can share one displaced parent. Charge each
+            // allocation once to its own step in the mixed-shape budget.
+            std::set<const std::uint8_t*> counted;
+            std::map<std::int64_t, std::uint64_t> parents;
+            auto expired = [&](const AcceptedEvaluations::Record& pair) {
+                const auto a = full.values.find(pair.full_step);
+                const auto b = scores.values.find(pair.scores_step);
+                if (a == full.values.end() || b == scores.values.end() ||
+                    a->first < first_full->first || b->first < first_scores->first) return true;
+                if (a->second.data() != pair.full.data() && counted.insert(pair.full.data()).second) {
+                    full.displaced += pair.full.nbytes();
+                    parents[a->first] += pair.full.nbytes();
+                    full.step_bytes = std::max(full.step_bytes, a->second.nbytes() + parents[a->first]);
+                }
+                if (b->second.data() != pair.scores.data()) {
+                    scores.displaced += pair.scores.nbytes();
+                    scores.step_bytes = std::max(scores.step_bytes, b->second.nbytes() + pair.scores.nbytes());
+                }
+                return false;
+            };
+            list.records.erase(std::remove_if(list.records.begin(), list.records.end(), expired), list.records.end());
+            after += full.displaced + scores.displaced;
+            resized |= full.step_bytes != full_bytes || scores.step_bytes != scores_bytes;
+        }
+        return resized || before != after;
+    }
+
+    void update_pairs() {
+        if (!prune_pairs()) return;
+        apply_budget();
+        fit_inactive();
+        bounds();
+    }
+
     void apply_budget() {
         std::vector<std::int64_t> requested;
         std::vector<std::uint64_t> step_bytes;
         for (auto& [id, r] : rings) {
             r.step_bytes = 0;
             for (const auto& [step, value] : r.values) r.step_bytes = std::max(r.step_bytes, value.nbytes());
+        }
+        prune_pairs();
+        for (auto& [id, r] : rings) {
             // One source keeps at most its share, so that one raw activation
             // never takes the whole budget from the others.
             std::int64_t want = r.plan.requested;
@@ -560,12 +639,15 @@ struct StepHistory::Impl {
         for (auto& [id, r] : rings) {
             r.depth = depth[i++];
         }
+        bool trimmed = false;
         for (auto& [id, r] : rings) {
             if (const auto* archive = archive_of(r)) r.depth = std::min(r.depth, archive->depth);
             r.note = r.depth < r.plan.requested ? budget_note(id, r.depth, r.plan.requested, r.step_bytes, budget_bytes)
                                                 : "";
+            trimmed |= r.values.size() > static_cast<std::size_t>(r.depth);
             trim(r);
         }
+        if (trimmed) prune_pairs();
     }
 
     std::optional<std::int64_t> first_usable(const std::string& id, const CursorSource& source) const {
@@ -605,11 +687,6 @@ struct StepHistory::Impl {
 
     bool shows_steps(const std::string& id, const Ring& ring) const {
         return !ring.raw_view || (is_owned_evaluation_catalog(id) && instrument_depths.count(id) != 0);
-    }
-
-    static auto first_of(const Ring& ring, std::int64_t depth) {
-        if (ring.values.size() <= static_cast<std::size_t>(depth)) return ring.values.begin();
-        return std::prev(ring.values.end(), depth);
     }
 
     void restore_direct_windows() {
@@ -810,6 +887,20 @@ struct StepHistory::Impl {
         play = 0;
     }
 
+    Ring* raw_ring(const std::string& catalog) {
+        auto raw = rings.find(catalog);
+        if (raw != rings.end()) return &raw->second;
+        // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
+        if (std::count_if(rings.begin(), rings.end(), [](const auto& e) { return e.second.raw_view; }) >= 256)
+            return nullptr;
+        Ring ring;
+        ring.raw_view = true;
+        ring.plan.catalog = catalog;
+        ring.plan.declared = true;
+        ring.depth = ring.plan.requested = raw_request(catalog);
+        return &rings.emplace(catalog, std::move(ring)).first->second;
+    }
+
     // The raw ring of a stamped live series, made when absent, with the depth that the
     // project and the open blueprint ask now; true when a depth grew.
     bool series_raw_ring(const std::string& catalog_id, std::uint32_t kind) {
@@ -850,6 +941,7 @@ struct StepHistory::Impl {
                 r.bytes -= it->second.nbytes();
                 it = r.values.erase(it);
             }
+        prune_pairs();
         for (auto& [key, r] : resources) {
             // A provisional newest version after `step` goes with the others.
             if (r.provisional && !r.versions.empty() && r.versions.rbegin()->first > step) r.provisional = false;
@@ -874,6 +966,69 @@ struct StepHistory::Impl {
         cursor.latest = step;
     }
 };
+
+const AcceptedEvaluations::Record* AcceptedEvaluations::at(std::int64_t cursor) const {
+    const Record* best = nullptr;
+    std::int64_t position = -1;
+    for (const auto& record : records) {
+        const auto first = std::max(record.full_step, record.scores_step);
+        if (first <= cursor && first >= position) {
+            best = &record;
+            position = first;
+        }
+    }
+    return best;
+}
+
+void AcceptedEvaluations::replace(Record record) {
+    auto previous = std::find_if(records.begin(), records.end(),
+        [&](const Record& r) { return r.scores_step == record.scores_step; });
+    if (previous != records.end()) {
+        if (previous->scores_id == record.scores_id) return;
+        records.erase(previous);
+    }
+    records.push_back(std::move(record));
+}
+
+bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run) {
+    auto* source = dynamic_cast<StepHistory*>(&history);
+    if (!source || !full.depth || !scores.depth || full.catalog == scores.catalog ||
+        !is_owned_evaluation_catalog(full.catalog) || !is_owned_evaluation_catalog(scores.catalog)) return false;
+    auto& h = *source->impl_;
+    std::lock_guard<std::mutex> lock(h.mutex);
+    if (h.run != run) return false;
+    auto* ring = h.raw_ring(scores.catalog);
+    if (!ring || !ring->raw_view) return false;
+    if (ring->accepted) return ring->accepted->full.catalog == full.catalog;
+    ring->accepted = AcceptedEvaluations{full, scores, std::move(records)};
+    h.update_pairs();
+    return true;
+}
+
+void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record) const {
+    auto* source = dynamic_cast<StepHistory*>(&history);
+    if (!source) return;
+    auto& h = *source->impl_;
+    std::lock_guard<std::mutex> lock(h.mutex);
+    if (h.run != run || !h.retains(full, record.full_step) || !h.retains(scores, record.scores_step)) return;
+    auto& list = h.rings.at(scores.catalog).accepted;
+    if (!list || list->full.catalog != full.catalog) return;
+    list->replace(std::move(record));
+    h.update_pairs();
+}
+
+std::optional<AcceptedEvaluations::Selection> AcceptedEvaluations::select(
+    const StepHistorySource& history, const std::string& catalog, std::int64_t cursor) {
+    const auto* source = dynamic_cast<const StepHistory*>(&history);
+    if (!source) return {};
+    const auto& h = *source->impl_;
+    std::lock_guard<std::mutex> lock(h.mutex);
+    const auto* list = h.accepted_for(catalog);
+    if (!list) return {};
+    Selection selected{list->full.catalog, list->scores.catalog, {}};
+    if (const auto* record = list->at(cursor)) selected.pair = *record;
+    return selected;
+}
 
 StepHistory::StepHistory(std::uint64_t budget_bytes) : impl_(std::make_unique<Impl>()) {
     impl_->budget_bytes = budget_bytes > 0 ? budget_bytes : kHistoryBudgetFloorBytes;
@@ -921,6 +1076,7 @@ void StepHistory::shrink_for_pressure() {
         }
     }
 
+    impl_->prune_pairs();
     for (auto& [key, r] : impl_->resources) {
         if (r.versions.size() <= 1) continue;
         const std::int64_t latest_step = r.versions.rbegin()->first;
@@ -1037,8 +1193,19 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
     impl_->rings = std::move(next);
     // Each raw ring keeps what the project and the open blueprint ask now (rule G3), also the rings
     // of a run that becomes active again, which select_run() configures.
-    for (auto& [id, ring] : impl_->rings)
+    for (auto& [id, ring] : impl_->rings) {
         if (ring.raw_view) ring.plan.requested = impl_->raw_request(ring.plan.catalog);
+        if (!ring.accepted) continue;
+        for (auto* lane : {&ring.accepted->full, &ring.accepted->scores}) {
+            std::size_t depth = 0;
+            for (const auto& [source, plan] : impl_->evaluation_sources) {
+                if (plan.catalog != lane->catalog) continue;
+                const auto limit = static_cast<std::size_t>(plan.requested);
+                depth = depth ? std::min(depth, limit) : limit;
+            }
+            if (depth) lane->depth = depth;
+        }
+    }
     // The open blueprint's instances of pieces, and the resource rings that still
     // belong to them: a removed program or another pinned piece drops a ring.
     impl_->pins = impl_->retained_pins;
@@ -1200,7 +1367,9 @@ bool StepHistory::reserve_frames(const std::string& catalog_id, std::uint64_t by
 void StepHistory::forget_view(const std::string& catalog_id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->newest.erase(catalog_id);
-    impl_->rings.erase(catalog_id);
+    // A replay after view loss still needs a receipt in this run.
+    const auto raw = impl_->rings.find(catalog_id);
+    if (raw != impl_->rings.end() && !raw->second.accepted) impl_->rings.erase(raw);
     for (auto& [_, ring] : impl_->rings) {
         if (ring.plan.catalog != catalog_id) continue;
         ring.values.clear();
@@ -1459,31 +1628,17 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     std::lock_guard<std::mutex> lock(impl_->mutex);
     bool resized = false;
     if (retain_view && catalog_id.rfind("live:", 0) == 0) {
-        auto raw = impl_->rings.find(catalog_id);
-        // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
-        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
-                                             [](const auto& entry) { return entry.second.raw_view; });
         // An evaluation view keeps only its newest reply: no ring seeds from
         // it, and a reader that states no history reads only the newest.
         const bool evaluation = caliper::is_on_demand_catalog(catalog_id);
-        if (raw == impl_->rings.end() && raw_count < 256) {
-            Impl::Ring ring;
-            ring.raw_view = true;
-            ring.series = declared_only;
-            ring.plan.catalog = catalog_id;
-            ring.plan.declared = true;
-            ring.plan.requested = impl_->raw_request(catalog_id);
-            ring.depth = ring.plan.requested;
-            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
-        }
-        if (raw != impl_->rings.end()) {
-            raw->second.series = declared_only;
-            raw->second.kind = kind;
-            raw->second.dims = std::move(dims);
+        if (auto* raw = impl_->raw_ring(catalog_id)) {
+            raw->series = declared_only;
+            raw->kind = kind;
+            raw->dims = std::move(dims);
             for (const auto& [id, ring] : impl_->rings)
                 if (!evaluation && !ring.raw_view && ring.plan.catalog == catalog_id &&
-                    ring.plan.requested > raw->second.plan.requested) {
-                    raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
+                    ring.plan.requested > raw->plan.requested) {
+                    raw->plan.requested = std::max(raw->plan.requested, ring.plan.requested);
                     resized = true;
                 }
         }
@@ -1498,6 +1653,7 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     // kept rather than trimmed as the oldest of a ring full of the old run.
     const auto seen = impl_->newest.find(catalog_id);
     const bool owned = is_owned_evaluation_catalog(catalog_id);
+    const bool paired = owned && impl_->accepted_for(catalog_id);
     if (seen != impl_->newest.end() && step < seen->second) {
         // A cached evaluation can be republished after its measured step.
         if (!owned) impl_->new_epoch(step);
@@ -1521,9 +1677,13 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
         if (old != r.values.end()) r.bytes -= old->second.nbytes();
         r.bytes += kept.nbytes();
         r.values[step] = std::move(kept);
-        impl_->trim(r);
+        // A displaced frame can cost the last slot. Once it is gone,
+        // measure the next packet before applying that old zero depth.
+        if (paired && !r.depth) resized = true;
+        else impl_->trim(r);
     }
-    if (resized || (impl_->pending_bytes && impl_->bytes() > impl_->budget_bytes)) impl_->apply_budget();
+    if (resized || (paired && impl_->prune_pairs()) ||
+        (impl_->pending_bytes && impl_->bytes() > impl_->budget_bytes)) impl_->apply_budget();
     impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();
@@ -1563,7 +1723,7 @@ void StepHistory::append_resource(const std::string& program, const std::string&
     version.serial = ++impl_->resource_serial;
     impl_->keep_version(r, std::move(version));
     std::uint64_t source_bytes = 0;
-    for (const auto& [id, ring] : impl_->rings) source_bytes += ring.bytes;
+    for (const auto& [id, ring] : impl_->rings) source_bytes += ring.bytes + ring.displaced;
     if (source_bytes + impl_->resource_bytes > impl_->budget_bytes) impl_->apply_budget();
     impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);

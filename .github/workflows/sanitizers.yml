@@ -142,6 +142,7 @@ jobs:
           python-version: '3.12'
       # The C++ tests that invoke Python need the full test Python, as in the macos job of build.yml.
       - timeout-minutes: 45
+        id: test-python
         uses: ./.github/actions/test-python
         with:
           torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
@@ -284,7 +285,7 @@ jobs:
           sccache --show-stats
           df -h "$GITHUB_WORKSPACE"
       - timeout-minutes: 45
-        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
+        if: ${{ success() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
@@ -293,6 +294,24 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - timeout-minutes: 45
+        name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
+      - timeout-minutes: 45
+        name: Save the test Python cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.test-python.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/uv
+          key: ${{ steps.test-python.outputs.save-key }}
 
   tsan-main:
     needs: scope

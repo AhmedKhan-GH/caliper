@@ -95,11 +95,11 @@ jobs:
             wgsl-out/*.tar.gz
             wgsl-out/*.sha256
           if-no-files-found: error
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save

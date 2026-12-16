@@ -11,6 +11,7 @@ inputs:
     description: Fallback prefixes in order of preference.
     required: false
     default: ''
+# Call this action directly from a workflow. A nested post-job save loses the path input.
 runs:
   using: composite
   steps:

@@ -23,6 +23,7 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_layout.cpp
     blueprint_prepare.cpp
     blueprint_runtime.cpp
+    stroke_evidence.cpp
     blueprint_session_source.cpp
     blueprint_offscreen.cpp
     blueprint_entities.cpp
@@ -78,6 +79,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_prepare.cpp
         tests/test_blueprint_scene.cpp
         tests/test_blueprint_generation.cpp
+        tests/test_stroke_evidence.cpp
         tests/test_blueprint_draw.cpp
         tests/test_panel_frame_model.cpp
         tests/test_panel_render.cpp

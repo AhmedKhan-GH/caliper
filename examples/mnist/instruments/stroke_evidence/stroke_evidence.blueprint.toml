@@ -163,31 +163,31 @@ bind = { eval_result = "eval_result", eval_reply = "eval_reply" }
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:bc76ea00890c2f44f6f6e514d9bcf6da73e3984cbf380424c154a68891a82a98", name = "digit_draw_pad", version = 4 }
+piece = { from = "workspace", hash = "sha256:9c2b24b220feba39acf6761d71fd44afe48fa52076b2ddf47d2f7e626afc5261", name = "digit_draw_pad", version = 5 }
 panel = "draw_pad"
 
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:ab917c298cc1850f9841fa096762106e6ba64fa8ac7bb6326b5c075da58802e2", name = "conv_layer_maps", version = 2 }
+piece = { from = "workspace", hash = "sha256:520527993219fdfe2f8db824f7860acda8e012c37bcae48fa1cf759732d95e25", name = "conv_layer_maps", version = 3 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:c82a074ee71f5fdb38cf31b47950028759544743234b7aaa779712ba57926ff8", name = "pool_and_channel_detail", version = 2 }
+piece = { from = "workspace", hash = "sha256:0e1bd2297855f9c96f8976d4a6efa9ff316be29fcbed89a88e41ab8342f9abee", name = "pool_and_channel_detail", version = 3 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:8484652ef337f61b01f7023dd087f0d5f981a23270cf7d87af4b46893a775be6", name = "dense_layer_response", version = 2 }
+piece = { from = "workspace", hash = "sha256:1c5d9dcbe6d55a45fa1c98000850963951e2fe41b0ad8092a193334d64a95f4c", name = "dense_layer_response", version = 3 }
 panel = "dense_layers"
 
 [[program]]
 id = "evidence_ui"
 title = "Stroke Evidence"
-piece = { from = "workspace", hash = "sha256:5e0e4e37f4659e3740395a560cb2b5302e964415263f1cd3785d8932324460ae", name = "stroke_evidence", version = 1 }
+piece = { from = "workspace", hash = "sha256:062b79a098aaad40b090795ffb196d64407b48fbafc0469e7e3e5f665fbf2631", name = "stroke_evidence", version = 2 }
 panel = "evidence"
 
 [layout]

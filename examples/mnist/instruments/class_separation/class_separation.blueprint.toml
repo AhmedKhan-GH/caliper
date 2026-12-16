@@ -103,8 +103,8 @@ min = 0.0
 max = 511.0
 
 [[state]]
-id = "grand_tour_rotation"
-title = "Grand Tour Rotation"
+id = "show_trail"
+title = "Trail"
 type = "boolean"
 default = false
 
@@ -143,7 +143,7 @@ bind = "run:pause"
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:5718c9b397ad0f4af04849a2c076e059a073ddd523a78c423308663e99284981", name = "mnist_class_axes", version = 5 }
+piece = { from = "workspace", hash = "sha256:a8b10fa74147c3d3cf8b9a75a73df0c04cf663b6ad22fdd416fc05589c0d3c81", name = "mnist_class_axes", version = 7 }
 panel = "class_projection"
 
 [[program]]
