@@ -34,6 +34,7 @@ TEST_CASE("login_shell_env: defaults and non-Apple no-op") {
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -152,7 +153,7 @@ std::vector<std::string> split_colon(std::string_view value) {
 pid_t read_pid_file(const std::filesystem::path& file) {
     std::ifstream in(file);
     long long value = 0;
-    if (!(in >> value) || value <= 0) {
+    if (!(in >> value) || value <= 0 || value > std::numeric_limits<pid_t>::max()) {
         return -1;
     }
     return static_cast<pid_t>(value);

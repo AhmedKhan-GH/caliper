@@ -103,28 +103,29 @@ TEST_CASE("feed provider: start/stop cycles cleanly (embed double-cycle), "
 
     caliper_host::feed_provider_start(store);
     uint32_t count1 = store.channel_count();
-    wait_for_tick(store, 0);
-    // Snapshot the newest seq of the always-ticking channel.
-    uint64_t cur = 0;
-    CaliperFeedSample buf[64];
-    uint32_t got1 = store.read(kAlwaysTicks, buf, 64, &cur);
-    uint64_t last_seq_cycle1 = got1 ? buf[got1 - 1].seq : 0;
+    // Two samples, so that a reset to seq 1 is visible in the second cycle.
+    wait_for_tick(store, 1);
     caliper_host::feed_provider_stop();
+    // The sampler is joined, so this is the last seq of cycle 1.
+    uint32_t capacity = 0;
+    uint64_t last_seq_cycle1 = 0;
+    store.ring_state(kAlwaysTicks, &capacity, &last_seq_cycle1);
 
     // Second cycle on the SAME persistent store (mirrors services_init running a
     // second time in the embed battery): channels must NOT duplicate, and the
     // per-channel seq must keep climbing — never reset.
     caliper_host::feed_provider_start(store);
     uint32_t count2 = store.channel_count();
-    wait_for_tick(store, last_seq_cycle1);
-    uint64_t cur2 = last_seq_cycle1;   // resume from where cycle 1 left off
-    uint32_t got2 = store.read(kAlwaysTicks, buf, 64, &cur2);
-    uint64_t last_seq_cycle2 = got2 ? buf[got2 - 1].seq : last_seq_cycle1;
+    // The first push of cycle 2 changes the newest seq. A reset shows as 1.
+    uint64_t first_seq_cycle2 = last_seq_cycle1;
+    while (store.ring_state(kAlwaysTicks, &capacity, &first_seq_cycle2) &&
+           first_seq_cycle2 == last_seq_cycle1)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     caliper_host::feed_provider_stop();
 
-    CHECK(count2 == count1);                    // no duplicate registration
-    CHECK(last_seq_cycle1 >= 1u);               // cycle 1 produced samples
-    CHECK(last_seq_cycle2 > last_seq_cycle1);   // seq advanced, no reset
+    CHECK(count2 == count1);                     // no duplicate registration
+    CHECK(last_seq_cycle1 >= 2u);                // cycle 1 produced samples
+    CHECK(first_seq_cycle2 > last_seq_cycle1);   // seq advanced, no reset
 
     // A third stop with nothing running must be a safe no-op.
     caliper_host::feed_provider_stop();
@@ -145,7 +146,11 @@ TEST_CASE("feed provider: live smoke — each guaranteed channel yields a sample
     // channel's sample of the next tick, so the second sample of that channel
     // closes the first full tick. A channel with no sample by then failed its
     // read in that tick.
-    REQUIRE(wait_for_tick(store, 1) >= 2u);
+    const uint64_t newest = wait_for_tick(store, 1);
+    if (newest < 2u) {
+        caliper_host::feed_provider_stop();   // before a failure ends the test
+        FAIL(kAlwaysTicks << " is not registered");
+    }
     for (const char* id : kGuaranteed) {
         uint64_t cur = 0;
         CaliperFeedSample buf[16];
