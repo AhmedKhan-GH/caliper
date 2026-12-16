@@ -259,12 +259,21 @@ CommandResult CommandResult::failure(std::string id, Error error) {
     return r;
 }
 
+json command_result_value(const CommandResult& r) {
+    if (!r.deferred) return r.result;
+    try {
+        return r.deferred->write();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 json command_result_to_json(const CommandResult& r) {
     json out = json::object();
     out["id"] = safe_string(r.id);
     out["ok"] = r.ok;
     if (r.ok) {
-        out["result"] = r.result;
+        out["result"] = command_result_value(r);
     } else {
         json error = {{"code", safe_string(r.error.code)},
                       {"message", safe_string(r.error.message)},

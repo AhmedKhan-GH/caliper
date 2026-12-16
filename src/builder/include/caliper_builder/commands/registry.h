@@ -91,6 +91,8 @@ struct CommandOutput {
     // invocation's, when the handler completed them (camera.save adds the
     // app's orbit, so that a replay needs no app); null keeps the invocation's.
     nlohmann::json recorded_args;
+    // A success whose result is written later, off the frame thread (command.h, DeferredResult).
+    std::shared_ptr<const DeferredResult> deferred;
 
     static CommandOutput ok(nlohmann::json result, UndoRecord undo = {});
     static CommandOutput fail(Error error);

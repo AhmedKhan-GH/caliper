@@ -10,6 +10,7 @@
 
 #if CALIPER_WITH_BUILDER
 #include "api/session_gateway.h"
+#include "api/snapshot_encoder.h"
 #include "builder/panel_renderer.h"
 
 #include <caliper_builder/commands/command.h>
@@ -145,6 +146,9 @@ json parse_object(const std::string& text) {
 struct GatewayCore {
     std::mutex m;
     AppSession::Impl* im = nullptr;
+    // page.snapshot's writer (snapshot_encoder.h): its thread starts with the first snapshot and is
+    // joined when the session detaches.
+    caliper_api::SnapshotEncoder encoder;
 };
 
 // ---- the app's run control ------------------------------------------------------------
@@ -1261,8 +1265,12 @@ struct AppSession::Impl {
             current_gateway = gateway;
         }
         if (current_gateway) {
-            std::lock_guard<std::mutex> lock(current_gateway->m);
-            current_gateway->im = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(current_gateway->m);
+                current_gateway->im = nullptr;
+            }
+            // The snapshot writes that wait answer command.shutdown; the one that runs ends first.
+            current_gateway->encoder.shutdown();
         }
         cb::Session* s = nullptr;
         {
@@ -1327,7 +1335,8 @@ public:
             if (!core_->im) {
                 inner_ = caliper_api::ready_command(shutdown_envelope(inv_.id));
             } else if (cb::Session* s = core_->im->ready_session()) {
-                inner_ = caliper_api::session_command(*s, std::move(inv_), options_);   // events.wait: a long poll
+                // events.wait: a long poll; page.snapshot: written on the encoder's thread
+                inner_ = caliper_api::session_command(*s, std::move(inv_), options_, &core_->encoder);
             } else {
                 const std::string why = core_->im->open_failure();
                 if (why.empty()) return false;   // still opening

@@ -34,7 +34,7 @@ ctest --test-dir cmake-build-release -L '^nightly$' --output-on-failure --no-tes
 
 Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium on macOS with the `swiftshader` and `canvas2d` projects.
 
-Both lanes supply native interpretation fixtures. Layout, hover, and selection checks remain in the merge lane. The nightly parity job supplies native captures and requires each comparison to run. It also runs the memory soak on the machine’s GPU.
+Both lanes supply native interpretation fixtures. Layout, hover, and selection checks run in the merge lane. The web workflow runs `session_page_startup.spec.ts` in that lane. This test starts the page 40 times at device scale 2. The nightly job compares the app's native captures with the browser's output and requires each comparison to run. It also runs the memory soak on the machine's GPU.
 
 The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `check_api_reference.py` remain available for local use. CI does not run them. The host-name and theme checks have CTest entries with the `manual` label. An unfiltered local CTest run still includes all entries.
 
@@ -84,7 +84,7 @@ The three MNIST instrument suites check real data in their panels and retained s
 | `CALIPER_TEST_FORCE_NO_GPU` | Value `1` forces device suites to report no GPU so skip paths run locally. |
 | `CALIPER_AGENT_OFFLINE` | Value `1` blocks network model calls in builder, runner, and interpretability suites. |
 | `HF_HUB_OFFLINE` | Value `1` stops Hugging Face Hub downloads during offline interpretability tests. |
-| `CALIPER_REQUIRE_PARITY_APP` | Value `1` fails the comparisons with the app in `web/test/draw_parity.spec.ts`, `web/test/draw_parity_dashboard.spec.ts` and `web/test/interp_pieces.spec.ts` when the app side, a fixture or the WebAssembly views are absent. Without it, Playwright reports these tests as skipped. |
+| `CALIPER_REQUIRE_PARITY_APP` | Value `1` fails the comparisons with the app in `draw_parity.spec.ts`, `session_page_parity.spec.ts`, `session_ui_parity.spec.ts`, and `interp_pieces.spec.ts` when the app side, a fixture or the WebAssembly views are absent. Without it, Playwright reports these tests as skipped. |
 | `CALIPER_TEST_TIMEOUT_SCALE` | Factor for existing waits that use `caliper_test::scaled_wait()`. The default is `1`. `tools/sanitize.sh` sets it to `4`. |
 | `CALIPER_STRESS_SECONDS` | Budget in seconds to start extra passes in the nightly `tsan-stress` job (`2700` in CI). |
 
@@ -413,27 +413,15 @@ Each test records its figures in the file `parity-metrics-<test>-<project>.json`
 
 The test runs in the nightly macOS lane with the browser on SwiftShader. It waits on a written frame and never on a fixed time.
 
-A second pixel test compares the whole MNIST probe instrument, the app against the browser, on one recorded run in `tests/draw_parity/dashboard` with workspace pieces in `tests/draw_parity/pieces`. The folder holds the blueprint and the `panel.data` answer of every leaf, recorded once from a short seeded run of `python/caliper/examples/mnist.py`, thus nothing trains in the test. The app's side is the tool `caliper_dashboard_parity_app` (`tests/draw_parity/dashboard_parity_app.cpp`), which ctest runs as `caliper_draw_parity_dashboard_app`. It draws the recording with the blueprint runtime of the app offscreen on Metal, and it exits with 77 without a Metal device. It also writes the rectangle of each scene panel and the labels that the panel drew over its programs, with their boxes. The browser side is `web/test/draw_parity_dashboard.spec.ts`.
+### Instrument Page Parity
 
-The browser side copies each module canvas in the same task as a module frame that the programs of the module drew. The module publishes its counters every 15 frames or 250 ms. For each program, the counters give the state, step, `frames`, `draws` and `instances` of its runtime at the publish. The `draws` count is the number of draw records that the last encode call of the program gave. The `instances` count is the sum of their instance counts. The app writes the same two counts of each program into `report.json`.
+`web/test/session_page_parity.spec.ts` compares the MNIST probe dashboard with the native app. The recording in `tests/draw_parity/dashboard` supplies the data and `tests/draw_parity/pieces` supplies the workspace pieces. CTest runs `caliper_draw_parity_dashboard_app` to draw the fixtures on Metal. It saves the active and paused dashboard and the covered instrument. Each capture has the `page.snapshot` answer that supplies its data.
 
-A copy counts at a publish when three conditions are true for each program:
+The browser applies each snapshot to the WebAssembly module. For the active dashboard, it copies the canvas during the same task as the module's draw. Each program must run at the recorded step with the same draw and instance counts as the native app. Each program's frame count must increase by the number of module frames since the last diagnostic update. The test also compares layout rectangles, tab labels, and the text and bounds of scene labels.
 
-- The program runs at the recorded step.
-- Its `draws` and `instances` are equal to those of the app. Both sides run the same draw runtime on the same data, thus the counts are exact.
-- Its `frames` count grew by as many frames as the module drew since the previous publish.
+`web/test/session_ui_parity.spec.ts` compares captured UI pieces with `caliper_ui_parity_app`. It replays the recorded clicks, wheel input, and drag on the browser canvas. It compares healthy, interaction and vector panels before and after input. It also compares the error card and its reported error. The comparisons check the widget bounds and local states from the native report.
 
-The third condition stays because the counts tell only the last encode call of a program. While a program is late, a module frame makes no encode call. The module draws its scene once in each frame, and the scene draws each program once while no program is late. Thus a frame that holds only the cleared ground does not count. A frame that a late program postponed and a frame without the draws of the app do not count either.
-
-When a copy does not count, the test waits for the next publish. Its 90 s wait is only a guard against a hang. When the wait ends, the message gives the state, step, frames, draws and instances of each program on both sides.
-
-The test reads `report.json` before the capture. Each program of the app must have more than 0 draw records, because a program that the app does not draw is a broken fixture. After the capture, the test compares the counts of each program at the publish of its copy with the counts of the app again. It prints both. Without the app side, the capture takes a frame in which each program has more than 0 draw records. The test then ends as skipped or failed.
-
-The test applies the rules to each panel, control and tab strip on the rectangle of the app, and to the rest of the area. An interior pixel has one color in its 3 by 3 neighborhood in both pictures under the color rule. It must have the same color in both pictures under the same rule. An edge pixel counts only when it differs and takes neither side. The test reports the share of these pixels in each region, but it does not check it. The share is largest in a plot panel, because ImPlot draws the plot lines in the app and Canvas 2D draws them in the page.
-
-The text is compared apart. The box of every string that the page draws is masked in both pictures, and so is the box of every label over a scene, from either side. Every leaf is on the rectangle of the app, and the tab labels are the same. Each panel title is at the place of the app exactly, because both sides compute the place with the same rounding. The page draws the legend names and the toggle text. Each scene is on the rectangle of the app, with the same label strings in the same boxes, exactly.
-
-`web/test/blueprint-dashboard.spec.ts` checks the layout, the line names and colors and the control row of the MNIST probe instrument against a mock of the app. `web/test/blueprint-programs.spec.ts` clicks a digit column in the page. It checks the fields of the pick, the state that the `select` option of the panel writes in the page, the params that the linked program gets, the highlight of the picked column and that nothing goes to the app. It also checks that the programs give their labels, and that a `view_camera` of the panel starts the camera of the scene.
+Both comparisons apply the same color and alpha rule to interior pixels in each region. Both hosts draw text with ImGui, and the tests include text pixels. The tests report edge differences and the share of identical pixels. The nightly job keeps these metrics and the failure captures.
 
 ### Dashboard Viewer Acceptance
 
@@ -448,6 +436,21 @@ Hosted macOS runners expose no GPU for PyTorch MPS, thus the hosted CI step emit
 ```sh
 CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
   -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V
+```
+
+### Browser Session Acceptance
+
+`caliper_browser_session_acceptance` uses the dashboard viewer driver with `--session`. It starts the hidden app and a live MNIST run on PyTorch MPS. It uses the app Open in Browser action for each Chromium project, `webgpu` and `swiftshader`. `CALIPER_TEST_OPEN_URL` supplies each link to the driver.
+
+The test checks one successful launch code exchange and removal of the token from the page address. It checks successful `page.snapshot` reads from origin `ui` and requires the page to send no other command. Each project must draw both programs and show at least 500 non-background pixels in each scene panel.
+
+The final project keeps the same browser tab open while the app opens another blueprint. The test checks the saved dashboard banner and panel states, then requires another successful snapshot in the same session. The driver and browser verifier are `tests/programmable_graphics/viewer_driver.py` and `tests/programmable_graphics/viewer_page.mjs`.
+
+The entry has the same prerequisites as [Dashboard Viewer Acceptance](#dashboard-viewer-acceptance). It has the labels `programmable_graphics` and `acceptance`. It uses the `gpu` and `mnist` resource locks and sets `TIMEOUT 0`. Missing prerequisites return 77. Set `CALIPER_REQUIRE_GPU=1` to fail a skip on a GPU machine.
+
+```sh
+CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
+  -R '^caliper_browser_session_acceptance$' --no-tests=error --output-on-failure -V
 ```
 
 ## Instrument Building Acceptance
@@ -484,7 +487,7 @@ Two integration suites in `tests/interp/` also run in the macOS `Build` workflow
 
 The piece suites in `tests/interp_pieces/` verify `attribution_graph@1`, `token_strip@1`, `logit_bars@1`, and `heat_grid@1`. `caliper_interp_piece_contracts`, `caliper_interp_layout_tests`, and `caliper_interp_hover_tests` run on the CPU without a GPU. `caliper_interp_piece_gpu` renders those pieces on Metal, exits with code 77 when no Metal device exists, and feeds `web/test/interp_pieces.spec.ts` for browser parity checks.
 
-The hover test of `web/test/interp_pieces.spec.ts` finds the feature discs in the page as connected components of the disc color, without a size limit. The number of components must be equal to the number of feature discs in the fixture `hover.json`. That number is the count of nodes of kind 1, less the selected node, which the piece draws in a lighter color.
+The instrument page cases in `web/test/interp_pieces.spec.ts` open snapshots from the native GPU tool. The layout cases check labels before and after a viewport resize. The hover case finds the feature discs by color and compares their count with the fixture in `hover.json`. The fixture gives one disc for each node of kind 1, except the selected node, which has a lighter color. The test moves over two discs and clicks one to check the hover label, local pick, and selected state. It checks that the browser sends only reads.
 
 The runner subprocess suite `src/host/runner/tests/test_inference_entry.py` checks `caliper.interp._entry` prompt isolation, parameter precedence, and invalid launch flag refusal on the CPU.
 

@@ -112,6 +112,7 @@
 #include <caliper_builder/session/chat_control.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/loader_catalog.h>
 #include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/resolve.h>
@@ -396,6 +397,10 @@ public:
     void set_program_host(ProgramHost* host);
     ProgramHost* program_host() const;
     void set_draw_host(DrawStatusHost* host);
+    // The refusals that the app's panels show for the last command that a piece of each panel sent,
+    // which page.snapshot carries to the browser's instrument page (page_snapshot.h). The app's
+    // instrument page gives them; null gives none. Called on the frame thread; any thread may set it.
+    void set_page_notices(std::function<std::map<std::string, SnapshotNotice>()> notices);
     DrawStatusHost* draw_host() const;
 
     // Runs pending host reconciliation on the frame thread.

@@ -108,7 +108,7 @@ inline json ok(caliper_builder::Session& s, const std::string& name, json args =
     auto r = invoke(s, name, std::move(args), origin, group);
     INFO(name << ": " << r.error.code << " at " << r.error.where << ": " << r.error.message);
     REQUIRE(r.ok);
-    return r.result;
+    return caliper_builder::command_result_value(r);   // a deferred result written, as a gateway writes it
 }
 
 // Runs a command that must fail, and returns its error code.
