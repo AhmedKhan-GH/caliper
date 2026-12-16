@@ -5260,7 +5260,7 @@ TEST_CASE("live/net: owned delivery follows the subscription and reserves the te
         meta.set("view", name);
         meta.set("seq", 4);
         meta.set("stamp_ns", 1);
-        meta.set("kind", CALIPER_NET_KIND_HEATMAP);
+        meta.set("kind", (int)CALIPER_NET_KIND_HEATMAP);
         meta.set("data_view", Json::object());
         snap.data.shape = {4};
         std::vector<uint8_t> bytes;
