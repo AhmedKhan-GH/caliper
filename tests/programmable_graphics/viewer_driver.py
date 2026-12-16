@@ -21,12 +21,13 @@ from contextlib import contextmanager
 import importlib.util
 import json
 import os
-import select
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -67,17 +68,12 @@ def browser_page(url, project, mode, session=False):
                 p.stdin.close()
             except BrokenPipeError:
                 pass
-            try:
-                p.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                gp.stop(p)
+            p.wait()
             if p.returncode != 0 and sys.exc_info()[0] is None:
                 raise Fail(f"the browser verifier failed ({project}/{mode}, exit {p.returncode})")
 
 
 def page_result(p, project, mode):
-    if not select.select([p.stdout], [], [], 300)[0]:
-        raise Fail(f"the browser verifier timed out ({project}/{mode})")
     try:
         result = json.loads(p.stdout.readline())
     except json.JSONDecodeError:
@@ -87,24 +83,49 @@ def page_result(p, project, mode):
     return result
 
 
-def open_in_browser(app, gate, link_file, instrument):
+def drain_app_log(stderr, log, handoffs):
+    try:
+        with stderr:
+            for raw in stderr:
+                log.write(raw)
+                log.flush()
+                line = raw.rstrip(b"\r\n")
+                if line.startswith((b"[browser] the link of ", b"[ui] stopped")) or line == b"[ui] left the window":
+                    handoffs.put(line)
+    finally:
+        handoffs.put(None)
+
+
+def open_in_browser(handoffs, gate, link_file, instrument):
     gate.touch()
-    end = time.monotonic() + 60
-    while app.poll() is None and time.monotonic() < end:
-        try:
-            line = link_file.read_text()
-        except FileNotFoundError:
-            line = ""
-        if line.endswith("\n"):
-            link_file.unlink()
-            url = urlsplit(line.rstrip("\n"))
-            query = parse_qs(url.query)
-            if (url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/v0/blueprint"
-                    and query.get("instrument") == [instrument] and len(query.get("token", ())) == 1):
-                return line.rstrip("\n")
-            raise Fail("Open in Browser gave an invalid link for the saved instrument")
-        time.sleep(0.05)
-    raise Fail("Open in Browser did not hand over the instrument link within 60 seconds")
+    notice = f"[browser] the link of {instrument} on ".encode()
+    handed_over = False
+    while True:
+        line = handoffs.get()
+        if line is None:
+            raise Fail("the app closed its log before Open in Browser finished")
+        if line.startswith(b"[ui] stopped"):
+            raise Fail("the app UI script stopped before Open in Browser finished. See app.log.")
+        if line.startswith(notice) and line.endswith(b" went to CALIPER_TEST_OPEN_URL"):
+            handed_over = True
+        # The UI script leaves the window after the click and its synchronous
+        # link write. Consume this event before releasing the next gate.
+        if line == b"[ui] left the window":
+            break
+    if not handed_over:
+        raise Fail("Open in Browser finished without handing over the instrument link. See app.log.")
+
+    try:
+        line, newline, extra = link_file.read_text().partition("\n")
+        link_file.unlink()
+        url = urlsplit(line)
+        query = parse_qs(url.query)
+        if (newline and not extra and url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/v0/blueprint"
+                and query.get("instrument") == [instrument] and len(query.get("token", ())) == 1):
+            return line
+    except (OSError, ValueError):
+        pass
+    raise Fail("Open in Browser gave an invalid link for the saved instrument")
 
 
 def check_programs(project, got):
@@ -246,14 +267,19 @@ for name in sys.argv[1:]:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
+    app_log = log_reader = None
     api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        with (work / "app.log").open("w") as alog:
-            # The API startup text on standard output includes credentials.
-            app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
-                                   env=app_env, stdout=subprocess.DEVNULL, stderr=alog, text=True)
+        app_log = (work / "app.log").open("wb")
+        # The API startup text on standard output includes credentials.
+        app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if a.session else app_log)
         procs.append(app)
+        if a.session:
+            handoffs = Queue()
+            log_reader = Thread(target=drain_app_log, args=(app.stderr, app_log, handoffs), daemon=True)
+            log_reader.start()
         end = time.monotonic() + 90
         while not api_file.exists():
             if app.poll() is not None or time.monotonic() > end:
@@ -272,7 +298,7 @@ for name in sys.argv[1:]:
             r.step(f"the page draws both programs, {project}")
             keep_open = a.session and i == len(projects) - 1
             if a.session:
-                url = open_in_browser(app, gates[i], link_file, saved_id)
+                url = open_in_browser(handoffs, gates[i], link_file, saved_id)
             with browser_page(url, project, "session" if keep_open else "programs", a.session) as page:
                 result[project] = check_programs(project, page_result(page, project, "programs"))
                 if keep_open:
@@ -295,6 +321,10 @@ for name in sys.argv[1:]:
             except OSError:
                 pass
             gp.stop(p)
+        if log_reader is not None:
+            log_reader.join()
+        if app_log is not None:
+            app_log.close()
         link_file.unlink(missing_ok=True)
         api_file.unlink(missing_ok=True)
         if c is not None:

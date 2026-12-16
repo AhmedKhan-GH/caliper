@@ -84,7 +84,7 @@ async function readPrograms(page, out) {
     const programs = window.caliperBlueprint?.debugState().page.programs ?? [];
     return programs.length >= 2 && programs.every((p) => (p.draw?.state === 'running' && p.frames >= 1) ||
       p.draw?.state === 'stopped' || p.draw?.state === 'refused' || p.state === 'refused');
-  }, null, { timeout: 120000, polling: 200 });
+  }, null, { timeout: 0 });
   out.counts = await page.evaluate(() => window.__panelPixels.measure(10, ['digits', 'matrix']));
   out.programs = await page.evaluate(() => window.caliperBlueprint.debugState().page.programs.map((p) => ({
     id: p.id, panel: p.panel, state: p.state, module: p.draw?.state, code: p.code, frames: p.frames,
@@ -96,7 +96,7 @@ async function readNotOpen(page, out) {
     const s = window.caliperBlueprint?.debugState();
     const panels = Object.values(s?.page.panels ?? {});
     return s?.notOpen && panels.length > 0 && panels.every((p) => p.state != null);
-  }, null, { timeout: 60000, polling: 200 });
+  }, null, { timeout: 0 });
   const s = await page.evaluate(() => window.caliperBlueprint.debugState());
   if (Object.values(s.page.panels).some((p) => p.sceneRect != null) ||
       s.page.programs.some((p) => p.draw?.state === 'running')) {
@@ -145,6 +145,16 @@ function watchSession(page) {
   };
 }
 
+function waitForStoppedPage(page) {
+  return page.waitForFunction(() => {
+    const notice = document.querySelector('#notice');
+    // A visible notice with its status hidden means the page stopped reading snapshots.
+    if (notice && !notice.hidden && document.querySelector('#status')?.hidden) {
+      throw new Error(`The instrument page reported ${document.querySelector('#heading')?.textContent}`);
+    }
+  }, null, { timeout: 0 });
+}
+
 async function main() {
   const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
   const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
@@ -166,23 +176,26 @@ async function main() {
     const url = arg('url') ?? (await messages.next()).value;
     if (!url) throw new Error('The driver did not send the instrument link');
     const instrument = new URL(url).searchParams.get('instrument');
-    browser = await chromium.launch({ headless: true, args: flags });
+    browser = await chromium.launch({ headless: true, args: flags, timeout: 0 });
     page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const verifySession = session ? watchSession(page) : null;
     page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
-    await page.goto(url);
+    const stopped = waitForStoppedPage(page);
+    const verify = (operation) => Promise.race([operation, stopped]);
+    const response = await verify(page.goto(url, { timeout: 0 }));
+    if (!response?.ok()) throw new Error('The browser could not load the instrument page');
     if (mode === 'not-open') {
-      await readNotOpen(page, out);
+      await verify(readNotOpen(page, out));
     } else {
-      await readPrograms(page, out);
+      await verify(readPrograms(page, out));
       if (verifySession) out.session = await verifySession(instrument, true);
       if (mode === 'session') {
         emit({ ...out, console: lines.slice(-20) });
         result = { project, mode: 'not-open' };
-        if ((await messages.next()).value !== 'not-open') return;
-        await readNotOpen(page, result);
+        if ((await verify(messages.next())).value !== 'not-open') return;
+        await verify(readNotOpen(page, result));
         result.session = await verifySession(instrument, false);
         if (result.session.snapshots <= out.session.snapshots) {
           throw new Error('The open browser session did not read another snapshot');
