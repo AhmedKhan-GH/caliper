@@ -36,13 +36,13 @@ Across all 900 steps in 3.40 s, the rate limit skips 716 calls and 184 calls wri
 
 The training process acts as a producer. Its first `caliper.*` view call opens a local live session when no route is open yet, unless `CALIPER_SESSION=0` disables that automatic session. The session creates POSIX shared-memory segments and writes a session file in the `live/` folder of the data folder ([Folders and Environment](../reference/folders-and-environment.md)). The client updates that file when views change and removes it when the session closes. [Platform and Memory](../development/platform-and-memory.md#live-shared-memory-session-layout) describes the file, segments, and slots.
 
-A viewer lists open sessions, attaches to one session, and writes a heartbeat on every poll. The producer performs one atomic load and one clock read to check whether a viewer watches the session. A heartbeat younger than 1 second indicates an attached viewer. When no viewer attaches, the view call returns immediately with no snapshot and no GPU work.
+A viewer lists open sessions, attaches to one session, and writes a heartbeat on every poll. The producer performs one atomic load and one clock read to check whether a viewer watches the session. A heartbeat younger than 1 second requests snapshots. On Linux, the reader lock controls admission. When no viewer attaches, the view call returns immediately with no snapshot and no GPU work.
 
-Viewers attach and detach freely while the script trains. Neither side waits for the other side. When a viewer detaches or crashes, its heartbeat clears or expires after 1 second. Snapshots then stop, training continues without interruption, and another viewer can attach.
+Viewers attach and detach freely while the script trains. Neither side waits for the other side. When a viewer detaches or crashes, its heartbeat clears or expires after 1 second. Snapshots then stop and training continues. On Linux, the next viewer can attach after the last pending CUDA read releases its claim and the reader lock.
 
 ### Session End
 
-When the script closes the session, it marks the session closed, unlinks its shared-memory names, and removes the session file. The script does not wait for an attached viewer. If `SIGKILL` stops the script, the process cannot unlink its segments, and the viewer keeps the last frames with a session-ended banner. The next viewer that lists sessions detects the exited process ID, unlinks its stale segments, and removes its session file.
+When the script closes the session, it marks the session closed, unlinks its shared-memory names, and removes the session file. The script does not wait for an attached viewer. If `SIGKILL` stops the script, the process cannot unlink its segments, and the viewer keeps the last frames with a session-ended banner. The next viewer with access to the same shared memory checks ownership before it removes stale segments and the session file. On Linux, it checks the producer lock. On macOS, it checks the process identity.
 
 ## Producer and Hub Flow
 
@@ -60,7 +60,7 @@ Both processes map the segment as one shared-storage `MTLBuffer`. As a result, t
 
 The GPU computes autoscale ranges with `torch.aminmax(src, out=...)` directly into the slot's metadata area. A points view also computes its bounding box on the device, and a histogram view bins values on the device. Caliper never calls `.item()`, `.cpu()`, or `synchronize()` on the hot path. Always pass device tensors such as `loss` directly to `caliper.series(loss, "loss")` instead of `loss.item()`, because `.item()` forces PyTorch to drain the GPU on every step.
 
-An MPS tensor incurs no host copy at any stage. On Linux, a CUDA tensor incurs no host copy when its device reports both pageable-memory attributes. Caliper copies a CPU tensor once into shared pages, and it moves a tensor on another device to the CPU first.
+An MPS tensor incurs no host copy at any stage. On Linux, a CUDA device with both pageable-memory attributes can write directly to the shared pages. PyTorch sees each slot as a DLPack `kDLCUDA` tensor. The writer uses `copy_` on the current CUDA stream to preserve the order of the model operations. It publishes the slot after the CUDA event completes. Series values use the CPU. Caliper copies a CPU tensor once into shared pages, and it moves a tensor on another device to the CPU first.
 
 ### Slot Ring
 

@@ -3,25 +3,23 @@
 # module caliper._producer links: the graphics layer without a window, the
 # runtime WGSL compiler and the sandbox of caliper_builder_programs.
 #
-# On Apple it is the Metal runtime (producer.mm) on the graphics layer. Other
-# platforms build producer.cpp, which answers CALIPER_PRODUCER_UNSUPPORTED
-# until a Vulkan runtime exists. The WGSL compiler (caliper::wgsl) and the
-# sandbox (caliper_builder_programs, built with the builder) are linked when
-# the build has them; without the compiler a program cannot run, and without
-# the sandbox the runtime's own binder and the layer's read_only flag still
-# hold the read-only rule.
+# Linux needs both checked WGSL translation and the declaration sandbox.
+# Other configurations keep the unsupported implementation.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN
+   AND TARGET caliper::wgsl AND TARGET caliper_builder_programs)
+    set(_producer_vulkan ON)
+endif()
 if(APPLE)
     add_library(caliper_producer STATIC producer.mm)
     set_source_files_properties(producer.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(caliper_producer PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     target_link_libraries(caliper_producer PUBLIC caliper_gfx "-framework Metal" "-framework Foundation")
+elseif(_producer_vulkan)
+    add_library(caliper_producer STATIC producer_vulkan.cpp cuda_pool.cpp)
+    target_compile_definitions(caliper_producer PUBLIC CALIPER_PRODUCER_HAVE_VULKAN=1)
+    target_link_libraries(caliper_producer PUBLIC caliper_gfx caliper_cuda_storage PRIVATE volk::volk)
 else()
-    add_library(caliper_producer STATIC producer.cpp)
-endif()
-# The derive half of a piece (caliper_producer_derive.h): producer.mm on Apple, and
-# derive.cpp, which answers CALIPER_PRODUCER_UNSUPPORTED, elsewhere.
-if(NOT APPLE)
-    target_sources(caliper_producer PRIVATE derive.cpp)
+    add_library(caliper_producer STATIC producer.cpp derive.cpp)
 endif()
 target_include_directories(caliper_producer PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 set_target_properties(caliper_producer PROPERTIES
@@ -60,27 +58,40 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     set_tests_properties(caliper_producer_tests PROPERTIES RUN_SERIAL TRUE)
 endif()
 
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN) OR WIN32)
+    add_library(caliper_cuda_storage STATIC cuda_storage.cpp)
+    target_include_directories(caliper_cuda_storage PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+    target_link_libraries(caliper_cuda_storage PUBLIC caliper_cuda_driver)
+    set_target_properties(caliper_cuda_storage PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+
+    if(TARGET caliper_producer_tests)
+        target_sources(caliper_producer_tests PRIVATE tests/test_cuda_storage.cpp)
+        target_link_libraries(caliper_producer_tests PRIVATE caliper_cuda_storage)
+        if(WIN32)
+            target_link_libraries(caliper_producer_tests PRIVATE caliper_gfx)
+        endif()
+    endif()
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
     target_sources(caliper_gfx PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_device.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_backend.cpp)
     target_link_libraries(caliper_gfx PRIVATE volk::volk)
 
-    add_library(caliper_cuda_storage STATIC cuda_storage.cpp)
-    target_include_directories(caliper_cuda_storage PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-    target_link_libraries(caliper_cuda_storage PRIVATE ${CMAKE_DL_LIBS})
-    set_target_properties(caliper_cuda_storage PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-    if(TARGET caliper_producer_tests)
-        target_sources(caliper_producer_tests PRIVATE tests/test_cuda_storage.cpp)
-        target_link_libraries(caliper_producer_tests PRIVATE caliper_cuda_storage)
-    endif()
     if(BUILD_TESTS AND TARGET caliper::wgsl)
         add_executable(caliper_gfx_vulkan_tests ../gfx/tests/test_vulkan.cpp)
         target_link_libraries(caliper_gfx_vulkan_tests PRIVATE
             caliper_gfx caliper_cuda_storage caliper::wgsl volk::volk)
         option(CALIPER_TEST_VULKAN_CUDA "Run the CUDA and Vulkan device tests" OFF)
         if(CALIPER_TEST_VULKAN_CUDA)
+            if(_producer_vulkan AND TARGET caliper_producer_tests)
+                target_sources(caliper_producer_tests PRIVATE tests/test_producer_vulkan.cpp)
+                target_link_libraries(caliper_producer_tests PRIVATE volk::volk)
+                set_tests_properties(caliper_producer_tests PROPERTIES RESOURCE_LOCK gpu
+                    ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
+            endif()
             add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
             set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
                 ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")

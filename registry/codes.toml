@@ -1753,7 +1753,7 @@ source = "src/builder/session/interactive_commands.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/interactive_commands.cpp", pattern = '\bcaliper_codes::kCommandNotImplemented\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kCommandNotImplemented\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kCommandNotImplemented\b' },
 ]
 
 [entries."command.queue_full"]
@@ -3211,7 +3211,7 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceBadBinding\b' },
     { file = "src/host/builder/builder_pane.cpp", pattern = '\bcaliper_codes::kPieceBadBinding\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kPieceBadBinding\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kPieceBadBinding\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPIECE_BAD_BINDING\b' },
 ]
 
@@ -3222,7 +3222,7 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceBadManifest\b' },
     { file = "src/builder/session/piece_commands.cpp", pattern = '\bcaliper_codes::kPieceBadManifest\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kPieceBadManifest\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kPieceBadManifest\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPIECE_BAD_MANIFEST\b' },
 ]
 
@@ -3265,7 +3265,7 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceHashMismatch\b' },
     { file = "src/builder/session/piece_library.cpp", pattern = '\bcp::kPieceHashMismatch\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kPieceHashMismatch\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kPieceHashMismatch\b' },
 ]
 
 [entries."piece.in_use"]
@@ -3424,7 +3424,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUnknownImport\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kPieceUnknownImport\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kPieceUnknownImport\b' },
 ]
 
 # --- preview.* ---
@@ -3633,7 +3633,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramBadLayout\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramBadLayout\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramBadLayout\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPROGRAM_BAD_LAYOUT\b' },
 ]
 
@@ -3643,7 +3643,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramBadPass\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramBadPass\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramBadPass\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPROGRAM_BAD_PASS\b' },
 ]
 
@@ -3661,7 +3661,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramBadResource\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramBadResource\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramBadResource\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPROGRAM_BAD_RESOURCE\b' },
 ]
 
@@ -3689,7 +3689,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramBindingNotAllowed\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramBindingNotAllowed\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramBindingNotAllowed\b' },
 ]
 
 [entries."program.binding_undeclared"]
@@ -3698,7 +3698,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramBindingUndeclared\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramBindingUndeclared\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramBindingUndeclared\b' },
 ]
 
 [entries."program.browser_refused"]
@@ -3724,7 +3724,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramCompileFailed\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramCompileFailed\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramCompileFailed\b' },
 ]
 
 [entries."program.compiler_unavailable"]
@@ -3733,7 +3733,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramCompilerUnavailable\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramCompilerUnavailable\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramCompilerUnavailable\b' },
 ]
 
 [entries."program.device_lost"]
@@ -3742,7 +3742,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
     { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_DEVICE_LOST\b' },
     { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
 ]
@@ -3754,7 +3754,7 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramDirectiveNotAllowed\b' },
     { file = "src/builder/programs/pieces.cpp", pattern = '\bcaliper_codes::kProgramDirectiveNotAllowed\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramDirectiveNotAllowed\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramDirectiveNotAllowed\b' },
 ]
 
 [entries."program.draw_over_memory"]
@@ -3787,7 +3787,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramEntryStage\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramEntryStage\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramEntryStage\b' },
 ]
 
 [entries."program.exists"]
@@ -3813,9 +3813,9 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramImportRefused\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramImportRefused\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramImportRefused\b' },
     { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_IMPORT_REFUSED\b' },
-    { file = "python/src/_producer.mm", pattern = '\bcaliper_codes::kProgramImportRefused\b' },
+    { file = "python/src/_producer_binding.inc", pattern = '\bcaliper_codes::kProgramImportRefused\b' },
 ]
 
 [entries."program.interface_mismatch"]
@@ -3832,7 +3832,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramLayerRefused\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramLayerRefused\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramLayerRefused\b' },
     { file = "python/caliper/_programs_types.py", pattern = '\bPROGRAM_LAYER_REFUSED\b' },
 ]
 
@@ -3845,7 +3845,7 @@ copies = [
     { file = "src/builder/session/panel_data_viewer.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "src/host/blueprint_runtime/blueprint_runtime.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "src/host/live/live_programs.h", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
     { file = "web/wasm/src/web_ui_piece.cpp", pattern = '\bcaliper_codes::kProgramNeedsReview\b' },
 ]
 
@@ -3855,7 +3855,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramNoEntry\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramNoEntry\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramNoEntry\b' },
 ]
 
 [entries."program.not_built"]
@@ -3888,9 +3888,9 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOutputMismatch\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOutputMismatch\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramOutputMismatch\b' },
     { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_OUTPUT_MISMATCH\b' },
-    { file = "python/src/_producer.mm", pattern = '\bcaliper_codes::kProgramOutputMismatch\b' },
+    { file = "python/src/_producer_binding.inc", pattern = '\bcaliper_codes::kProgramOutputMismatch\b' },
 ]
 
 [entries."program.over_budget"]
@@ -3917,7 +3917,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOverLimits\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverLimits\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramOverLimits\b' },
     { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_OVER_LIMITS\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPROGRAM_OVER_LIMITS\b' },
 ]
@@ -3928,7 +3928,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
 ]
 
 [entries."program.over_web_limits"]
@@ -3937,7 +3937,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramOverWebLimits\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverWebLimits\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramOverWebLimits\b' },
 ]
 
 [entries."program.params_mismatch"]
@@ -3946,12 +3946,12 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
 ]
 
 [entries."program.pass_failed"]
 summary = "The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass."
-source = "src/host/producer/producer.mm"
+source = "src/host/producer/producer_runtime.inc"
 status = "active"
 copies = [
     { file = "python/caliper/_programs_step.py", pattern = '\bPROGRAM_PASS_FAILED\b' },
@@ -3964,7 +3964,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramReservedName\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramReservedName\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramReservedName\b' },
 ]
 
 [entries."program.resource_too_large"]
@@ -3999,7 +3999,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramTooLarge\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramTooLarge\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramTooLarge\b' },
 ]
 
 [entries."program.ui_error"]
@@ -4037,9 +4037,9 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
     { file = "src/host/live/live_programs.h", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
     { file = "python/caliper/_net_programs.py", pattern = '\bPROGRAM_UNAVAILABLE\b' },
-    { file = "python/src/_producer.mm", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
+    { file = "python/src/_producer_binding.inc", pattern = '\bcaliper_codes::kProgramUnavailable\b' },
 ]
 
 [entries."program.unknown_input"]
@@ -4048,7 +4048,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramUnknownInput\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramUnknownInput\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramUnknownInput\b' },
     { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_UNKNOWN_INPUT\b' },
 ]
 
@@ -4058,7 +4058,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUnknownResource\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramUnknownResource\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramUnknownResource\b' },
     { file = "python/caliper/_programs_pieces.py", pattern = '\bPROGRAM_UNKNOWN_RESOURCE\b' },
 ]
 
@@ -4068,7 +4068,7 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramWorkgroupMemory\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramWorkgroupMemory\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramWorkgroupMemory\b' },
 ]
 
 [entries."program.writes_input"]
@@ -4077,7 +4077,7 @@ source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramWritesInput\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramWritesInput\b' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = '\bcaliper_codes::kProgramWritesInput\b' },
 ]
 
 # --- query.* ---

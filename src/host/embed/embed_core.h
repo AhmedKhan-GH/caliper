@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -174,6 +175,8 @@ void caliper_live_shutdown(CaliperCore* core);
 namespace caliper_live { class Source; class RunControls; }
 caliper_live::RunControls* caliper_live_controls(CaliperCore* core);
 caliper_live::Source* caliper_live_stream(CaliperCore* core);
+// The latest round-trip sample for the attached stream.
+std::optional<double> caliper_live_rtt_ms(CaliperCore* core);
 // The source's key of the attached view `name` (Source::send_event,
 // request_data_view, data_view_of); 0 when there is none.
 uint64_t caliper_live_view_key(CaliperCore* core, const char* name);

@@ -92,6 +92,9 @@ struct CaliperLiveState {
     uint64_t                retry_ns = 0;
     bool                    detach_requested = false;
     std::string             pending_why;
+#ifdef __linux__
+    std::string             pending_root;
+#endif
     caliper_live::NetSource* net = nullptr;  // the source, when it is a network stream (attach_url)
     std::string             net_problem;     // its last problem() (logged when it changes)
     caliper_live::RunControls controls;      // a stream's controls and selections (wire protocol 3.1)
@@ -458,6 +461,13 @@ bool find_session(const std::string& root, const std::string& token, SessionEntr
     return false;
 }
 
+#ifdef __linux__
+bool pending_producer_alive(const CaliperLiveState* L) {
+    SessionEntry e;
+    return find_session(L->pending_root, L->session, &e) && (e.alive || e.starting);
+}
+#endif
+
 // Try to open the source of L->session. true: open (or still pending).
 bool try_open(CaliperCore* core, CaliperLiveState* L, std::string* err,
               caliper_live::OpenFail* out_fail = nullptr) {
@@ -506,11 +516,19 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
     if (!core->live) core->live = new CaliperLiveState();
     CaliperLiveState* L = core->live;
     L->session = token;
+#ifdef __linux__
+    L->pending_root = root && root[0] ? caliper_live::data_root(root) : root_of(L);
+#endif
     L->attached = true;
     std::string err;
     caliper_live::OpenFail fail = caliper_live::OpenFail::None;
     if (try_open(core, L, &err, &fail)) {
-        if (L->pending) L->retry_ns = caliper_live::now_ns() + kPendingRetryNs;
+        if (L->pending) {
+            L->retry_ns = caliper_live::now_ns() + kPendingRetryNs;
+#ifdef __linux__
+            L->client_alive = pending_producer_alive(L);
+#endif
+        }
         core->last_error.clear();
         return 1;
     }
@@ -521,6 +539,7 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
         find_session(root && root[0] ? caliper_live::data_root(root) : root_of(L), token, &e) &&
         (e.alive || e.starting)) {
         L->pending = true;
+        L->client_alive = true;
         L->pending_why = err;
         L->pid = e.pid;
         L->script = e.script;
@@ -641,7 +660,11 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
             L->retry_ns = t + kPendingRetryNs;
             std::string err;
             if (!try_open(core, L, &err)) L->pending_why = err;
+#ifdef __linux__
+            if (!L->source) L->client_alive = pending_producer_alive(L);
+#else
             if (!L->source && L->pid && !caliper_live::pid_alive(L->pid)) L->client_alive = false;
+#endif
         }
         if (!L->source) return 0;
     }
@@ -694,6 +717,8 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         }
         Snapshot s;
         if (!L->source->take(v.key, v.seq, &s)) continue;
+        // Only a local producer shares the viewer's monotonic clock.
+        if (L->net) s.stamp_ns = 0;
         const uint64_t skipped = v.seq && s.seq > v.seq + 1 ? s.seq - v.seq - 1 : 0;
         // Until the view adopts the new snapshot, it reads the slot of the claim before this take
         // (its imported buffer, and the values that the hover shows). That claim stays. The source
@@ -716,9 +741,16 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         } else if (!series) {
             L->source->release_prev(v.key);   // one claim for read-once kinds
         }
-        const uint64_t t = caliper_live::now_ns();
-        const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;
-        v.latency_ms_last = lat;
+        if (!L->net) {
+            const uint64_t t = caliper_live::now_ns();
+            const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;
+            v.latency_ms_last = lat;
+            L->window_lat.push_back(lat);
+            L->window_lat_t.push_back(t);
+            L->recent_lat.push_back(lat);
+            if (L->recent_lat.size() > 240)
+                L->recent_lat.erase(L->recent_lat.begin(), L->recent_lat.begin() + 120);
+        }
         v.seq = s.seq;
         v.series_total = s.series_total;
         v.points_dims = s.points_dims;
@@ -729,10 +761,6 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         v.skipped += skipped;
         ++L->updates; ++L->window_updates;
         L->skipped += skipped;
-        L->window_lat.push_back(lat);
-        L->window_lat_t.push_back(t);
-        L->recent_lat.push_back(lat);
-        if (L->recent_lat.size() > 240) L->recent_lat.erase(L->recent_lat.begin(), L->recent_lat.begin() + 120);
         L->source->drew(v.key, s.seq, skipped);
         ++applied;
     }
@@ -827,11 +855,17 @@ void draw_status(CaliperCore* core, CaliperLiveState* L, float lw, float lh) {
                     kSpin[(L->frames / 8) % 4], L->fps_shown, (int)L->views.size());
         ImGui::Text("updates %llu  skipped %llu  errors %llu", (unsigned long long)L->updates,
                     (unsigned long long)L->skipped, (unsigned long long)L->errors);
-        ImGui::Text("step-to-screen ms  median %.2f  p95 %.2f  (last %zu)",
-                    percentile(L->recent_lat, 0.5), percentile(L->recent_lat, 0.95), L->recent_lat.size());
+        if (L->net) {
+            if (const auto rtt = L->net->rtt_ms()) ImGui::Text("%.2f ms RTT", *rtt);
+        } else {
+            ImGui::Text("step-to-screen ms  median %.2f  p95 %.2f  (last %zu)",
+                        percentile(L->recent_lat, 0.5), percentile(L->recent_lat, 0.95), L->recent_lat.size());
+        }
         for (const auto& v : L->views) {
-            ImGui::Text("  %s (%s): seq %llu  lat %.1f ms  dropped@client %llu%s%s", v.name.c_str(),
-                        kind_name(v.kind), (unsigned long long)v.seq, v.latency_ms_last,
+            char latency[32] = {};
+            if (!L->net) std::snprintf(latency, sizeof latency, "  lat %.1f ms", v.latency_ms_last);
+            ImGui::Text("  %s (%s): seq %llu%s  dropped@client %llu%s%s", v.name.c_str(),
+                        kind_name(v.kind), (unsigned long long)v.seq, latency,
                         (unsigned long long)(L->source ? L->source->producer_dropped(v.key) : 0),
                         v.error.empty() ? "" : "  ERROR: ", v.error.c_str());
         }
@@ -888,6 +922,14 @@ extern "C" int caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, cons
         core->fail("live_attach_pid: " + err);
         return 0;
     }
+#ifdef __linux__
+    // A PID is local to its namespace. Two records can name different producers.
+    if (std::count_if(all.begin(), all.end(), [pid](const SessionEntry& e) { return e.pid == pid; }) > 1) {
+        core->fail("live_attach_pid: more than one session has pid " + std::to_string(pid) +
+                   ". Select a session by its token.");
+        return 0;
+    }
+#endif
     for (const auto& e : all)
         if (e.pid == pid) return attach_impl(core, e.session, data_root);
     core->fail("live_attach_pid: no live session of pid " + std::to_string(pid) + " under " +
@@ -1086,6 +1128,11 @@ caliper_live::RunControls* caliper_live_controls(CaliperCore* core) {
 caliper_live::Source* caliper_live_stream(CaliperCore* core) {
     if (!core || !core->live || !core->live->attached || !core->live->net) return nullptr;
     return core->live->source.get();
+}
+
+std::optional<double> caliper_live_rtt_ms(CaliperCore* core) {
+    if (!core || !core->live || !core->live->attached || !core->live->net) return std::nullopt;
+    return core->live->net->rtt_ms();
 }
 
 uint64_t caliper_live_view_key(CaliperCore* core, const char* name) {

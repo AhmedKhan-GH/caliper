@@ -2,7 +2,7 @@
 // the viewer-side shm source + session lister (live_session.cpp) and the core
 // glue (live_core.cpp): segment layout, shm names, the atomic accessors for the
 // shared sync words, header validation, process identity, the session files
-// (<data_root>/live/<pid>.json) and the small JSON reader/writer they need.
+// (<data_root>/live/*.json) and the small JSON reader/writer they need.
 // Plain C++ (no ObjC), header-only; nothing here crosses the C seam.
 #pragma once
 
@@ -140,7 +140,10 @@ inline uint64_t proc_start_us(int32_t pid) {
     if (pid <= 0) return 0;
     static const long hz = sysconf(_SC_CLK_TCK);
     if (hz <= 0) return 0;
-    const uint64_t ticks = proc_stat_start_ticks(read_proc_file("/proc/" + std::to_string(pid) + "/stat"));
+    // A proc mount can use a parent PID namespace. The self link still
+    // identifies the caller when its local PID differs from the procfs PID.
+    const std::string path = pid == getpid() ? "/proc/self/stat" : "/proc/" + std::to_string(pid) + "/stat";
+    const uint64_t ticks = proc_stat_start_ticks(read_proc_file(path));
     return ticks / hz * 1000000ull + ticks % hz * 1000000ull / hz;
 }
 
@@ -153,15 +156,6 @@ inline const std::string& boot_id() {
     return id;
 }
 
-// Stream records contain Unix time. The boot-relative identity above does not.
-inline uint64_t proc_start_unix_us(int32_t pid) {
-    const uint64_t start = proc_start_us(pid);
-    timespec boot{}, wall{};
-    if (!start || clock_gettime(CLOCK_BOOTTIME, &boot) || clock_gettime(CLOCK_REALTIME, &wall)) return 0;
-    const int64_t boot_us = (int64_t)boot.tv_sec * 1000000 + boot.tv_nsec / 1000;
-    const int64_t wall_us = (int64_t)wall.tv_sec * 1000000 + wall.tv_nsec / 1000;
-    return wall_us > boot_us ? (uint64_t)(wall_us - boot_us) + start : 0;
-}
 #else
 // Darwin discovery records use the original epoch-based process start time.
 inline uint64_t proc_start_us(int32_t pid) {
@@ -170,8 +164,6 @@ inline uint64_t proc_start_us(int32_t pid) {
         return 0;
     return (uint64_t)bi.pbi_start_tvsec * 1000000ull + (uint64_t)bi.pbi_start_tvusec;
 }
-
-inline uint64_t proc_start_unix_us(int32_t pid) { return proc_start_us(pid); }
 #endif
 
 // --- names ------------------------------------------------------------------
@@ -300,7 +292,7 @@ inline bool header_ok(const CaliperLiveSegmentHeader* h, uint64_t map_len, std::
 }
 
 // --- data root / session files -------------------------------------------------
-// <root>/live/<pid>.json. root: explicit, else $CALIPER_DATA_DIR, else the app
+// <root>/live/*.json. root: explicit, else $CALIPER_DATA_DIR, else the app
 // data dir (caliper::app_data_dir, which an embed core's data_dir overrides).
 inline std::string data_root(const char* explicit_root) {
     if (explicit_root && explicit_root[0]) return explicit_root;
@@ -317,6 +309,11 @@ struct SessionFile {
     uint64_t                 start_unix_ms = 0;
     std::string              session;
     std::string              boot;       // Linux boot ID for the process identity
+#ifdef __linux__
+    uint64_t                 shm_dev = 0;
+    uint64_t                 shm_dir_ino = 0;
+    uint64_t                 control_ino = 0;
+#endif
     std::string              script;
     std::vector<std::string> views;
     std::vector<std::string> segments;   // shm names, the control segment first
@@ -345,6 +342,15 @@ inline std::string session_json(const SessionFile& f) {
     o += "  \"pid\": " + std::to_string(f.pid) + ",\n";
     o += "  \"proc_start_us\": " + std::to_string(f.proc_start_us) + ",\n";
     if (!f.boot.empty()) { o += "  \"boot_id\": "; json_str(o, f.boot); o += ",\n"; }
+#ifdef __linux__
+    if (f.control_ino) {
+        // Legacy readers reject this Boolean and leave the owned record alone.
+        o += "  \"record_lock\": true,\n";
+        o += "  \"shm_dev\": " + std::to_string(f.shm_dev) + ",\n";
+        o += "  \"shm_dir_ino\": " + std::to_string(f.shm_dir_ino) + ",\n";
+        o += "  \"control_ino\": " + std::to_string(f.control_ino) + ",\n";
+    }
+#endif
     o += "  \"session\": "; json_str(o, f.session); o += ",\n";
     o += "  \"script\": "; json_str(o, f.script); o += ",\n";
     o += "  \"start_unix_ms\": " + std::to_string(f.start_unix_ms) + ",\n";
@@ -360,8 +366,7 @@ inline std::string session_json(const SessionFile& f) {
     return o;
 }
 
-// A small reader for exactly what session_json writes (a flat object of
-// numbers, strings and string arrays). Anything else: false.
+// A small reader for the flat object that session_json writes.
 class JsonReader {
 public:
     explicit JsonReader(const std::string& s) : s_(s) {}
@@ -388,6 +393,10 @@ public:
                 if (!strs(&v)) return false;
                 if (key == "views") f->views = std::move(v);
                 else if (key == "segments") f->segments = std::move(v);
+#ifdef __linux__
+            } else if (key == "record_lock" && s_.compare(i_, 4, "true") == 0) {
+                i_ += 4;
+#endif
             } else {
                 uint64_t n = 0;
                 if (!num(&n)) return false;
@@ -395,6 +404,11 @@ public:
                 else if (key == "pid" && n <= INT32_MAX) f->pid = (int32_t)n;
                 else if (key == "proc_start_us") f->proc_start_us = n;
                 else if (key == "start_unix_ms") f->start_unix_ms = n;
+#ifdef __linux__
+                else if (key == "shm_dev") f->shm_dev = n;
+                else if (key == "shm_dir_ino") f->shm_dir_ino = n;
+                else if (key == "control_ino") f->control_ino = n;
+#endif
             }
             ws();
             if (eat(',')) continue;
@@ -409,10 +423,9 @@ private:
     void ws() { while (i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\n' || s_[i_] == '\r' || s_[i_] == '\t')) ++i_; }
     bool num(uint64_t* out) {
         size_t start = i_;
-        uint64_t v = 0;
-        while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') { v = v * 10 + (uint64_t)(s_[i_] - '0'); ++i_; }
-        *out = v;
-        return i_ > start && i_ - start <= 19;
+        while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
+        const auto parsed = std::from_chars(s_.data() + start, s_.data() + i_, *out);
+        return parsed.ec == std::errc{};
     }
     bool str(std::string* out) {
         if (!eat('"')) return false;
@@ -520,15 +533,20 @@ inline bool reader_lock_held(int fd) {
     return fcntl(fd, F_OFD_GETLK, &lock) == 0 && lock.l_type != F_UNLCK;
 }
 
-// True when another open file description holds the producer lock. The probe
-// takes a shared lock for an instant when the producer has gone.
-inline bool producer_lock_held(int fd) {
-    if (flock(fd, LOCK_SH | LOCK_NB) == 0) {
+enum class LockState { Unknown, Free, Held };
+
+// The probe takes a shared lock for an instant when the producer has gone.
+inline LockState probe_owner_lock(int fd) {
+    int rc;
+    do { rc = flock(fd, LOCK_SH | LOCK_NB); } while (rc != 0 && errno == EINTR);
+    if (rc == 0) {
         flock(fd, LOCK_UN);
-        return false;
+        return LockState::Free;
     }
-    return errno == EWOULDBLOCK;
+    return errno == EWOULDBLOCK ? LockState::Held : LockState::Unknown;
 }
+
+inline bool producer_lock_held(int fd) { return probe_owner_lock(fd) == LockState::Held; }
 
 // A fork child shares the parent's open file descriptions, and thus its locks.
 // O_CLOEXEC releases them on exec. For a child that does not exec, a fork
@@ -701,15 +719,14 @@ bool reclaim_orphan_view(const std::string& session, const std::string& name);
 // The client and the lister use the same control ownership checks.
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale = nullptr);
 
-// Atomic replace: write <path>.tmp.<pid>, fsync-free (a viewer only needs a
-// complete file, not a durable one), rename over <path>. 0600.
-inline bool write_session_file(const std::string& path, const SessionFile& f, std::string* why,
-                               int* published_fd = nullptr) {
-    const SessionDirectoryLock lock(path);
-    if (!lock) { if (why) *why = std::string("lock(session directory): ") + std::strerror(errno); return false; }
-    const std::string tmp = path + ".tmp." + std::to_string((int)getpid());
-    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) { if (why) *why = "open('" + tmp + "'): " + std::strerror(errno); return false; }
+inline std::string session_temp_path(const std::string& path) {
+    return path + ".tmp." + std::to_string((int)getpid());
+}
+
+// Write a complete record before it takes the final name. No fsync is needed
+// because the reader only needs a complete file while the producer runs.
+inline bool publish_session_file(const std::string& path, const std::string& tmp, const SessionFile& f,
+                                 int fd, bool first, std::string* why) {
     const std::string body = session_json(f);
     const char* p = body.data();
     size_t left = body.size();
@@ -718,27 +735,96 @@ inline bool write_session_file(const std::string& path, const SessionFile& f, st
         if (w < 0) {
             if (errno == EINTR) continue;
             if (why) *why = std::string("write(session file): ") + std::strerror(errno);
-            close(fd);
             unlink(tmp.c_str());
             return false;
         }
         p += w;
         left -= (size_t)w;
     }
-    if (rename(tmp.c_str(), path.c_str()) != 0) {
-        if (why) *why = std::string("rename(session file): ") + std::strerror(errno);
-        close(fd);
+    const int rc = first ? link(tmp.c_str(), path.c_str()) : rename(tmp.c_str(), path.c_str());
+    if (rc != 0) {
+        if (why) *why = "publish('" + path + "'): " + std::strerror(errno);
         unlink(tmp.c_str());
         return false;
     }
-    if (published_fd) {
+    if (first) unlink(tmp.c_str());
+    return true;
+}
+
+inline bool write_session_file(const std::string& path, const SessionFile& f, std::string* why,
+                               int* published_fd = nullptr) {
+    const SessionDirectoryLock lock(path);
+    if (!lock) { if (why) *why = std::string("lock(session directory): ") + std::strerror(errno); return false; }
+    const std::string tmp = session_temp_path(path);
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) { if (why) *why = "open('" + tmp + "'): " + std::strerror(errno); return false; }
+    const bool ok = publish_session_file(path, tmp, f, fd, false, why);
+    if (ok && published_fd) {
         if (*published_fd >= 0) close(*published_fd);
         *published_fd = fd;
     } else {
         close(fd);
     }
+    return ok;
+}
+
+#ifdef __linux__
+// The directory lock covers the choice of name and the transfer between
+// inodes. Keep the old record locked until the new record has its name.
+inline bool write_owned_session_file(std::string& path, const std::string& stem, const SessionFile& f,
+                                     std::string* why, LockFd& published) {
+    const SessionDirectoryLock lock(path.empty() ? stem : path);
+    if (!lock) { if (why) *why = std::string("lock(session directory): ") + std::strerror(errno); return false; }
+    const bool first = path.empty();
+    std::string next = path;
+    struct stat st{};
+    if (first) {
+        next = stem + ".json";
+        for (uint64_t n = 1; lstat(next.c_str(), &st) == 0; ++n)
+            next = stem + "-" + std::to_string(n) + ".json";
+        if (errno != ENOENT) {
+            if (why) *why = "lstat('" + next + "'): " + std::strerror(errno);
+            return false;
+        }
+    } else if (fstat(published.get(), &st) != 0 || !session_file_matches(path, st)) {
+        if (why) *why = "session record changed";
+        return false;
+    }
+
+    const std::string base = session_temp_path(next);
+    std::string tmp = base;
+    LockFd replacement;
+    for (uint64_t n = 1;; ++n) {
+        replacement.open([&] {
+            return open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        });
+        if (replacement.get() >= 0 || errno != EEXIST) break;
+        tmp = base + "-" + std::to_string(n);
+    }
+    const int fd = replacement.get();
+    if (fd < 0) { if (why) *why = "open('" + tmp + "'): " + std::strerror(errno); return false; }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (why) *why = std::string("lock(session record): ") + std::strerror(errno);
+        unlink(tmp.c_str());
+        return false;
+    }
+    if (!publish_session_file(next, tmp, f, fd, first, why)) return false;
+    published.take(replacement);
+    if (first) path = std::move(next);   // callers can keep a pointer to the published path
     return true;
 }
+
+inline LockState session_record_lock(const std::string& path, const struct stat& identity) {
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return LockState::Unknown;
+    struct stat st{};
+    // The read descriptor never keeps an exclusive lock or backs a mapping.
+    const LockState result = fstat(fd, &st) == 0 && same_file(identity, st) ? probe_owner_lock(fd)
+                                                                          : LockState::Unknown;
+    close(fd);
+    return result;
+}
+#endif
 
 inline bool ensure_dir(const std::string& d) {
     struct stat st{};

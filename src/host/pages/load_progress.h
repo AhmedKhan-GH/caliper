@@ -17,6 +17,7 @@ struct LoadSurface {
     bool activity = false;
     bool stopped = false;
     bool can_evaluate = false;
+    bool show_elapsed = true;
 };
 
 inline std::optional<LoadSurface> run_action(std::string_view state) {

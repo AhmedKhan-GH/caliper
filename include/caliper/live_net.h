@@ -354,7 +354,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_LIMIT_RATE_HZ       240u         /* larger rates are clamped           */
 #define CALIPER_NET_MAX_QUEUED_EVENTS   256u         /* a producer drops the oldest beyond */
 #define CALIPER_NET_HANDSHAKE_TIMEOUT_MS 10000u
-#define CALIPER_NET_PING_INTERVAL_MS    10000u       /* ping after this long without input */
+#define CALIPER_NET_PING_INTERVAL_MS    10000u       /* idle ping interval and native viewer probe interval */
 #define CALIPER_NET_IDLE_TIMEOUT_MS     30000u       /* close after this long without input */
 /* 3.1 */
 #define CALIPER_NET_MAX_PARAMS          64u          /* parameters of a session            */

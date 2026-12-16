@@ -620,16 +620,17 @@ bool NetSource::data_view_of(uint64_t key, Json* resolved, Json* offer) {
 
 bool NetSource::take_scene(uint64_t key, std::vector<caliper_live::SceneItem>* out) {
     View* v = by_id(key);
-    if (!v || v->kind != CALIPER_NET_KIND_SCENE || v->scene.items.empty()) return false;
-    for (auto& it : v->scene.items) out->push_back(std::move(it));
-    v->scene.items.clear();
+    if (!v || v->kind != CALIPER_NET_KIND_SCENE || v->scene.items().empty()) return false;
+    std::deque<caliper_live::SceneItem> got;
+    v->scene.take_items(got);
+    for (auto& it : got) out->push_back(std::move(it));
     return true;
 }
 
 void NetSource::stop_scene(uint64_t key) {
     View* v = by_id(key);
     if (!v || v->kind != CALIPER_NET_KIND_SCENE || v->scene.stopped) return;
-    v->scene.items.clear();
+    v->scene.clear_items();
     v->scene.stopped = true;   // what is still in flight is dropped
     if (v->sub) {
         wire::Unsubscribe u;

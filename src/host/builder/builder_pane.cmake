@@ -37,6 +37,7 @@ add_library(caliper_builder_pane STATIC
     ${_pane_dir}/node_editor_model.cpp
     ${_pane_dir}/node_editor_layout.cpp
     ${_pane_dir}/node_editor_edit.cpp
+    ${_pane_dir}/node_editor_live.cpp
     ${_pane_dir}/node_editor_draw.cpp)
 target_include_directories(caliper_builder_pane PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_builder_pane PUBLIC caliper_blueprint_runtime caliper_builder_session)
@@ -122,18 +123,20 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         add_test(NAME caliper_builder_app COMMAND caliper_builder_pane_tests --test-suite=app)
         # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
         set_tests_properties(caliper_builder_app PROPERTIES LABELS "builder;builder_pane;cli" TIMEOUT 400 COST 26
-            ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
+            RESOURCE_LOCK gpu ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
             SKIP_REGULAR_EXPRESSION "caliper_builder_app skipped")
     endif()
 
     add_executable(caliper_node_editor_tests
         ${_pane_dir}/tests/test_main.cpp
-        ${_pane_dir}/tests/test_node_editor.cpp)
+        ${_pane_dir}/tests/test_node_editor.cpp
+        ${_pane_dir}/tests/test_node_editor_live.cpp)
     target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane caliper_imnodes doctest::doctest
         caliper_builder_duckdb)
     target_include_directories(caliper_node_editor_tests PRIVATE ${THIRD_PARTY_DIR}/stb)
     target_compile_definitions(caliper_node_editor_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_MNIST_DIR="${CMAKE_SOURCE_DIR}/examples/mnist"
         CALIPER_MNIST_INSTRUMENTS="${CMAKE_SOURCE_DIR}/examples/mnist/instruments"
         CALIPER_NODE_EDITOR_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/node-editor-test-tmp")
     set_target_properties(caliper_node_editor_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
@@ -143,4 +146,33 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_test(NAME caliper_node_editor COMMAND caliper_node_editor_tests)
     set_tests_properties(caliper_node_editor PROPERTIES LABELS "builder;builder_pane;node_editor"
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_node_editor")
+
+    if(NOT WIN32 AND TARGET caliper AND TARGET caliper-mcp)
+        set(_node_editor_python "${CALIPER_ACCEPTANCE_PYTHON}")
+        if(NOT _node_editor_python AND CALIPER_BUILDER_TEST_PYTHON)
+            set(_node_editor_python "${CALIPER_BUILDER_TEST_PYTHON}")
+        endif()
+        if(NOT _node_editor_python)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(Python3_FOUND)
+                set(_node_editor_python "${Python3_EXECUTABLE}")
+            endif()
+        endif()
+        if(_node_editor_python)
+            add_test(NAME caliper_node_editor_mnist_acceptance
+                COMMAND "${_node_editor_python}"
+                    "${_pane_dir}/tests/node_editor_mnist_acceptance.py"
+                    "${CMAKE_CURRENT_BINARY_DIR}/node-editor-mnist-captures"
+                    --app "$<TARGET_FILE:caliper>"
+                    --mcp "$<TARGET_FILE:caliper-mcp>"
+                    --python "${_node_editor_python}"
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/node-editor-mnist-work"
+                    --ctest)
+            set_tests_properties(caliper_node_editor_mnist_acceptance PROPERTIES
+                LABELS "mnist;builder_pane;node_editor;acceptance"
+                TIMEOUT 300
+                SKIP_RETURN_CODE 77
+                RESOURCE_LOCK "gpu;mnist")
+        endif()
+    endif()
 endif()

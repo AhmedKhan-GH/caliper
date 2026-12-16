@@ -262,6 +262,14 @@ std::unique_ptr<Source> open_reader(const Session& test, void* device) {
     return reader;
 }
 
+std::string published_record(const Session& test) {
+    CaliperLiveSessionInfo entry{};
+    entry.struct_size = sizeof entry;
+    REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &entry, 1) == 1);
+    REQUIRE(entry.session == test.token);
+    return entry.path;
+}
+
 bool shm_exists(const std::string& name) {
     int fd = shm_open(name.c_str(), O_RDONLY, 0);
     if (fd < 0) return false;
@@ -595,7 +603,11 @@ TEST_CASE("live/posix: owner death unlinks names and keeps a reader's mapping") 
     const auto path = sessions_dir(test.root) + "/" + std::to_string(stale_pid) + ".json";
     REQUIRE(write_session_file(path, stale, nullptr));
     CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 1);
+#ifdef __linux__
+    CHECK(std::filesystem::exists(path));   // legacy record without a matching control
+#else
     CHECK_FALSE(std::filesystem::exists(path));
+#endif
     CHECK(shm_exists(ctl_name(test.token)));
     CHECK(shm_exists(seg_name(test.token, 1)));
 
@@ -612,6 +624,13 @@ TEST_CASE("live/posix: owner death unlinks names and keeps a reader's mapping") 
 
     // The original client must leave a newer record at its old path alone.
     REQUIRE(write_session_file(replacement_path, reused, nullptr));
+#ifdef __linux__
+    d.name = "another view";
+    REQUIRE(caliper_live_client_add_view(replacement.get(), &d));
+    SessionFile still_reused;
+    REQUIRE(read_session_file(replacement_path, &still_reused));
+    CHECK(still_reused.start_unix_ms == reused.start_unix_ms);
+#endif
     replacement.reset();
     CHECK(std::filesystem::exists(replacement_path));
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
@@ -621,7 +640,7 @@ TEST_CASE("live/posix: discovery retries incomplete cleanup and finishes without
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     REQUIRE(kill(child.pid, SIGKILL) == 0);
     REQUIRE(child.finish() >= 0);
     const auto control = ctl_name(test.token);
@@ -720,7 +739,11 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     SUBCASE("stats overlap another slot") { h->stats_offset[0] = h->slot_offset[1]; }
     SUBCASE("stats are not float aligned") { ++h->stats_offset[0]; }
     SUBCASE("payload is not page aligned") { h->slot_offset[0] += sizeof(float); }
-    SUBCASE("shape multiplication would wrap") { row.shape[0] = INT64_MAX; }
+    SUBCASE("shape multiplication would wrap") {
+        // 4 * N * 3 wraps to the original 24 bytes if overflow goes unchecked.
+        row.shape[0] = (INT64_C(1) << 62) + 2;
+        row.aux_count = 0;
+    }
     {
         auto reader = open_reader(test, device.get());
         std::vector<SourceView> views;
@@ -729,6 +752,7 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
         CHECK(load_seqcst(&h->viewer_reading_slot) == CALIPER_LIVE_SLOT_NONE);
     }
     row.shape[0] = d.shape[0];
+    row.aux_count = d.aux_count;
     h->slot_offset[0] = payload_offset;
     // A v2 writer can place the arrays one float past the usual padding.
     CHECK(stats_offset % 256 == 0);
@@ -754,7 +778,7 @@ TEST_CASE("live/posix: a dead control of another protocol version is reclaimed o
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     // Give the control and both views the other version, as its client writes them.
     for (const auto& name : {ctl_name(test.token), seg_name(test.token, 1), seg_name(test.token, 2)}) {
         const int fd = shm_open(name.c_str(), O_RDWR, 0);
@@ -767,6 +791,10 @@ TEST_CASE("live/posix: a dead control of another protocol version is reclaimed o
         static_cast<CaliperLiveSegmentHeader*>(p)->version = CALIPER_LIVE_PROTOCOL_VERSION + 1;
         munmap(p, sizeof(CaliperLiveSegmentHeader));
     }
+    SessionFile record;
+    REQUIRE(read_session_file(path, &record));
+    ++record.protocol;
+    REQUIRE(write_session_file(path, record, nullptr));
     // The producer runs: its control and record stay.
     CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
     CHECK(shm_exists(ctl_name(test.token)));
@@ -786,6 +814,30 @@ TEST_CASE("live/posix: a dead control of another protocol version is reclaimed o
         CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
         CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
     }
+}
+TEST_CASE("live/posix: a stale record leaves a live Apple control of another version") {
+    Session test;
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    const std::string path = caliper_live_client_session_file(client.get());
+    const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
+    REQUIRE(fd >= 0);
+    void* base = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    REQUIRE(base != MAP_FAILED);
+    auto mapping = own_mapping(base, ctl_bytes());
+    auto* ctl = static_cast<CaliperLiveControl*>(mapping.get());
+
+    SessionFile record;
+    REQUIRE(read_session_file(path, &record));
+    ++ctl->version;
+    record.protocol = (int32_t)ctl->version;
+    record.proc_start_us = 1;   // PID now belongs to the live session
+    record.start_unix_ms -= 1;
+    REQUIRE(write_session_file(path, record, nullptr));
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK(shm_exists(ctl_name(test.token)));
 }
 #endif
 
@@ -849,11 +901,95 @@ int32_t absent_pid() {
 
 }  // namespace
 
+TEST_CASE("live/posix: Linux records keep separate names and locks across producer versions") {
+    Session test;
+    const auto dir = sessions_dir(test.root);
+    const auto pid = std::to_string(getpid());
+    REQUIRE(ensure_dir(dir));
+    const auto stem = dir + "/session-" + pid + "-";
+    const auto first_path = stem + test.token + ".json";
+    const auto temp = session_temp_path(first_path);
+    const int abandoned = open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    REQUIRE(abandoned >= 0);
+    close(abandoned);
+    auto first = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(first);
+    CHECK(std::string(caliper_live_client_session_file(first.get())) == first_path);
+
+    // A legacy producer of this PID can start after the new producer.
+    SessionFile legacy;
+    legacy.pid = (int32_t)getpid();
+    legacy.protocol = CALIPER_LIVE_PROTOCOL_VERSION;
+    legacy.session = "legacy";
+    const auto legacy_path = dir + "/" + pid + ".json";
+    REQUIRE(write_session_file(legacy_path, legacy, nullptr));
+    SessionFile current;
+    REQUIRE(read_session_file(first_path, &current));
+    CHECK(current.session == test.token);
+
+    const std::string token = ".json.tmp." + test.token.substr(test.token.size() - 6);
+    const auto alternate = stem + token + ".json";
+    REQUIRE(write_session_file(alternate, legacy, nullptr));
+    const auto second_path = stem + token + "-1.json";
+    auto second = open_client(test.root.c_str(), token.c_str());
+    REQUIRE(second);
+    CHECK(std::string(caliper_live_client_session_file(second.get())) == second_path);
+    const auto borrowed = reinterpret_cast<uintptr_t>(caliper_live_client_session_file(second.get()));
+
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 2);
+    CHECK_FALSE(std::filesystem::exists(temp));
+    CHECK(std::filesystem::exists(legacy_path));
+    CHECK(std::filesystem::exists(alternate));
+    for (const auto& path : {first_path, second_path}) {
+        struct stat st{};
+        REQUIRE(lstat(path.c_str(), &st) == 0);
+        CHECK(session_record_lock(path, st) == LockState::Held);
+    }
+
+    auto d = points(2);
+    REQUIRE(caliper_live_client_add_view(second.get(), &d));
+    CHECK(reinterpret_cast<uintptr_t>(caliper_live_client_session_file(second.get())) == borrowed);
+    struct stat st{};
+    REQUIRE(lstat(second_path.c_str(), &st) == 0);
+    CHECK(session_record_lock(second_path, st) == LockState::Held);
+    first.reset();
+    CHECK_FALSE(std::filesystem::exists(first_path));
+    CHECK(std::filesystem::exists(second_path));
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 1);
+}
+
+TEST_CASE("live/posix: Linux discovery uses the record lock only in its shared memory directory") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = published_record(test);
+    SessionFile record;
+    REQUIRE(read_session_file(path, &record));
+    auto foreign = record;
+    ++foreign.shm_dir_ino;
+    const auto foreign_path = sessions_dir(test.root) + "/other-shm.json";
+    REQUIRE(write_session_file(foreign_path, foreign, nullptr));
+    REQUIRE(shm_unlink(ctl_name(test.token).c_str()) == 0);
+    std::vector<SessionEntry> listed;
+    REQUIRE(list_sessions(test.root, &listed, nullptr));
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].path == path);
+    CHECK(listed[0].starting);
+    CHECK(std::filesystem::exists(foreign_path));
+    REQUIRE(kill(child.pid, SIGKILL) == 0);
+    REQUIRE(child.finish() >= 0);
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK(std::filesystem::exists(foreign_path));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+}
+
 TEST_CASE("live/posix: a fork worker does not keep the producer lock") {
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     child.send('f');
     child.expect_reply();
     REQUIRE(child.finish() == 0);
@@ -862,6 +998,9 @@ TEST_CASE("live/posix: a fork worker does not keep the producer lock") {
         MappedControl control(test.token);
         // The worker runs, but the fork handler closed its lock descriptor.
         CHECK_FALSE(producer_lock_held(control.fd));
+        struct stat st{};
+        REQUIRE(lstat(path.c_str(), &st) == 0);
+        CHECK(session_record_lock(path, st) == LockState::Free);
         // A competing cleanup must leave the record available for a retry.
         REQUIRE(ofd_try_lock(control.fd, kReclaimLockByte));
         CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
@@ -898,7 +1037,7 @@ TEST_CASE("live/posix: a held producer lock protects the session without a visib
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     const auto control_name = ctl_name(test.token);
     CaliperLiveSessionInfo found{};
     found.struct_size = sizeof found;
@@ -953,6 +1092,9 @@ TEST_CASE("live/posix: a held producer lock protects the session without a visib
             MappedControl control(test.token);
             CHECK(producer_lock_held(control.fd));
         }
+        struct stat st{};
+        REQUIRE(lstat(path.c_str(), &st) == 0);
+        CHECK(session_record_lock(path, st) == LockState::Held);
         // The lock has a holder, so no PID result permits the cleanup.
         REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
         CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
@@ -978,7 +1120,13 @@ TEST_CASE("live/posix: the reader lock admits one reader without a heartbeat") {
     auto* view = caliper_live_client_add_view(client.get(), &d);
     REQUIRE(view);
     REQUIRE(publish(view, 5));
+    MappedControl control(test.token);
+    // Simulate the heartbeat a previous reader left when it died.
+    store_release(&control.ctl->viewer_pid, absent_pid());
+    store_release(&control.ctl->viewer_heartbeat_ns, now_ns());
     auto first = open_reader(test, nullptr);
+    CHECK(load_acquire(&control.ctl->viewer_pid) == 0);
+    CHECK(load_acquire(&control.ctl->viewer_heartbeat_ns) == 0);
     std::string error;
     CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
     CHECK(error.find("one viewer per session") != std::string::npos);
@@ -1083,7 +1231,7 @@ TEST_CASE("live/posix: CUDA admission requires the producer record and preserves
     Producer child(test);
     child.expect_reply();
     std::string error;
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     SessionFile record;
     REQUIRE(read_session_file(path, &record));
     const auto wrong = test.root + "/wrong.json";
@@ -1094,6 +1242,11 @@ TEST_CASE("live/posix: CUDA admission requires the producer record and preserves
     CHECK_FALSE(open_cuda_source(test.token, wrong, &error));
     CHECK(error.find("does not identify") != std::string::npos);
     --record.start_unix_ms;
+    ++record.shm_dir_ino;
+    REQUIRE(write_session_file(wrong, record, &error));
+    CHECK_FALSE(open_cuda_source(test.token, wrong, &error));
+    CHECK(error.find("does not identify") != std::string::npos);
+    --record.shm_dir_ino;
     {
         // The test compares stored values. A producer PID that has no process
         // here, as in another PID namespace, does not refuse the source.
@@ -1142,7 +1295,7 @@ TEST_CASE("live/posix: a pending CUDA read keeps its claim and the reader lock a
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     std::string error;
     auto reader = open_cuda_source(test.token, path, &error);
     REQUIRE_MESSAGE(reader, error);
@@ -1216,7 +1369,7 @@ TEST_CASE("live/posix: cleanup leaves an object that the dead producer did not l
     Session test;
     Producer child(test);
     child.expect_reply();
-    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto path = published_record(test);
     REQUIRE(kill(child.pid, SIGKILL) == 0);
     REQUIRE(child.finish() >= 0);
     // The producer died after a collision on its first view name: the row has
@@ -1445,7 +1598,9 @@ TEST_CASE("live/posix: proc stat identity and allocation refusal") {
     const auto stat = "32 (train ) ( test\n) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 253 24";
     CHECK(proc_stat_start_ticks(stat) == 253);
     CHECK(proc_start_us(getpid()) != 0);
-    CHECK(proc_start_unix_us(getpid()) / 1000 <= unix_ms());
+    timespec boot{};
+    REQUIRE(clock_gettime(CLOCK_BOOTTIME, &boot) == 0);
+    CHECK(proc_start_us(getpid()) <= (uint64_t)boot.tv_sec * 1000000ull + boot.tv_nsec / 1000);
 
     Session test;
     fail_reservation = true;
@@ -1481,6 +1636,92 @@ TEST_CASE("live/posix: proc stat identity and allocation refusal") {
     REQUIRE(reader->sync(&views));
     CHECK(views.size() == 1);
 }
+
+TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
+    Session test;
+    const std::string dir = streams_dir(test.root);
+    REQUIRE(mkdir(dir.c_str(), 0700) == 0);
+    char host[256] = {};
+    REQUIRE(gethostname(host, sizeof host - 1) == 0);
+    REQUIRE_FALSE(boot_id().empty());
+    struct stat net{};
+    REQUIRE(stat("/proc/thread-self/ns/net", &net) == 0);
+    REQUIRE(net.st_ino != 0);
+    const auto write_record = [&](const char* file, const char* session, const char* machine,
+                                  int version, int pid, LockFd* owner = nullptr, mode_t mode = 0600,
+                                  uint64_t net_ns = 0, const char* boot = nullptr) {
+        const std::string path = dir + "/" + file;
+        LockFd unused;
+        LockFd& fd = owner ? *owner : unused;
+        fd.open([&] { return open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode); });
+        REQUIRE(fd.get() >= 0);
+        REQUIRE(fchmod(fd.get(), mode) == 0);
+        if (owner) REQUIRE(flock(fd.get(), LOCK_EX | LOCK_NB) == 0);
+        const std::string text = "{\"version\":" + std::to_string(version) +
+            ",\"pid\":" + std::to_string(pid) + ",\"host\":\"" + machine +
+            "\",\"boot_id\":\"" + (boot ? boot : boot_id().c_str()) + "\",\"net_ns\":" +
+            std::to_string(net_ns ? net_ns : net.st_ino) + ",\"session\":\"" + session +
+            "\",\"start_unix_ms\":1,\"port\":54321,"
+            "\"stream_url\":\"ws://127.0.0.1:54321/v3/stream?token=fixture\",\"views\":[\"loss\"]}";
+        REQUIRE(write(fd.get(), text.data(), text.size()) == (ssize_t)text.size());
+        return path;
+    };
+
+    LockFd first_owner, second_owner, replacement_owner;
+    // Both producers have the same PID, which is absent in this namespace.
+    constexpr int invisible_pid = INT32_MAX;
+    const std::string first = write_record("first.json", "first", host, 2, invisible_pid, &first_owner);
+    const std::string second = write_record("second.json", "second", host, 2, invisible_pid, &second_owner);
+    const std::string replacement = write_record("second.tmp.v2.0000000000000001", "second", host,
+                                                 2, invisible_pid, &replacement_owner);
+    const std::string dead = write_record("dead.json", "dead", host, 2, getpid());
+    const std::string interrupted = write_record("dead.tmp.v2.0000000000000002", "dead", host, 2, getpid());
+    const std::string legacy = write_record("legacy.json", "legacy", host, 1, invisible_pid);
+    const std::string legacy_temp = write_record("legacy.json.tmp.stopped", "legacy", host, 1, invisible_pid);
+    const std::string other_host = std::string(host) + "-other";
+    const std::string foreign = write_record("foreign.json", "foreign", other_host.c_str(), 2, getpid());
+    const std::string foreign_temp = write_record("foreign.tmp.v2.0000000000000003", "foreign",
+                                                  other_host.c_str(), 2, getpid());
+    LockFd split_owner;
+    const uint64_t other_net = (uint64_t)net.st_ino + 1;
+    const std::string split = write_record("split.json", "split", host, 2, getpid(), &split_owner, 0600, other_net);
+    const std::string split_temp = write_record("split.tmp.v2.0000000000000004", "split", host,
+                                                2, getpid(), nullptr, 0600, other_net);
+    const std::string prior_boot = write_record("prior-boot.json", "prior-boot", host, 2, getpid(),
+                                                nullptr, 0600, 0, "different-boot");
+    const std::string public_file = write_record("public.json", "public", host, 2, getpid(), nullptr, 0644);
+    const std::string fifo = dir + "/fifo.json";
+    REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+
+    std::vector<SessionEntry> entries;
+    std::string error;
+    REQUIRE(list_streams(test.root, &entries, &error));
+    REQUIRE(entries.size() == 2);
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.session < b.session; });
+    CHECK(entries[0].session == "first");
+    CHECK(entries[1].session == "second");
+    CHECK(entries[0].pid == invisible_pid);
+    CHECK(entries[0].start_unix_ms == 1);
+    CHECK(entries[0].view_count == 1);
+    CHECK(entries[0].alive);
+    CHECK_FALSE(std::filesystem::exists(dead));
+    CHECK_FALSE(std::filesystem::exists(interrupted));
+    for (const auto& path : {legacy, legacy_temp, foreign, foreign_temp, split, split_temp,
+                             prior_boot, public_file, fifo, replacement})
+        CHECK(std::filesystem::exists(path));
+
+    REQUIRE(rename(replacement.c_str(), second.c_str()) == 0);
+    second_owner.close();
+    first_owner.close();
+    REQUIRE(list_streams(test.root, &entries, &error));
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].path == second);
+    CHECK_FALSE(std::filesystem::exists(first));
+    replacement_owner.close();
+    REQUIRE(list_streams(test.root, &entries, &error));
+    CHECK(entries.empty());
+    CHECK_FALSE(std::filesystem::exists(second));
+}
 #endif
 
 REGISTER_LISTENER("caliper_case_counter", 0, caliper_test::CaseCounter);
@@ -1496,6 +1737,25 @@ int main(int argc, char** argv) {
         return 0;
     }
 #ifdef __linux__
+    if (argc == 3 && std::strcmp(argv[1], "--list-streams") == 0) {
+        std::vector<SessionEntry> entries;
+        std::string error;
+        if (!list_streams(argv[2], &entries, &error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 1;
+        }
+        std::printf("listed=%zu\n", entries.size());
+        for (const auto& e : entries) std::printf("session=%s pid=%d\n", e.session.c_str(), e.pid);
+        return 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--list-sessions") == 0) {
+        std::vector<SessionEntry> entries;
+        if (!list_sessions(argv[2], &entries, nullptr)) return 1;
+        for (const auto& item : entries)
+            std::printf("%s %d %d %d %d\n", item.session.c_str(), item.pid, (int)item.alive,
+                        item.viewer_pid, (int)item.viewed);
+        return 0;
+    }
     if (argc == 3 && std::strcmp(argv[1], "--read-session") == 0) return read_session(argv[2]);
     if (argc == 5 && std::strcmp(argv[1], "--read-cuda") == 0) {
 #ifdef CALIPER_TEST_LIVE_CUDA

@@ -58,7 +58,7 @@ The programmable graphics library in `src/builder/programs/library/` holds four 
 
 ## Caliper Py, Interpretability, and Tools
 
-Caliper Py lives in `python/caliper/` and builds four native nanobind extensions from `python/src/` beside `python/src/dlpack.h`. `python/CMakeLists.txt` builds `_native.mm` for embed views and `_live.mm` for shared-memory sessions. The same file builds `_producer.mm` for windowless `caliper_producer` compute and `_netio.cpp` for GIL-free wire output over `caliper_net`. `python/netio/CMakeLists.txt` also builds `_netio.cpp` standalone through `scripts/build_netio.py` so contributors test Python streaming without a DuckDB build.
+Caliper Py lives in `python/caliper/`. On Linux and macOS, `python/CMakeLists.txt` builds `_live.cpp` for shared memory and `_netio.cpp` for network streams. The Vulkan and Metal modules share `_producer_binding.inc` for GPU programs. On macOS, `_live.mm` adds the Metal bridge and `_native.mm` supplies embedded views. For a separate build of `_netio.cpp`, use `scripts/build_netio.py`.
 
 Core Python modules in `python/caliper/` split protocol and runtime logic into focused files beside `__init__.py`, `live.py`, and `loader_host.py`. The wire codec splits across `_wire.py`, `_wire_frame.py`, `_wire_messages.py`, `_wire_controls.py`, `_wire_dataview.py`, `_wire_programs.py`, `_wire_recordings.py`, and `_wire_scenes.py`. Controls and interventions split across `_controls.py`, `_controls_blueprint.py`, `_controls_interventions.py`, `_controls_selection.py`, `_intervention_protocol.py`, `_interpret_protocol.py`, and `_ablate.py`. GPU program management splits across `_programs.py`, `_programs_types.py`, `_programs_cadence.py`, `_programs_outputs.py`, `_programs_pieces.py`, and `_programs_step.py`. Model hooks and managed runs live in `_watch.py`, `_watch_run.py`, `_managed.py`, and `_adapter.py`. Network and local routes split across `_net.py`, `_net_native.py`, `_net_ring.py`, `_net_controls.py`, `_net_dataview.py`, `_net_programs.py`, `_net_scene.py`, `_ring.py`, `_dataview.py`, `_scene.py`, `_scene_pieces.py`, `_inproc.py`, `_widget.py`, `_assets.py`, `_colors_gen.py`, and `_convert.py`.
 
@@ -70,7 +70,7 @@ Utilities and Rust shader crates live under `tools/`. `tools/interp/` holds thre
 
 | Area | Key Files | Role |
 |---|---|---|
-| Native extensions | `python/src/_native.mm`, `_live.mm`, `_netio.cpp`, `_producer.mm` | Embed views, shared memory, GIL-free wire, Metal producer |
+| Native extensions | `python/src/_native.mm`, `_live.cpp`, `_netio.cpp`, `_producer.cpp`, `_producer.mm` | Embedded views, shared memory, network streams, Vulkan and Metal producers |
 | Caliper Py | `python/caliper/_wire*.py`, `_controls*.py`, `_programs*.py`, `_watch*.py`, `_net*.py` | the Caliper Net wire protocol (version 3.2) codec, controls, GPU programs, hooks, streaming |
 | Interpretability | `python/caliper/interp/_backend.py`, `_graph.py`, `_index.py`, `_sweep.py`, `_validate.py`, `_output.py`, `_service.py`, `_hosted*.py`, `_memory.py`, `_admission.py` | TransformerLens backend, traces, indexes, patching, hosted runs |
 | Interp scripts | `tools/interp/build_index.py`, `stop_records.py`, `text_stream.py` | Offline index builder, stop records, token streams |

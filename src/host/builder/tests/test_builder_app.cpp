@@ -412,7 +412,8 @@ TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doct
     }
     const std::string run = std::to_string(newest), metric = "metric:" + run + "/loss";
     const std::string script = "wait 60; page landing; key enter; page blueprint; key f3; pane source " + metric +
-                               "; wait 10; leave; wait 5; shot metric-runs-collapsed-" + window +
+                               "; wait 10; drag scroll:sources 0.5 2 to scroll:sources 0.5 -1; "
+                               "leave; wait 5; shot metric-runs-collapsed-" + window +
                                "; click run:" + run + "; click source:" + metric +
                                " 0.6 0.5; click primitive:series; pane focus series; wait 20; leave; wait 10; "
                                "shot metric-runs-expanded-" + window + "; quit";
