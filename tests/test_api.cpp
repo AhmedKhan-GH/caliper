@@ -217,7 +217,7 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
 // subscription. Pumped from the test thread.
 struct TinyProducer {
     caliper_net::Client c;
-    bool open = false, welcomed = false;
+    bool open = false, welcomed = false, closed = false;
     int subscribes = 0;
     std::map<uint32_t, Json> subs;   // sub -> resolved data view
     uint64_t seq = 0;
@@ -242,6 +242,7 @@ struct TinyProducer {
                 h.session = wire::Identity{"tiny-producer", "tiny.py", 7, 1}.to_json();
                 send(h);
             }
+            if (e.type == T::Closed) closed = true;
             if (e.type != T::Message) continue;
             wire::Message m;
             if (!wire::decode(e.data.data(), e.data.size(), &m).ok()) continue;
@@ -1709,24 +1710,17 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     if (const char* viewer = std::getenv("CALIPER_TEST_VIEWER_EXE"); viewer && *viewer) {
         TinyProducer prod;
         REQUIRE(prod.connect("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person));
-        const auto ready = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
-        while (!prod.welcomed && std::chrono::steady_clock::now() < ready) prod.pump(10);
+        while (!prod.welcomed && !prod.closed) prod.pump(10);
         REQUIRE(prod.welcomed);
         Proc v;
         REQUIRE(v.start(viewer, {"--headless", "--url", "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person,
                                  "--exit-after", "3", "--stats", "--data-dir", t.str("viewer-data")}, {}));
-        int code = -1;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);   // hang guard
-        while (std::chrono::steady_clock::now() < until) {
+        // The viewer exits by itself after three updates (--exit-after), while the producer serves it.
+        while (!v.exited()) {
             prod.pump(5);
             v.read_some(0);
-            if (::waitpid(v.pid, &v.status, WNOHANG) == v.pid) {
-                v.pid = -1;
-                v.read_some(50);
-                code = WIFEXITED(v.status) ? WEXITSTATUS(v.status) : -1;
-                break;
-            }
         }
+        const int code = v.wait();
         CHECK_MESSAGE(code == 0, v.text);
         CHECK_MESSAGE(v.text.find("received session=tiny-producer ") != std::string::npos, v.text);
         const size_t at = v.text.find("received view=heat kind=heatmap updates=");
@@ -1756,7 +1750,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     // SIGTERM ends the frames; the shot writes its image of the instrument it
     // shows and leaves neither the API file nor a listening socket.
     REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK(p.wait() == 0);
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
     const std::string expected_shot_id = "ai.caliperapp.mnist";
@@ -1954,7 +1948,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
     // API file goes, nothing listens, no layout was written.
     REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK_FALSE(fs::exists(api_file));
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
@@ -2024,7 +2018,7 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
     CHECK(http(port, "GET", "/v0/info", bearer(person)).status == 200);   // the file's token is the session token
 
     REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find(person) == std::string::npos);   // never in its standard output or error
 }

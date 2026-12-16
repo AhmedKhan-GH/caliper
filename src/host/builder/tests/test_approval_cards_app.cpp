@@ -91,11 +91,16 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         const char* require = std::getenv(caliper_env::kRequireGpu);
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
-        ::kill(p.pid, SIGTERM);
+        p.stop();
         p.wait();
         return;
     }
-    REQUIRE_MESSAGE(p.read_until("[session] script done: 6 commands, 0 failed"), p.text);
+    // The script line ends with its counts. A failed command does not end the app, thus the test
+    // reads the whole line and then checks the counts.
+    REQUIRE_MESSAGE(p.read_until("[session] script done: "), p.text);
+    const size_t done_at = p.text.find("[session] script done: ");
+    while (p.text.find('\n', done_at) == std::string::npos && !p.eof && !p.exited()) p.read_some(20);
+    REQUIRE_MESSAGE(p.text.find("[session] script done: 6 commands, 0 failed") != std::string::npos, p.text);
 
     {
         McpChild child({"--api-file", data + "/api.json"}, {{caliper_env::kAgentOffline, "1"}});
@@ -138,7 +143,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         CHECK(child.finish().success());
     }
 
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] command panel.create (mcp)") != std::string::npos);
     CHECK(p.text.find("[session] command panel.patch (mcp): command.denied") != std::string::npos);

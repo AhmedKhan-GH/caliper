@@ -244,7 +244,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
-        ::kill(p.pid, SIGTERM);
+        p.stop();
         p.wait();
         return;
     }
@@ -363,7 +363,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
 
     // SIGTERM closes the hidden window; the session closes and the API file
     // goes.
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] command instrument.open (api)") != std::string::npos);
     CHECK(p.text.find("[session] workspace " + ws + " closed") != std::string::npos);
@@ -398,7 +398,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser"), p.text);   // after the start line
     if (p.text.find("[renderer] metal") == std::string::npos) {
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
-        ::kill(p.pid, SIGTERM);
+        p.stop();
         p.wait();
         return;
     }
@@ -431,7 +431,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     CHECK(http(port, "GET", "/v0/info", file_token).status == 200);
     // The person's own token: the same edit runs at once.
     CHECK(command(port, person, "panel.create", note)["ok"] == true);
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(count_in(p.text, "panel.create (mcp) denied") == 2);
     CHECK(p.text.find("[session] command panel.create (api)") != std::string::npos);

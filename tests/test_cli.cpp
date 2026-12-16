@@ -1412,7 +1412,7 @@ TEST_CASE("cli: caliper serve runs as a process, serves, stops on SIGTERM and le
     CHECK(viewer.find<wire::Sessions>()->list[0].identity.id == "cli-session");
     REQUIRE(p.read_until("session cli-session started"));
 
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     REQUIRE(viewer.until([&] { return viewer.closed; }));
     REQUIRE(producer.until([&] { return producer.closed; }));
     REQUIRE(viewer.find<wire::Bye>());

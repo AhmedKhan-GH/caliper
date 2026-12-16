@@ -4,6 +4,7 @@
 // pipe and optional standard input from a second pipe. The child is killed
 // if it is still running when the test ends. POSIX only.
 #ifndef _WIN32
+#include <cerrno>
 #include <optional>
 #include <string>
 #include <vector>
@@ -105,9 +106,19 @@ struct Proc {
         }
     }
     // True once the child exited. Reaps it without waiting; `status` then holds its wait status.
+    // After the reap `pid` is -1: send signals through stop(), never with ::kill(pid, ...).
     bool exited() {
-        if (pid > 0 && ::waitpid(pid, &status, WNOHANG) == pid) pid = -1;
+        if (pid > 0) {
+            const pid_t r = ::waitpid(pid, &status, WNOHANG);
+            if (r == pid || (r < 0 && errno == ECHILD)) pid = -1;
+        }
         return pid <= 0;
+    }
+    // Sends `sig` to the child while it runs. False when the child already exited: only this
+    // Proc reaps its child, thus the pid cannot belong to another process yet.
+    bool stop(int sig = SIGTERM) {
+        if (exited()) return false;
+        return ::kill(pid, sig) == 0;
     }
     // Reads until the output holds `needle`. False when the child closed its output or exited
     // first: then the needle can no longer come. A wait that does not end gets the test notice.
@@ -125,7 +136,8 @@ struct Proc {
     int wait() {
         while (!exited()) {
             if (eof) {   // no more output: wait for the exit itself
-                if (::waitpid(pid, &status, 0) == pid) pid = -1;
+                const pid_t r = ::waitpid(pid, &status, 0);
+                if (r == pid || (r < 0 && errno != EINTR)) pid = -1;
                 continue;
             }
             read_some(10);
