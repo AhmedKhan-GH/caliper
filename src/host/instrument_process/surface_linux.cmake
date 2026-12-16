@@ -58,7 +58,8 @@ if(BUILD_TESTS AND CALIPER_TEST_VULKAN_CUDA AND TARGET doctest::doctest)
     set_target_properties(caliper_instrument_surface_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     add_dependencies(caliper_instrument_surface_tests caliper-instrument-host hello_world)
     add_test(NAME caliper_instrument_surface_tests COMMAND caliper_instrument_surface_tests)
-    # The stores of the service lane go to a work folder, never the user's app data.
+    # The stores of the service lane go to a work folder, never the user's app data. The
+    # validation layer also checks synchronization, as for caliper_vulkan_graphics_tests.
     set_tests_properties(caliper_instrument_surface_tests PROPERTIES LABELS gpu RESOURCE_LOCK gpu TIMEOUT 0
-        ENVIRONMENT "CALIPER_DATA_DIR=${CMAKE_BINARY_DIR}/tests/app-data/caliper_instrument_surface_tests")
+        ENVIRONMENT "CALIPER_DATA_DIR=${CMAKE_BINARY_DIR}/tests/app-data/caliper_instrument_surface_tests;VK_LAYER_VALIDATE_SYNC=1")
 endif()
