@@ -489,6 +489,7 @@ public:
 
     void trace_window_frame(uint64_t frame, const std::string& path) override {
         enable_readback();
+        if (path.empty()) return;
         if (!trace_writes_) {
             trace_writes_ = dispatch_group_create();
             if (caliper_load::file) {

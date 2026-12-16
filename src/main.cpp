@@ -676,6 +676,8 @@ public:
             if (blueprint_ui_ && blueprint_ui_->records_pen() && shots && *shots) {
                 pen_dir_ = shots;
                 header += "\tpen";
+                // Avoid a framebuffer-only drawable at the first recorded frame.
+                renderer_->trace_window_frame(0, {});
             }
 #endif
             if (frame_log_.open(fl, header.c_str())) caliper_host::StderrLine() << "[frame log] " << fl;
