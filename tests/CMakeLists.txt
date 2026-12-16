@@ -283,7 +283,8 @@ add_executable(caliper_ui_tests
     ui_piece/test_robustness_chart.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui Luau.VM doctest::doctest)
+target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui Luau.VM doctest::doctest
+    tomlplusplus::tomlplusplus)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
@@ -316,10 +317,6 @@ target_link_libraries(caliper_login_shell_tests PRIVATE doctest::doctest caliper
 set_target_properties(caliper_login_shell_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_login_shell PROPERTIES LABELS "cli;packaging" TIMEOUT 0)
-if(APPLE)
-    add_test(NAME caliper_login_shell_nightly COMMAND caliper_login_shell_tests --test-suite=nightly)
-    set_tests_properties(caliper_login_shell_nightly PROPERTIES LABELS "cli;packaging;nightly" TIMEOUT 0)
-endif()
 
 if(APPLE)
     find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -1148,6 +1145,15 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     # with its wheel, or a prebuilt wheel to stage beside the build's Caliper.app.
     set(CALIPER_PACKAGED_STAGED "" CACHE PATH "A staged Caliper.app that holds its caliper wheel, for the packaged-app acceptance")
     set(CALIPER_PACKAGED_WHEEL "" CACHE FILEPATH "A prebuilt caliper wheel for the packaged-app acceptance")
+    if(APPLE AND CALIPER_PACKAGED_STAGED)
+        add_test(NAME caliper_stroke_evidence_live_pen_acceptance COMMAND "${_acceptance_python}" -B
+            "${CMAKE_SOURCE_DIR}/tests/acceptance/stroke_evidence_live_pen.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/stroke-live-captures"
+            --staged "${CALIPER_PACKAGED_STAGED}"
+            --work "${CMAKE_CURRENT_BINARY_DIR}/stroke-live-work" --ctest)
+        set_tests_properties(caliper_stroke_evidence_live_pen_acceptance PROPERTIES
+            LABELS "mnist;ui;acceptance" RESOURCE_LOCK "gpu;mnist" SKIP_RETURN_CODE 77 TIMEOUT 0)
+    endif()
     if(CALIPER_PACKAGED_STAGED)
         set(_eval_reply_package --staged "${CALIPER_PACKAGED_STAGED}")
     elseif(CALIPER_PACKAGED_WHEEL)

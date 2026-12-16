@@ -17,7 +17,8 @@ import torch
 
 import caliper
 from caliper import _scene, _scene_pieces, _wire as w
-from test_net_scene import Viewer as ArrayViewer, close_viewer, recv_message, run
+from net_helpers import close_viewer
+from test_net_scene import Viewer as ArrayViewer, recv_message, run
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -110,6 +111,15 @@ class Viewer:
         await self.ws.send(w.encode(w.Subscribe(sub, view, 100 + sub, None, None)))
         reply = await self.next(lambda m: isinstance(m, w.ViewReply) and m.request_id == 100 + sub)
         assert reply.error is None, reply
+        # The reply can come before the producer watches the scene. The reset state of the
+        # subscription comes after the watch. Thus a batch that the test logs after this state
+        # reaches the viewer.
+        i = next(k for k, m in enumerate(self.got) if m is reply)
+        while not any(isinstance(m, w.SceneClear) and m.sub == sub and m.reset and m.state
+                      for m in self.got[i + 1:]):
+            m = await self._recv()
+            if m is not None:
+                self.got.append(m)
 
     async def update(self, path, part="points", state=None):
         return await self.next(lambda m: isinstance(m, w.SceneUpdate) and m.path == path and m.part == part
@@ -400,6 +410,7 @@ def test_point_colors_preserve_class_ids_for_labels(server, device):
     async def body():
         async with ArrayViewer(server) as viewer:
             await viewer.subscribe(1, "labels")
+            await viewer.state(1, 0)            # the producer watches the scene before this state
             assert scene.points("points", positions, colors=colors, class_ids=ids)
             update = await viewer.update("points")
             np.testing.assert_array_equal(update.arrays["class_ids"].array(), ids.cpu().numpy())

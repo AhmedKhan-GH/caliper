@@ -525,6 +525,13 @@ public:
     bool page_covered() const;
     // The notice that the panel's title strip showed at its last draw, as drawn; empty when none.
     std::string panel_notice(const std::string& panel_id) const;
+#ifndef __EMSCRIPTEN__
+    // The page admits only the controller's current request. Frame probes
+    // borrow the actual installed replay for this display frame.
+    stroke::Controller* stroke_controller();
+    const stroke::Controller* stroke_controller() const;
+    const caliper_ui::UiFrameInput* stroke_frame(const std::string& panel_id) const;
+#endif
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
@@ -558,8 +565,8 @@ public:
     // the run changes; command.needs_approval changes nothing.
     void note_command_result(const std::string& panel_id, const std::string& command,
                              const caliper_builder::CommandResult& result, std::uint64_t generation);
-    // The refusals that the panels' notices show now: the command and its error, by panel id, as
-    // note_command_result() kept them (page.snapshot carries them to Caliper Web's copy of the page).
+    // The command and error behind each panel's command notice, including linked watch problems.
+    // page.snapshot carries these refusals from the frame thread to Caliper Web.
     std::map<std::string, std::pair<std::string, caliper_builder::Error>> command_refusals() const;
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();

@@ -139,7 +139,7 @@ struct HubOptions {
     int handshake_timeout_ms = 10000;  // CALIPER_NET_HANDSHAKE_TIMEOUT_MS
     int ping_interval_ms = 10000;      // CALIPER_NET_PING_INTERVAL_MS
     int idle_timeout_ms = 30000;       // CALIPER_NET_IDLE_TIMEOUT_MS
-    int shutdown_timeout_ms = 2000;    // wait this long for peers to answer the close
+    int shutdown_timeout_ms = 10000;   // peer close only, after queued output drains
 
     // Session changes and connection close codes (the CLI prints them).
     // Null for silence. Excludes tokens and peer close reasons. Runs on the hub thread.
@@ -174,8 +174,9 @@ struct HubOptions {
     std::function<StreamAccess(const std::string& token)> stream_access;
     // For an embedded server with an endpoint that takes a body (Caliper
     // API's command endpoint): the most body bytes to read for a request head,
-    // 0 for none, as net/ws.h's Options::body_limit. A body must arrive within
-    // handshake_timeout_ms. Called on the hub's thread, before the Host check.
+    // 0 for none, as net/ws.h's Options::body_limit. The body uses
+    // Options::body_timeout_ms between reads. Called on the hub's thread,
+    // before the Host check.
     std::function<size_t(HttpRequest&)> body_limit;
 };
 

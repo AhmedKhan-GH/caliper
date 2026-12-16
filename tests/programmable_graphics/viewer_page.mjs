@@ -173,6 +173,16 @@ function watchSession(page) {
   };
 }
 
+function waitForStoppedPage(page) {
+  return page.waitForFunction(() => {
+    const notice = document.querySelector('#notice');
+    // A visible notice with its status hidden means the page stopped reading snapshots.
+    if (notice && !notice.hidden && document.querySelector('#status')?.hidden) {
+      throw new Error(`The instrument page reported ${document.querySelector('#heading')?.textContent}`);
+    }
+  }, null, { timeout: 0 });
+}
+
 async function main() {
   const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
   const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
@@ -205,19 +215,22 @@ async function main() {
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
     if (linux && mode !== 'not-open') await page.addInitScript(installAdapterProbe);
-    await page.goto(url, { timeout: 0 });
+    const stopped = waitForStoppedPage(page);
+    const verify = (operation) => Promise.race([operation, stopped]);
+    const response = await verify(page.goto(url, { timeout: 0 }));
+    if (!response?.ok()) throw new Error('The browser could not load the instrument page');
     if (mode === 'not-open') {
-      await readNotOpen(page, out);
+      await verify(readNotOpen(page, out));
     } else {
-      await readPrograms(page, out);
+      await verify(readPrograms(page, out));
       if (linux) out.adapter = await readLinuxAdapter(page, project);
-      if (verifySession) out.session = await verifySession(instrument, true);
+      if (verifySession) out.session = await verify(verifySession(instrument, true));
       if (mode === 'session') {
         emit({ ...out, console: lines.slice(-20) });
         result = { project, mode: 'not-open' };
-        if ((await messages.next()).value !== 'not-open') return;
-        await readNotOpen(page, result);
-        result.session = await verifySession(instrument, false);
+        if ((await verify(messages.next())).value !== 'not-open') return;
+        await verify(readNotOpen(page, result));
+        result.session = await verify(verifySession(instrument, false));
         if (result.session.snapshots <= out.session.snapshots) {
           throw new Error('The open browser session did not read another snapshot');
         }

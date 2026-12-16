@@ -1469,8 +1469,12 @@ TEST_CASE("net/wire: replication trace requests match the shared codec contract"
     }
 }
 
-TEST_CASE("net/wire: run.eval scores reply keys match the shared codec contract") {
-    const auto cases = read_json(fixtures() / "eval_reply.json");
+TEST_CASE("net/wire: run.eval reply keys match the shared codec contract") {
+    const char* filename = nullptr;
+    DOCTEST_SUBCASE("ordinary replies") { filename = "eval_reply.json"; }
+    DOCTEST_SUBCASE("owned full occlusion") { filename = "eval_full_occlude.json"; }
+    REQUIRE(filename);
+    const auto cases = read_json(fixtures() / filename);
     for (const auto& item : cases.items()) {
         INFO(item.find("name")->as_string());
         Control request;

@@ -404,6 +404,78 @@ test.describe('WebGPU Instrument Page', () => {
     });
   }
 
+  test('a blueprint edit clears a retired notice and keeps the current notices', async ({ page }) => {
+    test.setTimeout(0);
+    const instrument = 'stroke-evidence';
+    const blueprint = {
+      caliper_blueprint: 4,
+      instrument: { title: 'Stroke Evidence' },
+      panel: [
+        { id: 'draw_pad', primitive: 'ui', title: 'Digit Canvas' },
+        { id: 'evidence', primitive: 'ui', title: 'Stroke Evidence' },
+      ],
+      layout: { split: 'vertical', children: ['draw_pad', 'evidence'] },
+    };
+    const sibling = { command: 'run.pause', code: 'run.busy', message: 'Pause unavailable.', where: '' };
+    const frame = {
+      run: 'mnist-run', panels: [panelData('draw_pad', 'ui'), panelData('evidence', 'ui')],
+      notices: { draw_pad: { command: 'run.eval', code: 'interpret.refused', message: 'Reply unavailable.', where: '' },
+        evidence: sibling },
+    };
+    let answer = snapshot(instrument, blueprint, { frame });
+    await mockApp(page, { snapshots: { [instrument]: (args) => {
+      const result = answer.result;
+      return { ...answer, result: { ...result,
+        blueprint: args.known_blueprint === result.blueprint_version ? undefined : result.blueprint,
+        frame: args.known_frame === result.frame_version ? undefined : result.frame,
+      } };
+    } }, requests: [] });
+    await openBlueprint(page, instrument);
+
+    const expectNotices = async (digitCanvas: string, evidence: string) => {
+      const draw = await page.waitForFunction(([blueprintVersion, frameVersion]) => {
+        const stats = (window as unknown as { caliperStats?: { page?: string; error?: string } }).caliperStats;
+        if (stats?.error) throw new Error(stats.error);
+        if (!stats?.page) return false;
+        const state = JSON.parse(stats.page) as Json;
+        if (state.blueprintVersion !== blueprintVersion || state.frameVersion !== frameVersion) return false;
+        return [state.panels.draw_pad.notice, state.panels.evidence.notice];
+      }, [answer.result.blueprint_version, answer.result.frame_version], { timeout: 0 });
+      try {
+        expect(await draw.jsonValue()).toEqual([digitCanvas, evidence]);
+      } finally {
+        await draw.dispose();
+      }
+    };
+    const penNotice = 'run.eval was refused  Reply unavailable.';
+    const siblingNotice = 'run.pause was refused  Pause unavailable.';
+    await expectNotices(penNotice, siblingNotice);
+
+    answer = snapshot(instrument, blueprint, { blueprint_version: 'b2', frame: undefined,
+      blueprint: { text: JSON.stringify(blueprint), pieces: [{ name: 'digit_draw_pad', version: 6, manifest: '', files: {},
+        error: { code: 'piece.hash_mismatch', message: 'The workspace piece changed.', where: '' } }] },
+    });
+    await expectNotices(penNotice, siblingNotice);
+
+    const edited = { ...blueprint, instrument: { title: 'Stroke Evidence Edit' } };
+    const editFrame = { ...frame, notices: { evidence: sibling } };
+    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: 'f2', frame: editFrame });
+    await expectNotices('', siblingNotice);
+
+    const nextRun = { ...editFrame, run: 'next-mnist-run' };
+    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: 'f3', frame: nextRun });
+    await expectNotices('', siblingNotice);
+
+    const different = { ...sibling, command: 'run.stop', message: 'Stop unavailable.' };
+    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: 'f4',
+      frame: { ...nextRun, run: 'third-mnist-run', notices: { evidence: different } },
+    });
+    await expectNotices('', 'run.stop was refused  Stop unavailable.');
+
+    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: '', open_in_app: false, frame: undefined });
+    await expectNotices('', '');
+  });
+
   test('panel progress draws a determinate bar, shows an error, and clears', async ({ page }) => {
     const errors = noErrors(page);
     const blueprint = {

@@ -665,6 +665,12 @@ bool encode(const Message& m, std::vector<uint8_t>* out, std::string* err = null
 bool validate(const Message& m, std::string* err = nullptr,
               uint16_t minor = CALIPER_NET_PROTOCOL_MINOR);
 
+// Recognize the full occlusion form before or after interpretation validation.
+bool is_full_occlusion_request(const Json& interpretation);
+
+// Identify a refused CONTROL only when its request_id is a nonzero wire ID.
+std::optional<uint32_t> control_request_id(const Frame& frame);
+
 // The message type of a variant alternative, and a type's name ("snapshot", "?").
 uint16_t message_type(const Message& m);
 const char* type_name(uint16_t type);

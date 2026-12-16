@@ -70,6 +70,7 @@ private:
     struct Generation;
     struct Frame {
         UiPieceReplay pixels;
+        UiPieceInput::HitRect pen{};
         UiPanelDrawOutput output;
         std::shared_ptr<UiFrameInput> sources;
         nlohmann::json display_states = nlohmann::json::object();

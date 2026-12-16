@@ -2771,9 +2771,8 @@ struct BlueprintRuntime::UiPanelStates {
     std::string stroke_attachment;
 #endif
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
-    std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
-    // The refusals behind command_notices: the command and its error, by panel id (command_refusals()).
-    std::map<std::string, std::pair<std::string, caliper_builder::Error>> command_refusals;
+    using CommandRefusal = std::pair<std::string, caliper_builder::Error>;
+    std::map<std::string, CommandRefusal> command_refusals;  // by panel id (note_command_result)
     std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
     std::string command_notice_run;                      // the run they were refused in
     std::string last_interacted_ui_panel;
@@ -2864,13 +2863,31 @@ struct BlueprintRuntime::UiPanelStates {
         return *scene;
     }
 
+#ifndef __EMSCRIPTEN__
+    const stroke::Controller* combined_stroke() const {
+        return stroke && stroke->bindings.combined ? &*stroke : nullptr;
+    }
+#endif
+
+    std::optional<CommandRefusal> command_refusal(const std::string& panel) const {
+        const auto saved = command_refusals.find(panel);
+#ifndef __EMSCRIPTEN__
+        if (const auto* pen = combined_stroke(); pen && panel == pen->bindings.pad) {
+            // The watch owns run.eval until a new edit or route recovery clears its problem.
+            if (!pen->problem().empty())
+                return CommandRefusal{"run.eval", {caliper_codes::kProgramResourcesUnavailable, pen->problem(), panel}};
+            if (saved != command_refusals.end() && saved->second.first == "run.eval") return std::nullopt;
+        }
+#endif
+        if (saved == command_refusals.end()) return std::nullopt;
+        return saved->second;
+    }
+
     void retire_live() {
         if (!live) return;
 #ifndef __EMSCRIPTEN__
         if (stroke) {
-            command_notices.erase(stroke->bindings.pad);
             command_refusals.erase(stroke->bindings.pad);
-            command_notices.erase(stroke->bindings.evidence);
             command_refusals.erase(stroke->bindings.evidence);
         }
         stroke.reset();
@@ -3455,7 +3472,6 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->pending_cursor_writes.clear();
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
-    ui_states_->command_notices.clear();
     ui_states_->command_refusals.clear();
     ui_states_->drawn_notices.clear();
     ++ui_states_->blueprint_gen;
@@ -3817,6 +3833,21 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
 std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
 
 #ifndef __EMSCRIPTEN__
+stroke::Controller* BlueprintRuntime::stroke_controller() {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const stroke::Controller* BlueprintRuntime::stroke_controller() const {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const caliper_ui::UiFrameInput* BlueprintRuntime::stroke_frame(const std::string& id) const {
+    const auto* pen = stroke_controller();
+    const auto* host = ui_panel_host(id);
+    if (!pen || !host || !pen->bindings.programs.count(id)) return nullptr;
+    return caliper_ui::UiLivePanel::linked_frame(*host, ImGui::GetFrameCount());
+}
+
 const stroke::Controller* BlueprintRuntime::stroke_owner(const caliper_builder::CommandInvocation& poll) const {
     // The page checks receipts before draw() retires a changed run or attachment.
     if (!ui_states_->stroke || !blueprint_ || blueprint_->evaluation_owner != poll.evaluation_owner ||
@@ -3831,20 +3862,29 @@ void BlueprintRuntime::note_command_result(const std::string& panel_id, const st
                                            const caliper_builder::CommandResult& result, std::uint64_t generation) {
     if (generation != ui_states_->blueprint_gen) return;
     if (result.ok) {
-        ui_states_->command_notices.erase(panel_id);
         ui_states_->command_refusals.erase(panel_id);
         return;
     }
     if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
     ui_states_->command_refusals[panel_id] = {command, result.error};
-    ui_states_->command_notices[panel_id] = PanelState{
-        PanelStateKind::error, command + " was refused",
-        result.error.message.empty() ? result.error.code : result.error.message};
     ui_states_->command_notice_run = history_ ? history_->run() : std::string();
 }
 
 std::map<std::string, std::pair<std::string, caliper_builder::Error>> BlueprintRuntime::command_refusals() const {
-    return ui_states_->command_refusals;
+    auto refusals = ui_states_->command_refusals;
+    // A snapshot can precede the draw that retires a changed run or attachment.
+    if (!refusals.empty() && history_ && history_->run() != ui_states_->command_notice_run) refusals.clear();
+#ifndef __EMSCRIPTEN__
+    if (const auto* pen = ui_states_->combined_stroke()) {
+        const auto& panel = pen->bindings.pad;
+        const auto attachment = run_ ? run_->control_session() : std::string{};
+        const bool current = scope_ && *scope_ == current_scope() && ui_states_->stroke_attachment == attachment;
+        auto refusal = current ? ui_states_->command_refusal(panel) : std::nullopt;
+        if (refusal) refusals[panel] = std::move(*refusal);
+        else refusals.erase(panel);
+    }
+#endif
+    return refusals;
 }
 
 std::vector<BlueprintRuntime::ForeignPieceApproval> BlueprintRuntime::take_foreign_piece_approvals() {
@@ -4036,8 +4076,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
-    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run) {
-        ui_states_->command_notices.clear();
+    if (!ui_states_->command_refusals.empty() && history_ && history_->run() != ui_states_->command_notice_run) {
         ui_states_->command_refusals.clear();
     }
     ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
@@ -4445,6 +4484,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             for (const auto& cmd : out.commands) {
 #ifndef __EMSCRIPTEN__
                 if (cmd.name == "stroke.edit") continue;
+                if (cmd.name == "run.eval" && pen && pen->bindings.combined && pen->bindings.programs.count(panel_id))
+                    continue;
 #endif
                 ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, program_id, cmd});
             }
@@ -4864,8 +4905,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             // The panel's draw reports its answer to the stored state: a wait without a frame, a kept
             // frame while newer data is pending, or else a complete frame or an explicit state.
             const ViewLoading::Reports reported = ViewLoading::reports();
-            const auto refused = ui_states_->command_notices.find(lp.id);
-            e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
+            e.view.command_notice = {};
+            if (const auto refusal = ui_states_->command_refusal(lp.id)) {
+                const auto& [command, error] = *refusal;
+                e.view.command_notice = {PanelStateKind::error, command + " was refused",
+                                         error.message.empty() ? error.code : error.message};
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             ui_states_->drawn_notices[lp.id] = f.notice;
             // The held mark takes the strip's info place only while the strip shows no notice.
@@ -5288,7 +5333,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             pen->invalidated = true;
             pen->writes.clear();
         }
-        pen->stage(placements);
+        pen->stage(placements, instruments.sources);
         auto apply = [&](const auto& writes) {
             if (values_) needs_update |= apply_ui_state_writes(&shown, writes, values_, events_);
             else for (const auto& write : writes) ui_states_->pending_writes.push_back(write);

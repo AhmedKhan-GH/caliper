@@ -11,6 +11,7 @@
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
+#include "../../caliper_codes.gen.h"
 #include "../../caliper_versions.gen.h"
 #include "audio/audio_gate.h"
 #include "live/live_shm.h"   // now_ns
@@ -38,6 +39,7 @@ namespace {
 // stream's: a switch back to a run that the app showed before sends its
 // programs again.
 std::atomic<uint64_t> g_program_epochs{0};
+std::atomic<uint64_t> g_control_connections{0};
 
 namespace wire = caliper_net::wire;
 using caliper_net::Bytes;
@@ -179,6 +181,9 @@ Controls parse_controls(const wire::Controls& c) {
 struct Outgoing {
     enum class Kind { Control, Event, ViewRequest, Unsubscribe, Program } kind = Kind::Control;
     wire::Control control;
+    uint64_t connection = 0;
+    std::string eval_id, eval_view;
+    std::weak_ptr<EvaluationControl> watch;
     std::shared_ptr<const Bytes> encoded_control;  // pre-encoded once on the caller thread
     wire::Program program;     // Program
     uint64_t key = 0;          // Event, ViewRequest: the view
@@ -202,6 +207,8 @@ struct NetView {
     // Network thread only.
     uint32_t sub = 0;
     bool     subscribed = false;
+    uint32_t subscribe_request = 0;
+    bool refused = false, broken = false;
     bool     stopped = false;      // a scene view the frame thread refused for good: never subscribed again
     uint64_t last_producer_seq = 0;
     Json     shown_data_view;      // the data view of the newest snapshot (events name it)
@@ -229,6 +236,10 @@ struct NetView {
     std::vector<int64_t> step_ring;
     bool          has_series_steps = false;
 };
+
+bool single_evaluation(const std::string& name) {
+    return name.rfind("eval.own1.", 0) == 0;
+}
 
 class NetSourceImpl final : public NetSource {
 public:
@@ -392,11 +403,28 @@ public:
         return has_cap(session_caps_, CALIPER_NET_CAP_INTERPRETATION);
     }
 
+    uint64_t control_connection() const override {
+        std::lock_guard<std::mutex> g(mu_);
+        return connection_;
+    }
+
+    bool supports_full_occlusion() override {
+        std::lock_guard<std::mutex> g(mu_);
+        return full_occlusion_locked();
+    }
+
+    std::shared_ptr<EvaluationControl> evaluation_control(const std::string& lane, const std::string& id) override {
+        if (!retention_) return {};
+        std::lock_guard<std::mutex> lock(retention_->mutex);
+        return retention_->evaluation_control ? retention_->evaluation_control("eval.own1." + lane, id) : nullptr;
+    }
+
     uint32_t send_control(const std::string& op, const std::string& name, const Json& value, uint32_t count,
                           std::string* err) override {
         return send_control_with_section(op, name, value, count, {}, nullptr, err);
     }
 
+    // A watch is mandatory for the paired path, including inline data_b64.
     uint32_t send_control_with_section(
         const std::string& op,
         const std::string& name,
@@ -405,10 +433,22 @@ public:
         const std::vector<int64_t>& section_shape,
         std::shared_ptr<const std::vector<uint8_t>> section_bytes,
         std::string* err) override {
+        Outgoing o;
         {
             std::lock_guard<std::mutex> g(mu_);
             const ControlAccess a = access_locked();
             const Json* method = op == CALIPER_NET_OP_INTERPRET ? value.find("method") : nullptr;
+            o.connection = connection_;
+            const auto* params = method && method->as_string() == "run.eval" ? value.find("params") : nullptr;
+            if (params && full_occlusion(*params)) {
+                const auto* id = params->find("eval_id");
+                const auto* key = params->find("key");
+                if (!full_occlusion_locked() || !id || id->as_string().empty() || !key || !key->is_string()) {
+                    if (err) *err = kUnsupportedOcclusion;
+                    return 0;
+                }
+                o.eval_id = id->as_string();
+            }
             const bool read = method && method->is_string() &&
                 (method->as_string().rfind("feature.", 0) == 0 ||
                  method->as_string() == "trace.read" || method->as_string() == "trace.status" ||
@@ -431,7 +471,17 @@ public:
                 return 0;
             }
         }
-        Outgoing o;
+        std::shared_ptr<EvaluationControl> watch;
+        if (!o.eval_id.empty()) {
+            const auto& key = value.find("params")->find("key")->as_string();
+            o.eval_view = "eval.own1." + key;
+            watch = evaluation_control(key, o.eval_id);
+            if (!watch || !watch->can_issue(o.connection)) {
+                if (err) *err = "The evaluation is no longer active.";
+                return 0;
+            }
+            o.watch = watch;
+        }
         o.kind = Outgoing::Kind::Control;
         o.control.request_id = next_control_id_++;
         if (o.control.request_id == 0) o.control.request_id = next_control_id_++;
@@ -462,11 +512,23 @@ public:
             o.control.eval_section_owner.reset();
         }
         const uint32_t id = o.control.request_id;
-        if (!enqueue(std::move(o))) {
-            if (err) *err = "too many controls wait to be sent";
-            return 0;
-        }
-        return id;
+        if (watch) {
+            // Reserve before the network thread can observe the request.
+            if (!watch->can_issue(o.connection)) {
+                if (err) *err = "The evaluation is no longer active.";
+                return 0;
+            }
+            std::lock_guard<std::mutex> g(mu_);
+            if (o.connection != connection_ || !full_occlusion_locked() || reservations_.size() >= kMaxInterpretations) {
+                if (err) *err = !full_occlusion_locked() ? kUnsupportedOcclusion : "The evaluation cannot be sent.";
+                return 0;
+            }
+            reservations_.emplace(id, Reservation{o.connection, o.eval_id, watch});
+            if (enqueue(std::move(o))) return id;
+            reservations_.erase(id);
+        } else if (enqueue(std::move(o))) return id;
+        if (err) *err = "too many controls wait to be sent";
+        return 0;
     }
 
     // ---- 3.2 draft: GPU programs (frame thread) ----------------------------------------------
@@ -589,6 +651,9 @@ public:
     std::vector<ControlReply> take_control_replies() override {
         std::lock_guard<std::mutex> g(mu_);
         std::vector<ControlReply> out(replies_.begin(), replies_.end());
+        for (const auto& r : out)
+            if (r.reserved) reservations_.erase(r.request_id);
+        terminal_count_ = 0;
         replies_.clear();
         return out;
     }
@@ -708,6 +773,48 @@ private:
         return true;
     }
 
+    bool full_occlusion_locked() const CALIPER_REQUIRES(mu_) {
+        return connection_ && connected_ && attached_ && !ended_ && server_occlusion_ &&
+               has_cap(session_caps_, CALIPER_NET_CAP_INTERPRETATION) &&
+               has_cap(session_caps_, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+    }
+
+    bool notify_evaluation(const EvaluationEvent& event) {
+        if (!retention_) return true;
+        std::lock_guard<std::mutex> lock(retention_->mutex);
+        return !retention_->evaluation || retention_->evaluation(event);
+    }
+
+    void publish_connection() {
+        EvaluationEvent event{EvaluationEvent::Connection, 0, {}};
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            event.connection = connection_;
+            event.supported = full_occlusion_locked();
+        }
+        notify_evaluation(event);
+    }
+
+    // Network thread. No lookup or subscription state can cross an attachment,
+    // even when the next connection advertises identical session metadata.
+    void retire_connection() {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            attached_ = false;
+        }
+        end_controls();
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            connection_ = 0;
+        }
+        publish_connection();
+        by_sub_.clear();
+        for (const auto& v : views_snapshot()) {
+            v->subscribed = v->refused = v->broken = false;
+            v->subscribe_request = 0;
+        }
+    }
+
     // Who may control (wire protocol 3.1, "Who may control").
     ControlAccess access_locked() const CALIPER_REQUIRES(mu_) {
         if (failed_ || !connected_ || !attached_) return {false, "not attached to a session"};
@@ -720,10 +827,65 @@ private:
     }
 
     void push_reply(ControlReply r) {
-        std::lock_guard<std::mutex> g(mu_);
-        r.controls_version = controls_.version;
-        if (replies_.size() >= kMaxReplies) replies_.pop_front();
-        replies_.push_back(std::move(r));
+        std::shared_ptr<EvaluationControl> watch;
+        bool success = false;
+        std::string message;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (!r.connection) r.connection = connection_;
+            r.controls_version = controls_.version;
+            const auto it = reservations_.find(r.request_id);
+            if (it != reservations_.end()) {
+                auto& slot = it->second;
+                if (slot.connection != r.connection || slot.terminal) return;
+                const auto* id = r.result.find("eval_id");
+                if ((!r.op.empty() && r.op != CALIPER_NET_OP_INTERPRET) ||
+                    (r.status == CALIPER_NET_STATUS_OK && (!id || id->as_string() != slot.id))) {
+                    r.op = CALIPER_NET_OP_INTERPRET;
+                    r.status = CALIPER_NET_STATUS_ERROR;
+                    r.error_code = CALIPER_NET_ERR_BAD_REQUEST;
+                    r.error_message = "The control reply does not match the evaluation.";
+                }
+                if (r.status != CALIPER_NET_STATUS_QUEUED) {
+                    r.reserved = slot.terminal = true;
+                    ++terminal_count_;
+                    watch = slot.watch.lock();
+                    success = r.status == CALIPER_NET_STATUS_OK;
+                    message = r.error_message;
+                }
+            }
+            // Preserve receive order. Only ordinary traffic competes for
+            // kMaxReplies. A watched terminal owns its reserved entry.
+            if (!r.reserved && replies_.size() >= kMaxReplies + terminal_count_) {
+                const auto oldest = std::find_if(replies_.begin(), replies_.end(),
+                                                 [](const auto& item) { return !item.reserved; });
+                replies_.erase(oldest);
+            }
+            replies_.push_back(std::move(r));
+        }
+        if (watch) watch->finish(success, message);
+    }
+
+    void end_controls() {
+        ControlReply closed;
+        closed.op = CALIPER_NET_OP_INTERPRET;
+        closed.status = CALIPER_NET_STATUS_ERROR;
+        closed.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
+        closed.error_message = "The run connection closed.";
+        std::vector<uint32_t> ids;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            closed.connection = connection_;
+            if (!closed.connection) return;
+            for (const auto& item : reservations_)
+                if (item.second.connection == connection_ && !item.second.terminal) ids.push_back(item.first);
+        }
+        for (const auto id : ids) {
+            closed.request_id = id;
+            push_reply(closed);
+        }
+        closed.request_id = 0;
+        push_reply(std::move(closed));
     }
 
     // ---- frame thread helpers ------------------------------------------------------------------
@@ -850,6 +1012,7 @@ private:
         while (!stop_) {
             bool attached_this_time = false;
             const bool final = run_connection(&attached_this_time);
+            retire_connection();
             if (stop_ || final) break;
             if (attached_this_time) backoff = kBackoffFirstMs;
             // Wait before the next attempt; wake() (the destructor) ends the wait.
@@ -870,8 +1033,8 @@ private:
         attach_sent_ = false;
         ping_sent_ns_ = 0;
         session_id_.clear();
-        by_sub_.clear();
-        for (auto& v : views_snapshot()) v->subscribed = false;
+        sessions_.clear();
+        sessions_json_ = Json::array();
         if (!client_->connect(url_.ws_url, &err)) return fail_final("cannot connect to " + url_.display + ": " + err);
         bool open = false;
         uint64_t hello_ms = 0, next_ping_ms = 0;
@@ -889,6 +1052,11 @@ private:
                                           CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                                           CALIPER_NET_CAP_TIMELINES, CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_SCENE_PIECES,
                                           CALIPER_NET_CAP_FINISHED_RUNS};
+                        if (retention_) {
+                            std::lock_guard<std::mutex> lock(retention_->mutex);
+                            if (retention_->evaluation && retention_->evaluation_control)
+                                h.capabilities.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+                        }
                         if (caliper_audio::enabled()) h.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
                         Json sw = Json::object();
                         sw.set("name", "caliper-app");
@@ -971,12 +1139,6 @@ private:
             attached_ = false;
             rtt_ms_.reset();
         }
-        ControlReply closed;
-        closed.op = CALIPER_NET_OP_INTERPRET;
-        closed.status = CALIPER_NET_STATUS_ERROR;
-        closed.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
-        closed.error_message = "The run connection closed.";
-        push_reply(std::move(closed));
         if (stop_) return true;
         if (e.http_status == 403)
             return fail_final("the server refused the connection (HTTP 403): the session token is wrong, or it "
@@ -1035,6 +1197,25 @@ private:
             return;
         }
         if (r.status == wire::DecodeResult::Status::BadMessage) {
+            if (r.type == CALIPER_NET_MSG_SNAPSHOT || r.type == CALIPER_NET_MSG_VIEW_REPLY) {
+                const auto& f = r.frame;
+                uint64_t sub = 0, seq = 0, request = 0;
+                const auto* number = f.meta.find("sub");
+                const auto* name = f.meta.find("view");
+                if (number && number->get_u64(&sub) && sub <= UINT32_MAX && name && name->is_string() &&
+                    single_evaluation(name->as_string())) {
+                    const auto it = by_sub_.find(static_cast<uint32_t>(sub));
+                    if (it != by_sub_.end() && name->as_string() == it->second->name) {
+                        if (r.type == CALIPER_NET_MSG_SNAPSHOT) {
+                            if (const auto* n = f.meta.find("seq")) n->get_u64(&seq);
+                            evaluation_packet(*it->second, seq, f.section("data"), nullptr);
+                        } else if (const auto* id = f.meta.find("request_id"); it->second->subscribe_request &&
+                                   id && id->get_u64(&request) && request == it->second->subscribe_request) {
+                            end_subscription(*it->second, false);
+                        }
+                    }
+                }
+            }
             if (r.type == CALIPER_NET_MSG_CONTROL_REPLY) {
                 ControlReply reply;
                 const auto* op = r.frame.meta.find("op");
@@ -1046,9 +1227,9 @@ private:
                 reply.status = CALIPER_NET_STATUS_ERROR;
                 reply.error_code = CALIPER_NET_ERR_BAD_REQUEST;
                 reply.error_message = "The producer sent an invalid control reply. Check its protocol version.";
-                if ((!identified && reply.op == CALIPER_NET_OP_INTERPRET) ||
-                    (identified && request != 0))
-                    push_reply(std::move(reply));
+                if (identified && request != 0) push_reply(std::move(reply));
+                else if (supports_full_occlusion()) protocol_error("unidentified control reply");
+                else if (reply.op == CALIPER_NET_OP_INTERPRET) push_reply(std::move(reply));
             }
             wire::Error e;
             e.code = r.error_code;
@@ -1213,6 +1394,10 @@ private:
         if (wire::Identity::parse(w.session, &id)) remember_identity(id);
         std::lock_guard<std::mutex> g(mu_);
         server_controls_ = has_cap(w.capabilities, CALIPER_NET_CAP_CONTROLS);
+        server_occlusion_ = has_cap(w.capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) &&
+                            has_cap(w.capabilities, CALIPER_NET_CAP_INTERPRETATION);
+        producer_caps_.clear();
+        if (w.role == CALIPER_NET_ROLE_PRODUCER) producer_caps_ = w.capabilities;
         server_selection_ = has_cap(w.capabilities, CALIPER_NET_CAP_SELECTION);
         server_programs_ = has_cap(w.capabilities, CALIPER_NET_CAP_PROGRAMS);
         server_resources_ = has_cap(w.capabilities, CALIPER_NET_CAP_RESOURCES);
@@ -1223,7 +1408,7 @@ private:
         welcome_control_ = w.control.value_or(false);
         // A server that is itself the producer (caliper.serve()) names its own
         // capabilities; a hub's session list names the session's.
-        if (w.role == CALIPER_NET_ROLE_PRODUCER) session_caps_ = w.capabilities;
+        session_caps_ = producer_caps_;
     }
 
     // ---- 3.1 (network thread) --------------------------------------------------------------
@@ -1243,6 +1428,10 @@ private:
     }
 
     void on_control_reply(const wire::ControlReply& r) {
+        if (!r.request_id && r.op == CALIPER_NET_OP_INTERPRET && supports_full_occlusion()) {
+            protocol_error("unidentified control reply");
+            return;
+        }
         ControlReply out;
         out.request_id = r.request_id;
         out.op = r.op;
@@ -1297,21 +1486,41 @@ private:
         for (Outgoing& o : out) {
             switch (o.kind) {
                 case Outgoing::Kind::Control: {
-                    if (!ready) {
-                        ControlReply r;
-                        r.request_id = o.control.request_id;
-                        r.op = o.control.op;
-                        r.status = CALIPER_NET_STATUS_ERROR;
-                        r.name = o.control.name.value_or("");
-                        r.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
-                        r.error_message = "the stream is not attached to a session";
-                        push_reply(std::move(r));
+                    const auto watch = o.watch.lock();
+                    const bool current = ready && o.connection == control_connection();
+                    const bool supported = o.eval_id.empty() || supports_full_occlusion();
+                    bool issue = current && supported;
+                    if (issue && !o.eval_id.empty()) {
+                        issue = watch && watch->can_issue(o.connection);
+                        if (issue) {
+                            // A broken replay gets one fresh subscription on
+                            // explicit demand. A refused descriptor stays shut.
+                            for (const auto& view : views_snapshot()) {
+                                if (view->name != o.eval_view || !view->broken) continue;
+                                issue = send(wire::Unsubscribe{view->sub});
+                                if (issue) subscribe(view);
+                                break;
+                            }
+                        }
+                    }
+                    const auto start = issue && watch && caliper_load::file ? caliper_load::now() : 0;
+                    const auto transmit = [&] {
+                        return o.encoded_control ? client_->send(std::move(o.encoded_control)) : send(o.control);
+                    };
+                    if (issue && (watch ? watch->issue(o.connection, o.control.request_id, transmit) : transmit())) {
+                        if (start) caliper_load::record("pen.send", o.eval_id, start, caliper_load::now());
                         break;
                     }
-                    if (o.encoded_control)
-                        client_->send(std::move(o.encoded_control));
-                    else
-                        send(o.control);
+                    ControlReply r;
+                    r.connection = o.connection;
+                    r.request_id = o.control.request_id;
+                    r.op = o.control.op;
+                    r.status = CALIPER_NET_STATUS_ERROR;
+                    r.name = o.control.name.value_or("");
+                    r.error_code = supported ? CALIPER_NET_ERR_NOT_ATTACHED : caliper_codes::kProgramResourcesUnavailable;
+                    r.error_message = !supported ? kUnsupportedOcclusion :
+                        (current ? "The control could not be sent." : "The stream is not attached to a session.");
+                    push_reply(std::move(r));
                     break;
                 }
                 case Outgoing::Kind::Program: {   // 3.2 draft
@@ -1465,18 +1674,20 @@ private:
     // The attached session's capabilities, from a hub's session list.
     void note_session_caps() {
         if (session_id_.empty()) return;
+        auto caps = producer_caps_;
         for (const Json& e : sessions_json_.items()) {
             const Json* id = e.find("id");
             if (!id || !id->is_string() || id->as_string() != session_id_) continue;
             // An entry without the key keeps what WELCOME said (a producer's own).
             const Json* c = e.find("capabilities");
             if (!c || !c->is_array()) continue;
-            std::vector<std::string> caps;
+            caps.clear();
             for (const Json& x : c->items())
                 if (x.is_string()) caps.push_back(x.as_string());
-            std::lock_guard<std::mutex> g(mu_);
-            session_caps_ = std::move(caps);
+            break;
         }
+        std::lock_guard<std::mutex> g(mu_);
+        session_caps_ = std::move(caps);
     }
 
     void remember_identity(const wire::Identity& id) {
@@ -1494,16 +1705,27 @@ private:
                 std::lock_guard<std::mutex> g(mu_);
                 ended_ = true;
             }
-            ControlReply closed;
-            closed.op = CALIPER_NET_OP_INTERPRET;
-            closed.status = CALIPER_NET_STATUS_ERROR;
-            closed.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
-            closed.error_message = "The session has ended.";
-            push_reply(std::move(closed));
+            end_controls();
+            publish_connection();
         }
     }
 
     void on_error(const wire::Error& e) {
+        if (e.sub && e.view && single_evaluation(*e.view) && (!e.session || *e.session == session_id_) &&
+            (e.in_reply_to == CALIPER_NET_MSG_SNAPSHOT || e.in_reply_to == CALIPER_NET_MSG_SUBSCRIBE)) {
+            const auto it = by_sub_.find(*e.sub);
+            if (it == by_sub_.end() || it->second->name != *e.view) return;
+            const bool refusal = e.in_reply_to == CALIPER_NET_MSG_SUBSCRIBE;
+            if (refusal && (!it->second->subscribe_request || (e.request_id && *e.request_id != it->second->subscribe_request)))
+                return;
+            end_subscription(*it->second, refusal);
+            return;
+        }
+        if (e.in_reply_to == CALIPER_NET_MSG_CONTROL && (!e.request_id || !*e.request_id) &&
+            !e.sub && !e.view && !e.session && supports_full_occlusion()) {
+            protocol_error("unidentified control error");
+            return;
+        }
         if (e.in_reply_to && *e.in_reply_to == CALIPER_NET_MSG_CONTROL && e.request_id &&
             !e.sub && !e.view && !e.session) {
             ControlReply r;
@@ -1564,6 +1786,8 @@ private:
             ended_ = x.state == CALIPER_NET_SESSION_ENDED;
         }
         note_session_caps();
+        if (control_connection() && !producer_alive()) end_controls();
+        publish_connection();
     }
 
     // A viewer drops its controls and selections when VIEWS names another
@@ -1590,13 +1814,17 @@ private:
         timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE && name &&
                             name->is_string() && name->as_string() == "step";
         if (!v.session) {   // detached: the views keep their last pixels
+            retire_connection();
             session_id_.clear();
             forget_session_state();
             std::lock_guard<std::mutex> g(mu_);
             attached_ = false;
             return;
         }
-        if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
+        if (!views_session_.empty() && views_session_ != *v.session) {
+            retire_connection();
+            forget_session_state();
+        }
         session_id_ = *v.session;
         const auto probe_rows = probe_history_offer_rows(v, timelines_listed_);
         std::map<std::string, std::uint64_t> series_ids;
@@ -1644,6 +1872,11 @@ private:
             next.push_back(keep);
         }
         probe_offer_ids_ = std::move(probe_ids);
+        for (const auto& view : old) {
+            if (!single_evaluation(view->name) || std::find(next.begin(), next.end(), view) != next.end()) continue;
+            route_event(*view, EvaluationEvent::Removed);
+            if (view->subscribed) send(wire::Unsubscribe{view->sub});
+        }
         // Ignore messages in flight for views that ended or that we subscribed again.
         for (auto it = by_sub_.begin(); it != by_sub_.end();) {
             const bool still = std::find(next.begin(), next.end(), it->second) != next.end();
@@ -1675,27 +1908,62 @@ private:
                 program_fresh_ = false;
                 program_session_ = session_id_;
             }
+            if (!connection_) connection_ = ++g_control_connections;
             attached_ = true;
             ever_attached_ = true;
             ended_ = !live;
             problem_.clear();
             cv_.notify_all();
         }
+        publish_connection();
         for (const auto& view : next) {
-            if (view->subscribed || view->stopped) continue;
-            view->sub = next_sub_++;
-            view->subscribed = true;
-            view->last_producer_seq = 0;
-            by_sub_[view->sub] = view;
-            wire::Subscribe s;
-            s.sub = view->sub;
-            s.view = view->name;
-            s.request_id = next_request_++;
-            send(s);
+            if (view->subscribed || view->stopped || view->refused || view->broken) continue;
+            subscribe(view);
         }
     }
 
+    void route_event(const NetView& v, EvaluationEvent::Kind kind) {
+        notify_evaluation({kind, control_connection(), v.name, v.key, v.sub});
+    }
+
+    void end_subscription(NetView& v, bool refused) {
+        route_event(v, refused ? EvaluationEvent::Refused : EvaluationEvent::Broken);
+        v.subscribed = false;
+        v.subscribe_request = 0;
+        v.refused = refused;
+        v.broken = !refused;
+        by_sub_.erase(v.sub);
+    }
+
+    void subscribe(const std::shared_ptr<NetView>& view) {
+        view->sub = next_sub_++;
+        view->subscribed = true;
+        view->broken = false;
+        view->last_producer_seq = 0;
+        by_sub_[view->sub] = view;
+        wire::Subscribe s;
+        s.sub = view->sub;
+        s.view = view->name;
+        s.request_id = next_request_++;
+        if (single_evaluation(s.view)) {
+            view->subscribe_request = s.request_id;
+            route_event(*view, EvaluationEvent::Pending);
+        }
+        if (!send(s) && single_evaluation(s.view)) end_subscription(*view, false);
+    }
+
     void on_view_reply(const wire::ViewReply& r) {
+        const auto found = by_sub_.find(r.sub);
+        if (found != by_sub_.end() && single_evaluation(found->second->name)) {
+            auto& v = *found->second;
+            if (r.view != v.name || !v.subscribe_request || r.request_id != v.subscribe_request) return;
+            if (!r.error.is_null()) {
+                end_subscription(v, true);
+                return;
+            }
+            v.subscribe_request = 0;
+            route_event(v, EvaluationEvent::Open);
+        } else if (single_evaluation(r.view)) return;
         if (r.error.is_null()) {
             const auto it = by_sub_.find(r.sub);
             if (it != by_sub_.end()) {
@@ -1720,10 +1988,36 @@ private:
         send(e);
     }
 
+    void evaluation_packet(NetView& v, uint64_t seq, const wire::Section* data, const Snapshot* snapshot) {
+        if (!retention_ || !single_evaluation(v.name)) return;
+        EvaluationEvent event{EvaluationEvent::Packet, control_connection(), v.name, v.key, v.sub};
+        event.seq = seq;
+        event.data = data;
+        event.snapshot = snapshot;
+        bool identified = true;
+        {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->evaluation) identified = retention_->evaluation(event);
+            else if (snapshot && snapshot->step != INT64_MIN && retention_->snapshot)
+                retention_->snapshot(v.name, *snapshot);
+        }
+        if (!identified) end_subscription(v, false);
+    }
+
     void on_snapshot(const wire::Snapshot& s) {
         const auto it = by_sub_.find(s.sub);
         if (it == by_sub_.end()) return;   // ended, or another subscription's late snapshot
         NetView& v = *it->second;
+        const bool owned = single_evaluation(v.name);
+        if (owned) {
+            if (s.view != v.name) return;
+            if (v.kind != CALIPER_NET_KIND_HEATMAP || s.kind != v.kind ||
+                !s.data.is(CALIPER_NET_DTYPE_F32, 2) || s.data.shape[0] <= 0 || s.data.shape[1] <= 0 ||
+                (s.aux && s.aux->encoding != CALIPER_NET_ENCODING_RAW)) {
+                evaluation_packet(v, s.seq, &s.data, nullptr);
+                return;
+            }
+        }
         if (s.kind != (int64_t)v.kind || s.kind == CALIPER_NET_KIND_SERIES) {
             set_problem("view '" + v.name + "': a snapshot of kind " + std::to_string(s.kind) +
                         " for a view of kind " + std::to_string(v.kind));
@@ -1798,9 +2092,12 @@ private:
         if (slot.cap < need) {
             const uint64_t cap = align_up(need, kSlotGrain);
             if (!slot.buf.allocate(device_, cap)) {
-                std::lock_guard<std::mutex> g(mu_);
-                v.last_loss = SnapshotLoss{s.sub, s.seq};
-                problem_ = "view '" + v.name + "': no memory for a " + std::to_string(cap) + "-byte slot";
+                {
+                    std::lock_guard<std::mutex> g(mu_);
+                    v.last_loss = SnapshotLoss{s.sub, s.seq};
+                    problem_ = "view '" + v.name + "': no memory for a " + std::to_string(cap) + "-byte slot";
+                }
+                if (owned) evaluation_packet(v, s.seq, &s.data, nullptr);
                 return;
             }
             slot.cap = cap;
@@ -1827,8 +2124,8 @@ private:
         for (size_t i = 0; i < kStatsFloats; ++i) stats[i] = i < s.stats.size() ? (float)s.stats[i] : NAN;
 
         slot.map = payload_map(s.axes, s.tile);
-        if (retention_ && m.step != INT64_MIN) {
-            Snapshot snapshot;
+        Snapshot snapshot;
+        if (retention_ && (owned || m.step != INT64_MIN)) {
             snapshot.host_base = base;
             snapshot.kind = m.kind;
             snapshot.dtype = m.dtype;
@@ -1838,8 +2135,10 @@ private:
             snapshot.sample_rate = m.sample_rate;
             snapshot.map = &slot.map;
             snapshot.copied_bytes = payload;
-            std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->snapshot) retention_->snapshot(v.name, snapshot);
+            if (!owned) {
+                std::lock_guard<std::mutex> lock(retention_->mutex);
+                if (retention_->snapshot) retention_->snapshot(v.name, snapshot);
+            }
         }
         v.shown_data_view = s.data_view;
         v.shown_axes = s.axes;
@@ -1853,6 +2152,7 @@ private:
             slot.meta = m;
             v.published = idx;
         }
+        if (owned) evaluation_packet(v, s.seq, &s.data, &snapshot);
         if (caliper_load::file)
             caliper_load::record("source.transfer", v.name, s.stamp_ns, caliper_load::now(), m.step == INT64_MIN ? -1 : m.step);
     }
@@ -1933,6 +2233,9 @@ private:
     bool server_controls_ CALIPER_GUARDED_BY(mu_) = false, welcome_control_ CALIPER_GUARDED_BY(mu_) = false,
          have_controls_ CALIPER_GUARDED_BY(mu_) = false, controls_points_fresh_ CALIPER_GUARDED_BY(mu_) = false;
     bool server_selection_ = false;   // network thread only after WELCOME
+    uint64_t connection_ CALIPER_GUARDED_BY(mu_) = 0;
+    bool server_occlusion_ CALIPER_GUARDED_BY(mu_) = false;
+    std::vector<std::string> producer_caps_;  // network thread, fallback for a direct producer
     std::vector<std::string> session_caps_ CALIPER_GUARDED_BY(mu_);
     // 3.2 draft, GPU programs; guarded by mu_.
     bool server_programs_ CALIPER_GUARDED_BY(mu_) = false, program_fresh_ CALIPER_GUARDED_BY(mu_) = false;
@@ -1948,6 +2251,14 @@ private:
     ScenePieceInbox scene_inbox_;           // scene programs' versions until their update (network thread)
     std::atomic<uint64_t> resource_parts_refused_{0};
     Controls controls_ CALIPER_GUARDED_BY(mu_);
+    struct Reservation {
+        uint64_t connection;
+        std::string id;
+        std::weak_ptr<EvaluationControl> watch;
+        bool terminal = false;
+    };
+    std::map<uint32_t, Reservation> reservations_ CALIPER_GUARDED_BY(mu_);
+    size_t terminal_count_ CALIPER_GUARDED_BY(mu_) = 0;
     std::deque<ControlReply> replies_ CALIPER_GUARDED_BY(mu_);
     std::map<std::string, LinkedSelection> selections_ CALIPER_GUARDED_BY(mu_);
     uint64_t sel_version_ CALIPER_GUARDED_BY(mu_) = 0;

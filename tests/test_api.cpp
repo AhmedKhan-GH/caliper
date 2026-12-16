@@ -37,7 +37,6 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -53,6 +52,7 @@ using api_sock = SOCKET;
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
+#  include <poll.h>
 #  include <sys/socket.h>
 #  include <sys/time.h>
 #  include <unistd.h>
@@ -128,15 +128,19 @@ api_sock open_socket(uint16_t port) {
         api_close(fd);
         return (api_sock)-1;
     }
-    // Hang guard: bounds a stuck socket read, not a speed bar.
-#ifdef _WIN32
-    DWORD ms = 10000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
-#else
-    timeval tv{10, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-#endif
     return fd;
+}
+
+// True when a read on `fd` would not block: an answer, EOF or an error is there.
+bool sock_readable(api_sock fd) {
+    if (fd == (api_sock)-1) return true;   // a socket that did not open has no answer to wait for
+#ifdef _WIN32
+    WSAPOLLFD p{fd, POLLRDNORM, 0};
+    return ::WSAPoll(&p, 1, 0) > 0;
+#else
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, 0) > 0;
+#endif
 }
 
 std::string read_all(api_sock fd) {
@@ -180,9 +184,8 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
     caliper_net::Client c;
     if (!c.connect(url, why)) return false;
     bool open = false;
-    // Hang guard: stops a stuck handshake wait, not a speed bar.
-    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < end) {
+    // The wait ends with WELCOME, or with a close of the connection.
+    for (;;) {
         for (auto& e : c.poll(10)) {
             using T = caliper_net::Event::Type;
             if (e.type == T::Closed) {
@@ -208,8 +211,6 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
             }
         }
     }
-    *why = "no WELCOME within 10 s";
-    return false;
 }
 
 // A producer that streams one 8 x 8 heatmap view, "heat", into the app's hub:
@@ -217,7 +218,7 @@ bool viewer_handshake(const std::string& url, std::string* role, std::string* wh
 // subscription. Pumped from the test thread.
 struct TinyProducer {
     caliper_net::Client c;
-    bool open = false, welcomed = false;
+    bool open = false, welcomed = false, closed = false;
     int subscribes = 0;
     std::map<uint32_t, Json> subs;   // sub -> resolved data view
     uint64_t seq = 0;
@@ -242,6 +243,7 @@ struct TinyProducer {
                 h.session = wire::Identity{"tiny-producer", "tiny.py", 7, 1}.to_json();
                 send(h);
             }
+            if (e.type == T::Closed) closed = true;
             if (e.type != T::Message) continue;
             wire::Message m;
             if (!wire::decode(e.data.data(), e.data.size(), &m).ok()) continue;
@@ -545,11 +547,10 @@ TEST_CASE("api: a call the frame thread does not answer times out, and waiting c
     const auto sent = std::chrono::steady_clock::now();
     ::send(a, get.data(), (int)get.size(), 0);
     ::send(b, get.data(), (int)get.size(), 0);
-    // Hang guard: stops a stuck wait, not a speed bar.
-    const auto t0 = std::chrono::steady_clock::now();
-    while (app.server->stats().pending < 2 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
+    // Wait until the server holds both calls. An answer or a close before that ends the wait.
+    while (app.server->stats().pending < 2 && !sock_readable(a) && !sock_readable(b))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(app.server->stats().pending == 2);
+    REQUIRE_MESSAGE(app.server->stats().pending == 2, "a call was answered or closed before both were held");
     Response busy = http(port, "GET", "/v0/instruments", bearer());
     CHECK(busy.status == 503);
     CHECK(busy.headers["retry-after"] == "1");
@@ -579,11 +580,10 @@ TEST_CASE("api: stopping answers the calls still waiting with 503") {
     const api_sock a = open_socket(port);
     const std::string get = "GET /v0/capture.png?token=" + kToken + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n\r\n";
     ::send(a, get.data(), (int)get.size(), 0);
-    // Hang guard: stops a stuck wait, not a speed bar.
-    const auto t0 = std::chrono::steady_clock::now();
-    while (app->server->stats().pending < 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
+    // Wait until the server holds the call. An answer or a close before that ends the wait.
+    while (app->server->stats().pending < 1 && !sock_readable(a))
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(app->server->stats().pending == 1);
+    REQUIRE_MESSAGE(app->server->stats().pending == 1, "the call was answered or closed before the stop");
     app.reset();
     const Response r = parse_response(read_all(a));
     api_close(a);
@@ -687,14 +687,13 @@ api_sock send_command(uint16_t port, const std::string& name, const std::string&
     return fd;
 }
 
-// Hang guard: stops a stuck test, not a speed bar.
-bool wait_for(const std::function<bool()>& done, int ms = 3000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    while (std::chrono::steady_clock::now() < end) {
+// Waits until `done` holds. False when `dead` holds first: the event can then no longer come.
+bool wait_until(const std::function<bool()>& done, const std::function<bool()>& dead) {
+    for (;;) {
         if (done()) return true;
+        if (dead()) return done();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    return done();
 }
 
 }  // namespace
@@ -1218,7 +1217,8 @@ TEST_CASE("api: a command of a browser session that ended while it waited for th
                           "\r\nAuthorization: Bearer " + s.token + "\r\nContent-Type: application/json\r\nContent-Length: " +
                           std::to_string(body.size()) + "\r\n\r\n" + body;
     ::send(fd, r.data(), (int)r.size(), 0);
-    REQUIRE(wait_for([&] { return app.server->stats().pending == 1; }, 10000));
+    REQUIRE_MESSAGE(wait_until([&] { return app.server->stats().pending == 1; }, [&] { return sock_readable(fd); }),
+                    "the call was answered or closed before the server held it");
     app.server->end_session("the page came back to the app");
     app.frames_on.store(true);
     const Response late = parse_response(read_all(fd));
@@ -1412,7 +1412,9 @@ TEST_CASE("api: a held command blocks neither the stream nor API v0, and held co
 
     const api_sock a = send_command(port, "loader.delete", "{\"id\":\"x\"}", "X-Caliper-Origin: mcp\r\n");
     const api_sock b = send_command(port, "loader.delete", "{\"id\":\"y\"}", "X-Caliper-Origin: agent\r\n");
-    REQUIRE(wait_for([&] { return app.server->stats().commands_held == 2; }));
+    REQUIRE_MESSAGE(wait_until([&] { return app.server->stats().commands_held == 2; },
+                               [&] { return sock_readable(a) || sock_readable(b); }),
+                    "a command was answered or closed before both were held");
     // Everything else is served meanwhile.
     CHECK(http(port, "GET", "/v0/info", bearer()).status == 200);
     CHECK(http(port, "GET", "/v0/instruments", bearer()).status == 200);
@@ -1466,7 +1468,8 @@ TEST_CASE("api: a command waits for the frame thread like every call, and stoppi
     // Taken and held past frame_timeout_ms; the server's stop answers it with 503.
     app->frames_on.store(true);
     const api_sock a = send_command(port, "loader.delete", "{\"id\":\"x\"}", "X-Caliper-Origin: mcp\r\n");
-    REQUIRE(wait_for([&] { return app->server->stats().commands_held == 1; }));
+    REQUIRE_MESSAGE(wait_until([&] { return app->server->stats().commands_held == 1; }, [&] { return sock_readable(a); }),
+                    "the command was answered or closed before it was held");
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     CHECK(app->server->stats().commands_held == 1);
     app.reset();
@@ -1589,14 +1592,11 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                     {"shot", "--instruments", instruments, "--launch", "ai.caliperapp.hello-world", "--size", "640x400",
                      "--frames", "36000", "--out", out_png, "--api", "--api-port", "0", "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
-           p.text.find("shot cannot draw offscreen") == std::string::npos &&
-           std::chrono::steady_clock::now() < deadline && p.pid > 0) {
+           p.text.find("shot cannot draw offscreen") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     if (p.text.find("shot cannot draw offscreen") != std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
@@ -1712,24 +1712,27 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     if (const char* viewer = std::getenv("CALIPER_TEST_VIEWER_EXE"); viewer && *viewer) {
         TinyProducer prod;
         REQUIRE(prod.connect("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person));
-        const auto ready = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
-        while (!prod.welcomed && std::chrono::steady_clock::now() < ready) prod.pump(10);
+        while (!prod.welcomed && !prod.closed) prod.pump(10);
         REQUIRE(prod.welcomed);
+        // The viewer writes the heat view to its dump folder at each new update. After the first
+        // one, SIGTERM ends it gracefully, and it prints what it received.
+        const std::string dump = t.str("viewer-dump");
+        fs::create_directories(dump);
         Proc v;
         REQUIRE(v.start(viewer, {"--headless", "--url", "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person,
-                                 "--exit-after", "3", "--stats", "--data-dir", t.str("viewer-data")}, {}));
-        int code = -1;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);   // hang guard
-        while (std::chrono::steady_clock::now() < until) {
+                                 "--stats", "--data-dir", t.str("viewer-data"), "--dump-dir", dump}, {}));
+        const std::string heat = dump + "/heat.json";
+        while (!fs::exists(heat) && !v.exited() && !prod.closed) {
             prod.pump(5);
             v.read_some(0);
-            if (::waitpid(v.pid, &v.status, WNOHANG) == v.pid) {
-                v.pid = -1;
-                v.read_some(50);
-                code = WIFEXITED(v.status) ? WEXITSTATUS(v.status) : -1;
-                break;
-            }
         }
+        REQUIRE_MESSAGE(fs::exists(heat), v.text);
+        REQUIRE(v.stop());
+        while (!v.exited() && !prod.closed) {   // the producer serves the viewer until it ends
+            prod.pump(5);
+            v.read_some(0);
+        }
+        const int code = v.wait();
         CHECK_MESSAGE(code == 0, v.text);
         CHECK_MESSAGE(v.text.find("received session=tiny-producer ") != std::string::npos, v.text);
         const size_t at = v.text.find("received view=heat kind=heatmap updates=");
@@ -1741,7 +1744,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
             Proc b;
             REQUIRE(b.start(viewer, {"--headless", "--url", bad + person, "--exit-after", "3",
                                      "--data-dir", t.str("viewer-data")}, {}));
-            const int bad_code = b.wait(30000);   // hang guard
+            const int bad_code = b.wait();
             CHECK_MESSAGE(bad_code == 2, b.text);
             CHECK_MESSAGE(b.text.find(person) == std::string::npos, b.text);
             CHECK_MESSAGE(b.text.find(bad.substr(0, bad.find('?'))) != std::string::npos, b.text);
@@ -1758,9 +1761,8 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
 
     // SIGTERM ends the frames; the shot writes its image of the instrument it
     // shows and leaves neither the API file nor a listening socket.
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK(p.wait(15000) == 0);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK(p.wait() == 0);
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
     const std::string expected_shot_id = "ai.caliperapp.mnist";
 #else
@@ -1782,7 +1784,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
                      "--frames", "36000", "--out", t.str("refused.png"), "--api", "--api-port", "0",
                      "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data}));
-    CHECK(q.wait(60000) == 1);   // hang guard
+    CHECK(q.wait() == 1);
     CHECK_MESSAGE(q.text.find("chmod 600") != std::string::npos, q.text);
     CHECK(q.text.find(person) == std::string::npos);
     CHECK_FALSE(fs::exists(api_file));
@@ -1825,13 +1827,10 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
                           "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_THROWING_WHERE=frame"}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
-    while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
-           p.pid > 0) {
+    while (p.text.find("[api] Caliper API on ") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
@@ -1895,16 +1894,27 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     Response launched = http(port, "POST", "/v0/instruments/ai.caliperapp.hello-world/launch", bearer(token));
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(parse_json(launched.body).find("id")->as_string() == "ai.caliperapp.hello-world");
+    // Waits until `done` holds. The app ending (exit or closed output) ends the wait with a failure.
     auto poll_until = [&](const auto& done) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(30));  // hang guard
-        do {
+        for (;;) {
             if (done()) return true;
+            if (p.eof || p.exited()) {
+                p.read_some(0);
+                REQUIRE_MESSAGE(done(), p.text);
+                return true;
+            }
             p.read_some(20);
-        } while (std::chrono::steady_clock::now() < until);
-        return false;
+        }
     };
+    // Each wait follows a launch, so only PENDING, ACTIVE and CLOSING can still lead to the
+    // target. Any other status ends the wait, because the target can then no longer come.
     auto reaches = [&](const std::string& id, const std::string& status, std::string* reason = nullptr) {
-        return poll_until([&] { return status_of(id, reason) == status; });
+        return poll_until([&] {
+            const std::string now = status_of(id, reason);
+            REQUIRE_MESSAGE((now == status || now == "PENDING" || now == "ACTIVE" || now == "CLOSING"),
+                            id << " is " << now);
+            return now == status;
+        });
     };
     REQUIRE(reaches("ai.caliperapp.hello-world", "ACTIVE"));
     capture(&page);
@@ -1954,14 +1964,13 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE(status);
     REQUIRE(status->as_string() == "PENDING");
     REQUIRE(reaches(throwing, "ACTIVE"));
-    REQUIRE_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
+    REQUIRE_MESSAGE(p.read_until("The rebuilt instrument drew its first frame."), p.text);
 #endif
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
     // API file goes, nothing listens, no layout was written.
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK_FALSE(fs::exists(api_file));
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
     CHECK(open_socket(port) == (api_sock)-1);
@@ -2004,14 +2013,11 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
                  "CALIPER_WINDOW_SIZE=640x400"});
     fs::current_path(here);
     REQUIRE(started);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
-           p.text.find("[api] not started") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
-           p.pid > 0) {
+           p.text.find("[api] not started") == std::string::npos && !p.eof && !p.exited()) {
         p.read_some(20);
-        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
     }
-    p.read_some(50);
+    p.read_some(0);
     REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
@@ -2032,9 +2038,8 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
     const uint16_t port = (uint16_t)port64;
     CHECK(http(port, "GET", "/v0/info", bearer(person)).status == 200);   // the file's token is the session token
 
-    REQUIRE(p.pid > 0);
-    ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
+    REQUIRE(p.stop());   // the app still runs when the test stops it
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find(person) == std::string::npos);   // never in its standard output or error
 }
 #endif

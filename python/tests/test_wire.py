@@ -56,6 +56,7 @@ def _generator():
 
 
 GEN = _generator()
+FULL_OCCLUSION = json.loads((FIXTURES / "eval_full_occlude.json").read_text())
 VALID_30 = sorted(p.stem for p in FIXTURES.glob("*.bin"))
 VALID_31 = sorted(f"v3_1/{p.stem}" for p in (FIXTURES / "v3_1").glob("*.bin"))
 VALID = VALID_30 + VALID_31
@@ -82,6 +83,22 @@ def test_imports_no_torch_or_native():
 # ---------------------------------------------------------------------------
 # golden frames
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("case", FULL_OCCLUSION, ids=lambda case: case["name"])
+def test_full_occlusion_control(case):
+    request = case["request"]
+    meta = {"request_id": 1, "op": "interpret", "interpretation": request}
+    inbound = w.encode_frame(w.MsgType.CONTROL, meta)
+    control = w.Control(1, "interpret", interpretation=request)
+    if case["accepted"]:
+        assert w.decode(inbound).interpretation == request
+        assert w.decode(w.encode(control)).interpretation == request
+    else:
+        with pytest.raises(w.MessageError):
+            w.decode(inbound)
+        with pytest.raises(w.MessageError):
+            w.encode(control)
+
+
 def test_generator_reproduces_every_file():
     files = GEN.render()
     on_disk = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*")

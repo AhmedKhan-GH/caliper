@@ -86,16 +86,21 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
                      std::string(caliper_env::kCommandScript) + "=" + root + "/build.jsonl",
                      std::string(caliper_env::kCommandResults) + "=" + root + "/build-results.jsonl",
                      std::string(caliper_env::kTestApprovals) + "=" + decisions}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on "), p.text);
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv(caliper_env::kRequireGpu);
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
-        ::kill(p.pid, SIGTERM);
-        p.wait(30000);
+        p.stop();
+        p.wait();
         return;
     }
-    REQUIRE_MESSAGE(p.read_until("[session] script done: 6 commands, 0 failed", 60000), p.text);
+    // The script line ends with its counts. A failed command does not end the app, thus the test
+    // reads the whole line and then checks the counts.
+    REQUIRE_MESSAGE(p.read_until("[session] script done: "), p.text);
+    const size_t done_at = p.text.find("[session] script done: ");
+    while (p.text.find('\n', done_at) == std::string::npos && !p.eof && !p.exited()) p.read_some(20);
+    REQUIRE_MESSAGE(p.text.find("[session] script done: 6 commands, 0 failed") != std::string::npos, p.text);
 
     {
         McpChild child({"--api-file", data + "/api.json"}, {{caliper_env::kAgentOffline, "1"}});
@@ -103,7 +108,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         // a card waits.
         send_call(child, 2, "panel_create",
                   {{"id", "rows"}, {"primitive", "table"}, {"title", "Rows"}, {"bind", {{"rows", "t"}}}});
-        REQUIRE_MESSAGE(p.read_until("panel.create (mcp) waiting", 30000), p.text);
+        REQUIRE_MESSAGE(p.read_until("panel.create (mcp) waiting"), p.text);
         CHECK(child.next(500).is_null());   // still held
         // The open blueprint does not have the panel yet.
         const json before = child.call(3, "blueprint_get", json::object());
@@ -118,7 +123,7 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
         CHECK(created["result"]["isError"] == false);
         CHECK(created["result"]["structuredContent"]["id"] == "rows");
         CHECK(created["result"]["structuredContent"]["applied"] == true);
-        CHECK(p.read_until("panel.create (mcp) approved", 10000));
+        CHECK(p.read_until("panel.create (mcp) approved"));
         const json after = child.call(4, "blueprint_get", json::object());
         bool found = false;
         for (const json& panel : after.at("structuredContent").at("json").at("panel"))
@@ -127,19 +132,19 @@ TEST_CASE("approval cards: an outside agent's panel.create over MCP waits in the
 
         // A panel.patch, denied.
         send_call(child, 5, "panel_patch", {{"id", "curve"}, {"patch", {{"title", "Temperature in C"}}}});
-        REQUIRE_MESSAGE(p.read_until("panel.patch (mcp) waiting", 30000), p.text);
+        REQUIRE_MESSAGE(p.read_until("panel.patch (mcp) waiting"), p.text);
         decide(decisions, "deny panel.patch mcp");
         const json denied = child.await(5, 60000);
         INFO(denied.dump());
         REQUIRE(denied.contains("result"));
         CHECK(denied["result"]["isError"] == true);
         CHECK(denied["result"]["content"][0]["text"].get<std::string>().find("command.denied") != std::string::npos);
-        CHECK(p.read_until("panel.patch (mcp) denied", 10000));
+        CHECK(p.read_until("panel.patch (mcp) denied"));
         CHECK(child.finish().success());
     }
 
-    ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(30000) == 0, p.text);
+    p.stop();
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] command panel.create (mcp)") != std::string::npos);
     CHECK(p.text.find("[session] command panel.patch (mcp): command.denied") != std::string::npos);
 }

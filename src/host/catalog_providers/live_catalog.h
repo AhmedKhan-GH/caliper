@@ -55,6 +55,7 @@
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/intervene_commands.h>
 #include <caliper_builder/session/resolve.h>
 
 #include "live/probe_history_series.h"
@@ -74,7 +75,7 @@ struct CaliperCore;
 namespace caliper_builder {
 class EventSink;
 }  // namespace caliper_builder
-namespace caliper_live { class Attachment; struct Snapshot; }
+namespace caliper_live { class Attachment; struct Snapshot; struct Retention; }
 
 namespace caliper_host {
 
@@ -84,7 +85,8 @@ struct LivePublicationState {
     std::set<std::string> stopped_programs;
 };
 
-class LiveCatalog : public caliper_builder::CatalogProvider, public caliper_builder::CatalogDataSource {
+class LiveCatalog : public caliper_builder::CatalogProvider, public caliper_builder::CatalogDataSource,
+                    public caliper_builder::EvaluationSource {
 public:
     struct Options {
         std::uint64_t max_view_bytes = std::uint64_t(64) << 20;      // a larger payload is not copied
@@ -114,7 +116,12 @@ public:
     void update(const caliper_live::Attachment& attachment, bool starting_run = false,
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
-    void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    caliper_builder::TensorData retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // The retention sink shares this catalog's lifetime and closes before detach.
+    void connect_evaluations(caliper_live::Retention& sink, const std::string& run);
+    caliper_builder::EvaluationRoute route(const std::string& lane) const override;
+    std::shared_ptr<caliper_builder::EvaluationWatch> watch(const caliper_builder::CommandInvocation& inv) override;
+    bool admits(const caliper_builder::CommandInvocation& inv, const std::string& lane) const override;
     // The receive thread joins the stamped columns of one advertised probe
     // group. The frame thread closes the callbacks before it switches runs.
     void reset_probe();
@@ -324,6 +331,8 @@ private:
     };
     Probe probe_;
     void refresh_probe();  // Caller holds mutex_.
+    struct Evaluations;
+    std::shared_ptr<Evaluations> evaluations_;
     Options options_;
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
