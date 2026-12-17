@@ -161,6 +161,7 @@ void LaunchLog::reset(std::string_view device_backend) {
     };
     has_launch_ = false;
     first_step_arrived_ = false;
+    ended_ = false;
     content_bar_dismissed_ = false;
     details_open_ = false;
     first_launch_torch_ = false;
@@ -193,6 +194,23 @@ void LaunchLog::note_host_python_started(std::int64_t now_ns) {
     } else if (py.state == LaunchStageState::active && py.start_ns == 0) {
         py.start_ns = now_ns;
     }
+}
+
+void LaunchLog::note_launch_ended(std::int64_t now_ns, std::string_view detail) {
+    if (!has_launch_ || first_step_arrived_ || ended_) return;
+    for (auto& entry : stages_) {
+        if (entry.state != LaunchStageState::active) continue;
+        entry.state = LaunchStageState::failed;
+        entry.end_ns = std::max({entry.start_ns, entry.end_ns, now_ns});
+    }
+    auto& first = stage_mut(LaunchStageKey::first_step);
+    first.state = LaunchStageState::failed;
+    first.start_ns = now_ns;
+    first.end_ns = now_ns;
+    first.detail = std::string(detail);
+    launch_end_ns_ = std::max(launch_start_ns_, now_ns);
+    ended_ = true;
+    content_bar_dismissed_ = true;
 }
 
 void LaunchLog::close_active_earlier_stages(std::int64_t close_ns) {
@@ -232,6 +250,7 @@ void LaunchLog::toggle_details() {
 }
 
 void LaunchLog::note_first_step_received(std::int64_t step, std::int64_t now_ns) {
+    if (ended_) return;
     LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
     if (fs.state == LaunchStageState::done) {
         mark_first_step_arrived();
@@ -378,7 +397,7 @@ bool LaunchLog::ingest_tsv_line(std::string_view line) {
     }
     if (start_ns <= 0 || end_ns < start_ns) return false;
 
-    if (first_step_arrived_) {
+    if (first_step_arrived_ || ended_) {
         // Well-formed post-first-step M27 row (e.g. later WGSL compile/install/warmup during the run):
         // keep the completed launch record immutable while still reporting a valid 7-column TSV row.
         return true;
@@ -555,7 +574,7 @@ bool LaunchLog::ingest_tsv_line(std::string_view line) {
         return true;
     }
 
-    if (stage_name == "launch.first_step" || stage_name == "run.step" || stage_name == "run.first_publish") {
+    if (stage_name == "launch.first_step") {
         LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
         if (fs.state != LaunchStageState::done) {
             close_active_earlier_stages(start_ns);
@@ -680,7 +699,7 @@ bool LaunchLog::complete() const {
 }
 
 double LaunchLog::total_elapsed_seconds(std::int64_t now_ns) const {
-    if (complete()) {
+    if (complete() || ended_) {
         if (launch_start_ns_ > 0 && launch_end_ns_ >= launch_start_ns_) {
             return diff_ns_to_seconds(launch_end_ns_, launch_start_ns_);
         }
@@ -719,6 +738,9 @@ std::string LaunchLog::one_line_summary(std::int64_t now_ns) const {
     if (complete()) {
         return "First step ready" + std::string(kMiddleDot) +
                format_elapsed_seconds(total_elapsed_seconds(now_ns));
+    }
+    if (ended_) {
+        return "Launch ended" + std::string(kMiddleDot) + format_elapsed_seconds(total_elapsed_seconds(now_ns));
     }
 
     if (first_launch_scan_active()) {

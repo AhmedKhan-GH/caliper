@@ -47,6 +47,7 @@ public:
     void reset(std::string_view device_backend = "MPS");
     void note_launch_started(std::int64_t start_ns, std::string_view device_backend = "MPS");
     void note_host_python_started(std::int64_t now_ns);
+    void note_launch_ended(std::int64_t now_ns, std::string_view detail);
     void note_first_step_received(std::int64_t step, std::int64_t now_ns);
     void note_first_step_arrived(std::int64_t now_ns, std::int64_t step = -1);
     void set_gpu_program_counts(int installed, int total, std::int64_t now_ns = 0);
@@ -67,6 +68,7 @@ public:
 
     bool has_launch() const { return has_launch_; }
     bool first_step_arrived() const { return first_step_arrived_; }
+    bool ended() const { return ended_; }
     bool content_bar_dismissed() const { return content_bar_dismissed_; }
     bool should_show_content_bar() const { return has_launch_ && !content_bar_dismissed_; }
     bool should_show_details_dropdown() const { return has_launch_ && details_open_; }
@@ -88,6 +90,7 @@ private:
     std::array<LaunchStageEntry, kStageCount> stages_;
     bool has_launch_ = false;
     bool first_step_arrived_ = false;
+    bool ended_ = false;
     bool content_bar_dismissed_ = false;
     bool details_open_ = false;
     bool first_launch_torch_ = false;

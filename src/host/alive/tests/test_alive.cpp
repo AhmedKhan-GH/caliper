@@ -2004,13 +2004,13 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
     CHECK(poll_log.one_line_summary(14'950'000'000LL) ==
           "macOS is verifying PyTorch (first launch only) \xC2\xB7 4.8 s");
 
-    // Append M27 run.warmup, run.compile, run.install, run.step.
+    // Append the remaining launch stages through the first checkpoint.
     append_bytes(poll_file,
                  "launch.torch_import\tfirst_launch=1\t10150000000\t14950000000\t-1\t100\t1\n"
                  "run.warmup\tmps\t14950000000\t15550000000\t-1\t100\t1\n"
                  "run.compile\tmnist_probe\t15550000000\t15800000000\t-1\t100\t1\n"
                  "run.install\tmnist_probe\t15800000000\t16050000000\t-1\t100\t1\n"
-                 "run.step\tstep=1\t16050000000\t16250000000\t1\t100\t1\n");
+                 "launch.first_step\tstep=1\t16050000000\t16250000000\t1\t100\t1\n");
     CHECK(poll_log.poll_load_log_file(poll_file.u8string()) == 5);
     CHECK_FALSE(poll_log.first_launch_scan_active());
     CHECK(poll_log.complete());
@@ -2157,8 +2157,7 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
 #endif
 }
 
-TEST_CASE("alive launch log: uint64 tid parsing, closing earlier stages on run.step, chunked polling, and bounds") {
-    // Column 6 tid above INT64_MAX (up to UINT64_MAX) must parse cleanly and close prior active stages on run.step.
+TEST_CASE("alive launch log: unsigned thread ID, first checkpoint, chunked polling, and bounds") {
     LaunchLog log;
     log.note_launch_started(10'000'000'000LL, "MPS");
     REQUIRE(log.ingest_tsv_line(
@@ -2167,9 +2166,9 @@ TEST_CASE("alive launch log: uint64 tid parsing, closing earlier stages on run.s
     CHECK(log.stage(LaunchStageKey::python).state == LaunchStageState::done);
     CHECK(log.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::active);
 
-    // Jump straight to run.step with an unsigned 64-bit tid > INT64_MAX (no explicit torch_import end row).
+    // The first checkpoint closes the active stages even when the import end row is absent.
     REQUIRE(log.ingest_tsv_line(
-        "run.step\tstep=1\t15200000000\t15400000000\t1\t4201\t18446744073709551615"));
+        "launch.first_step\tstep=1\t15200000000\t15400000000\t1\t4201\t18446744073709551615"));
     CHECK(log.complete());
     CHECK_FALSE(log.first_launch_scan_active());
     CHECK(log.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::done);
@@ -2177,11 +2176,14 @@ TEST_CASE("alive launch log: uint64 tid parsing, closing earlier stages on run.s
     CHECK(log.stage(LaunchStageKey::pytorch_import).detail == "verified (first launch)");
     CHECK(log.stage(LaunchStageKey::first_step).detail == "step 1");
 
-    // Also verify active device_warmup and python close when run.step arrives directly.
+    // A resumed checkpoint can have nonzero startup publications before it advances.
     LaunchLog direct_log;
     direct_log.note_launch_started(1'000'000'000LL, "CUDA");
     REQUIRE(direct_log.ingest_tsv_line("launch.device_warmup.begin\tcuda\t1200000000\t1200000000\t-1\t9\t9223372036854775808"));
-    REQUIRE(direct_log.ingest_tsv_line("run.first_publish\tstep=0\t2200000000\t2300000000\t0\t9\t9223372036854775808"));
+    REQUIRE(direct_log.ingest_tsv_line("run.first_publish\tstep=8\t2200000000\t2300000000\t8\t9\t9223372036854775808"));
+    REQUIRE(direct_log.ingest_tsv_line("run.step\tstep=8\t2300000000\t2400000000\t8\t9\t9223372036854775808"));
+    CHECK_FALSE(direct_log.first_step_arrived());
+    REQUIRE(direct_log.ingest_tsv_line("launch.first_step\tstep=9\t2400000000\t2500000000\t9\t9\t9223372036854775808"));
     CHECK(direct_log.stage(LaunchStageKey::python).state == LaunchStageState::done);
     CHECK(direct_log.stage(LaunchStageKey::device_warmup).state == LaunchStageState::done);
     CHECK(direct_log.stage(LaunchStageKey::first_step).state == LaunchStageState::done);
@@ -2678,6 +2680,10 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     in.live_pending = false;
     in.producer_alive = true;
     in.live_run_state = "running";
+    in.attached_managed_run_id = "run-1";
+    in.live_step = 0;
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().first_step_arrived());
     in.live_step = 1;
     in.live_views = {
         ObservedLiveView{"loss", 1, 1, 0, std::nullopt},
@@ -3079,6 +3085,10 @@ TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and w
     run_in.live_pending = false;
     run_in.producer_alive = true;
     run_in.live_run_state = "running";
+    run_in.attached_managed_run_id = run_in.managed_run_id;
+    run_in.live_step = 0;
+    host.sync(run_in);
+    CHECK_FALSE(host.launch_log().first_step_arrived());
     run_in.live_step = 1;
     run_in.live_views = {ObservedLiveView{"loss", 1, 1, 0, std::nullopt}};
     host.sync(run_in);
@@ -3127,6 +3137,51 @@ TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and w
 
     CHECK(ui.errors.empty());
     host.reset();
+}
+
+TEST_CASE("AliveHost: terminal outcomes belong to the current launch") {
+    AliveHost host;
+    AliveHostFrameInput in;
+    in.steady_now_ns = 10 * kNsPerSec;
+    in.app_launch_without_child = "Cannot open the demo workspace.";
+    host.sync(in);
+    CHECK(host.launch_log().ended());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().stage(LaunchStageKey::first_step).detail == *in.app_launch_without_child);
+
+    in.app_launch_without_child.reset();
+    in.managed_run_id = "old";
+    in.managed_run_state = "exited";
+    in.app_launch_inflight = true;
+    in.steady_now_ns = 12 * kNsPerSec;
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().ended());
+    CHECK(host.launch_log().should_show_content_bar());
+
+    in.app_launch_inflight = false;
+    in.app_launch_without_child = "No Python interpreter was found.";
+    in.steady_now_ns = 13 * kNsPerSec;
+    host.sync(in);
+    CHECK(host.launch_log().ended());
+    CHECK(host.launch_log().stage(LaunchStageKey::first_step).detail == *in.app_launch_without_child);
+    CHECK(host.launch_log().total_elapsed_seconds(20 * kNsPerSec) == doctest::Approx(1.0));
+
+    // This child exits before the app has a frame in which it reports starting.
+    in.app_launch_without_child.reset();
+    in.app_launch_owns_managed_run = true;
+    in.managed_run_id = "new";
+    in.managed_run_state = "failed";
+    in.managed_run_error = "The script ended with exit code 1.";
+    in.attached = true;
+    in.producer_alive = true;
+    in.attached_managed_run_id = "old";
+    in.live_step = 92;
+    in.steady_now_ns = 14 * kNsPerSec;
+    host.sync(in);
+    CHECK(host.launch_log().ended());
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().stage(LaunchStageKey::first_step).detail == in.managed_run_error);
 }
 
 TEST_CASE("AliveHost: launch.tsv freezes after first step and mid-frame set_host_build_mode sync") {

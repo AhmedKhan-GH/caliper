@@ -1171,8 +1171,14 @@ public:
                     // The person's own launch of the unchanged shipped demo starts its run at once. No card
                     // and no panel come up, and a launch by an agent or the API starts nothing.
                     std::string run_error;
-                    caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_, &run_error);
+                    std::string started_id;
+                    caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_,
+                                                 &run_error, &started_id);
                     if (!run_error.empty()) landing_.log("run failed", active_demo_->title, run_error);
+                    if (demo_launch_by_person_) {
+                        if (started_id.empty()) demo_launch_without_child_ = run_error;
+                        else demo_launch_run_id_ = std::move(started_id);
+                    }
                     // Refresh the cached run list immediately so the next frame sees the starting run
                     // and hides Run Again without a one-frame flicker.
                     if (auto fresh = runner_->try_list()) demo_runs_cache_ = std::move(*fresh);
@@ -2198,6 +2204,8 @@ private:
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
+        demo_launch_run_id_.clear();
+        demo_launch_without_child_.reset();
         demo_runs_cache_.clear();
         if (from != "demo") {
             active_demo_.reset();
@@ -2468,6 +2476,8 @@ private:
         const auto* found = find_builtin_demo(demo_id);
         if (!found) return;
         caliper_host::BuiltInDemo demo = *found;
+        const bool local_run_requested = stream.empty() && demo_launch_by_person_ &&
+            demo.demo_dir.empty() && !demo.run_script.empty();
         const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace";
         std::error_code ec;
         const bool same = active_demo_ && active_demo_->id == demo.id &&
@@ -2482,11 +2492,13 @@ private:
             if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error,
                                                           skipped, noted)) {
                 landing_.log("demo failed", demo.title, error);
+                if (local_run_requested) demo_launch_without_child_ = error;
                 return;
             }
             caliper_builder::blueprint::Blueprint capture;
             if (!caliper_host::prepare_demo_launch(demo, workspace, &capture, &error)) {
                 landing_.log("demo failed", demo.title, error);
+                if (local_run_requested) demo_launch_without_child_ = error;
                 return;
             }
             active_demo_ = std::move(demo);
@@ -2757,6 +2769,10 @@ private:
                 pending_blueprint_open_.clear();
             } else if (!session_->open_error().empty()) {
                 landing_.log("launch failed", pending_blueprint_open_, session_->open_error());
+#if CALIPER_WITH_BUILDER
+                if (demo_open_inflight_ && demo_launch_by_person_ && !pending_demo_run_.empty())
+                    demo_launch_without_child_ = session_->open_error();
+#endif
                 pending_blueprint_open_.clear();
                 demo_open_inflight_ = false;
 #if CALIPER_WITH_BUILDER
@@ -2771,6 +2787,10 @@ private:
         std::string error;
         bool was_new = false;
         while (blueprint_page_->request_answered(&error, &was_new)) {
+#if CALIPER_WITH_BUILDER
+            if (!error.empty() && !was_new && demo_open_inflight_ && demo_launch_by_person_ && !pending_demo_run_.empty())
+                demo_launch_without_child_ = error;
+#endif
             if (!was_new) demo_open_inflight_ = false;
             if (error.empty()) continue;
 #if CALIPER_WITH_BUILDER
@@ -3567,14 +3587,16 @@ private:
         in.workspace_dir = workspace_dir_;
         in.build_mode = (page_ == AppPage::Blueprint && blueprint_page_ && blueprint_page_->build_mode());
         // A remote producer is already up. No local launch or log belongs to this session.
+        in.app_launch_without_child.swap(demo_launch_without_child_);
+        in.attached_managed_run_id = live_managed_run_;
         const bool external_stream =
             stream_demo_ ||
             (live_.attached() && !live_url_.empty() && live_managed_run_.empty() &&
-             pending_demo_launch_id_.empty() && pending_demo_run_.empty() && !demo_open_inflight_);
+             pending_demo_launch_id_.empty() && pending_demo_run_.empty() && !demo_open_inflight_ &&
+             !in.app_launch_without_child && demo_launch_run_id_.empty());
         if (!external_stream) {
-            const bool run_launch_inflight =
-                !pending_demo_launch_id_.empty() || !pending_demo_run_.empty() ||
-                (demo_open_inflight_ && !demo_without_run_);
+            const bool run_launch_inflight = demo_launch_by_person_ && !demo_without_run_ &&
+                (!pending_demo_launch_id_.empty() || !pending_demo_run_.empty());
             in.app_launch_inflight = run_launch_inflight;
 
             auto is_ended_state = [](const std::string& state) {
@@ -3592,7 +3614,17 @@ private:
             // live_managed_run_; otherwise select the newest active managed run, then fall back
             // to live_managed_run_ or the newest managed run when no launch is in flight.
             const caliper_builder::RunEntry* chosen_run = nullptr;
-            if (!live_managed_run_.empty() && !run_launch_inflight) {
+            if (!demo_launch_run_id_.empty() && !run_launch_inflight) {
+                const auto it = std::find_if(demo_runs_cache_.begin(), demo_runs_cache_.end(),
+                    [&](const auto& entry) { return entry.id == demo_launch_run_id_; });
+                if (it != demo_runs_cache_.end()) chosen_run = &*it;
+                in.app_launch_owns_managed_run = true;
+                in.managed_run_id = demo_launch_run_id_;
+                in.managed_run_state = chosen_run ? chosen_run->state : "starting";
+                if (chosen_run && (is_ended_state(chosen_run->state) || chosen_run->id == live_managed_run_))
+                    demo_launch_run_id_.clear();
+            }
+            if (!in.app_launch_owns_managed_run && !live_managed_run_.empty() && !run_launch_inflight) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                     if (it->managed && it->state == "starting" && it->id != live_managed_run_) {
                         chosen_run = &*it;
@@ -3608,7 +3640,7 @@ private:
                     }
                 }
             }
-            if (!chosen_run) {
+            if (!chosen_run && !in.app_launch_owns_managed_run && !run_launch_inflight) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                     if (is_active_managed_run(*it)) {
                         chosen_run = &*it;
@@ -3616,7 +3648,7 @@ private:
                     }
                 }
             }
-            if (!chosen_run && !run_launch_inflight) {
+            if (!chosen_run && !in.app_launch_owns_managed_run && !run_launch_inflight) {
                 if (!live_managed_run_.empty()) {
                     for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                         if (it->managed && it->id == live_managed_run_) {
@@ -3637,12 +3669,13 @@ private:
             if (chosen_run) {
                 in.managed_run_id = chosen_run->id;
                 in.managed_run_state = chosen_run->state;
-                if (!workspace_dir_.empty() && !chosen_run->id.empty()) {
-                    in.load_log_path =
-                        (std::filesystem::path(workspace_dir_) / "runs" / chosen_run->id / "launch.tsv").string();
-                }
+                in.managed_run_error = chosen_run->error.value_or("");
             }
-            if (in.load_log_path.empty()) {
+            if (!workspace_dir_.empty() && !in.managed_run_id.empty()) {
+                in.load_log_path =
+                    (std::filesystem::path(workspace_dir_) / "runs" / in.managed_run_id / "launch.tsv").string();
+            }
+            if (in.load_log_path.empty() && !run_launch_inflight && !in.app_launch_without_child) {
                 if (const char* env_log = std::getenv(caliper_env::kLoadLog); env_log && *env_log) {
                     in.load_log_path = env_log;
                 }
@@ -4021,6 +4054,8 @@ private:
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
     std::string pending_demo_run_;
+    std::string demo_launch_run_id_;
+    std::optional<std::string> demo_launch_without_child_;
     std::vector<caliper_builder::RunEntry> demo_runs_cache_;
     std::string live_managed_run_;   // existing runner ID for the current attachment
     std::string home_instrument_title_;   // last instrument shown in this workspace
