@@ -192,15 +192,27 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             live->set_tensor("live:eval.single." + std::string(name), live->read(base, {}).tensor);
         }
         {
-            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
-            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
-            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
-                reply[r * 12] = 1;
-                reply[r * 12 + 1] = 40;
-                for (int c = 0; c < 10; ++c)
-                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+            // The original digit precedes the grid of 6 px squares at stride 1.
+            constexpr int side = 28 - 6 + 1;
+            constexpr int rows = 1 + side * side;
+            constexpr int cols = 12;
+            std::vector<float> reply(rows * cols);
+            std::vector<float> occlusion(rows * cols);
+            for (int r = 0; r < rows; ++r) {
+                const int base = r * cols;
+                reply[base] = occlusion[base] = 1;
+                reply[base + 1] = occlusion[base + 1] = paired[0];
+                const float keep = 0.9f - 0.2f * static_cast<float>(r % side) / side;
+                for (int c = 0; c < 10; ++c) {
+                    reply[base + 2 + c] = std::log(c == 3 ? keep : 0.011f);
+                    occlusion[base + 2 + c] = std::log(c == 3 ? keep : (1.0f - keep) / 9.0f);
+                }
             }
-            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
+            // The paired reply uses the full prediction for its first row.
+            std::transform(probs.begin(), probs.end(), occlusion.begin() + 2,
+                           [](float p) { return std::log(p); });
+            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({rows, cols}, reply));
+            live->set_tensor("live:eval.single.occlusion", make_f32_tensor({rows, cols}, occlusion));
         }
     }
     return live;

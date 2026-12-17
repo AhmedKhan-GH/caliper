@@ -176,7 +176,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         double x, y, x2, y2;
     };
     const Spec specs[] = {
-        {"class_separation", "class_projection", .50, .41, .66, .56},
+        {"class_separation", "class_projection", .7943925234, .4669867947, .8273925234, .4959867947},
         {"stroke_evidence", "conv_layers", .12, .32, .40, .48},
         {"decision_boundary", "morph_stage", .35, .49, .65, .49},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
@@ -218,9 +218,13 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                  {"fx2", spec.x2}, {"fy2", spec.y2}, {"frames", 4}},
             });
             if (std::string(spec.name) == "class_separation") {
-                // The drag starts on the handle of class 2 on the equal-weight ring (r = sqrt(0.2)) inside the view-sized unit ring.
-                gestures[0]["fx"] = size.first == 960 ? .592 : .627;
-                gestures[0]["fy"] = size.first == 960 ? .583 : .531;
+                // The class 2 handle has a different position at 960x600.
+                if (size.first == 960) {
+                    gestures[0]["fx"] = .7216981132;
+                    gestures[0]["fy"] = .5347091932;
+                    gestures[0]["fx2"] = .7896981132;
+                    gestures[0]["fy2"] = .5117091932;
+                }
                 gestures.push_back({{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}});
             } else if (std::string(spec.name) != "spatial_robustness") {
                 gestures[0]["expect_linked_change"] = true;

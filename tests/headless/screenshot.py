@@ -27,7 +27,7 @@ import numpy as np
 from PIL import Image
 from playwright.sync_api import Locator, Page
 
-from .browser import DEFAULT_MODE, MODES, open_page, static_server
+from .browser import DEFAULT_MODE, MODES, open_page, playwright_ms, static_server
 
 # A predicate is a CSS selector (wait until an element matching it is
 # visible; open shadow roots are searched), a JavaScript function source such
@@ -106,10 +106,14 @@ def png_difference(a: bytes | str | Path | Image.Image, b: bytes | str | Path | 
     return float(changed.mean()) if changed.size else 0.0
 
 
-def element_png(page: Page, selector: str | Locator, out_png: str | Path | None = None) -> bytes:
-    """Screenshot the first element matching `selector` (open shadow roots included)."""
+def element_png(page: Page, selector: str | Locator, out_png: str | Path | None = None,
+                timeout: float | None = None) -> bytes:
+    """Screenshot the first element matching `selector` (open shadow roots included).
+
+    The screenshot waits until the element is visible, with no limit unless `timeout` (seconds)."""
     locator = page.locator(selector).first if isinstance(selector, str) else selector
-    data = locator.screenshot(path=str(out_png) if out_png else None, animations="allow")
+    data = locator.screenshot(path=str(out_png) if out_png else None, animations="allow",
+                              timeout=playwright_ms(timeout))
     return data
 
 
@@ -139,12 +143,12 @@ def check(page: Page, predicate: WaitFor) -> bool:
     return locator.count() > 0 and locator.is_visible()
 
 
-# Hang guard: timeout stops a stuck test, not a speed bar.
-def wait_for(page: Page, predicate: WaitFor, *, timeout: float = 30.0) -> None:
-    """Wait until `predicate` holds; see `WaitFor` for the accepted forms."""
-    deadline = time.monotonic() + timeout
+def wait_for(page: Page, predicate: WaitFor, *, timeout: float | None = None) -> None:
+    """Wait until `predicate` holds; see `WaitFor` for the accepted forms. Tests give no
+    `timeout`. A person who runs the command line tool can give one in seconds."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     while not check(page, predicate):
-        if time.monotonic() > deadline:
+        if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError(f"predicate {predicate!r} did not hold within {timeout} s")
         page.wait_for_timeout(100)
 
@@ -157,7 +161,9 @@ def nonblank_now(page: Page, selector: str) -> list[PixelStats]:
     locator = page.locator(selector)
     try:
         shown = [locator.nth(i) for i in range(locator.count()) if locator.nth(i).is_visible()]
-        return [png_stats(element_png(page, el)) for el in shown]
+        # A match hidden after is_visible() would hold its screenshot until it shows again. Thus the
+        # screenshot gives up after a second, a poll slice, and the caller looks again.
+        return [png_stats(element_png(page, el, timeout=1.0)) for el in shown]
     except Exception:  # an element was re-rendered or hidden while we looked at it
         return []
 
@@ -166,7 +172,7 @@ def wait_nonblank(
     page: Page,
     selector: str,
     *,
-    timeout: float = 30.0,  # hang guard: stops a stuck test, not a speed bar
+    timeout: float | None = None,
     min_fraction: float = 0.0,
     min_colors: int = 2,
 ) -> list[PixelStats]:
@@ -174,12 +180,12 @@ def wait_nonblank(
 
     Returns the statistics of each element at the moment the wait succeeded.
     """
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         stats = nonblank_now(page, selector)
         if stats and all(s.nonblank(min_fraction, min_colors) for s in stats):
             return stats
-        if time.monotonic() > deadline:
+        if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError(f"{selector!r} not non-blank within {timeout} s "
                                f"(stats {[s.to_dict() for s in stats]})")
         page.wait_for_timeout(200)
@@ -204,7 +210,7 @@ def screenshot_page(
     *,
     wait_for: WaitFor = None,
     nonblank: str | None = None,
-    timeout: float = 30.0,  # hang guard
+    timeout: float | None = None,
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
     full_page: bool = True,
@@ -235,7 +241,7 @@ def screenshot_element(
     *,
     wait_for: WaitFor = None,
     nonblank: str | None = None,
-    timeout: float = 30.0,  # hang guard
+    timeout: float | None = None,
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
     mode: str = DEFAULT_MODE,
@@ -253,7 +259,8 @@ def screenshot_element(
     return png_stats(data)
 
 
-def _wait(page: Page, predicate: WaitFor, nonblank: str | None, timeout: float, settle: float) -> None:
+def _wait(page: Page, predicate: WaitFor, nonblank: str | None, timeout: float | None,
+          settle: float) -> None:
     wait_for(page, predicate, timeout=timeout)
     if nonblank:
         wait_nonblank(page, nonblank, timeout=timeout)
@@ -279,7 +286,7 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--nonblank", help="selector whose elements must be non-blank first")
     parser.add_argument("--element", help="save only the first element matching this selector")
     parser.add_argument("--mode", choices=sorted(MODES), default=DEFAULT_MODE)
-    parser.add_argument("--timeout", type=float, default=30.0, help="seconds (default 30)")  # hang guard
+    parser.add_argument("--timeout", type=float, default=None, help="seconds (default: no limit)")
     parser.add_argument("--viewport", type=_size, default=(1280, 800), help="WIDTHxHEIGHT")
     parser.add_argument("--scale", type=float, default=1.0, help="device scale factor")
     parser.add_argument("--settle", type=float, default=0.0, help="extra seconds before the shot")

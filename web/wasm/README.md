@@ -176,17 +176,17 @@ A data view change that changes the payload's shape makes the heatmap a new text
 
 ## Size
 
-The Spark measured the release files on 14 December 2026. Emscripten 6.0.13 built the module for `python/caliper/_web`.
+The Spark measured the release files on 16 December 2026. Emscripten 6.0.13 built the module for `python/caliper/_web`.
 
 | File | Raw | gzip -9 | Brotli 11 |
 |---|---|---|---|
-| `caliper-views.wasm` | 9,634,607 B | 3,499,947 B | 2,471,236 B |
-| `caliper-views.js` | 38,437 B | 14,434 B | 12,608 B |
+| `caliper-views.wasm` | 9,654,083 B | 3,508,562 B | 2,478,965 B |
+| `caliper-views.js` | 38,437 B | 14,431 B | 12,629 B |
 | `caliper-views-loader.js` | 22,851 B | 6,695 B | 5,756 B |
 
 With Brotli, the page downloads the module once and transfers about 2.5 MB. All views on that page use the same download.
 The earlier build without the instrument page and blueprint runtime was 8,188,709 bytes.
-The current module adds 1,445,898 bytes relative to that build, or 534,216 bytes with gzip and 360,331 bytes with Brotli.
+The current module adds 1,465,374 bytes relative to that build, or 542,831 bytes with gzip and 368,060 bytes with Brotli.
 The difference includes other changes between the two builds.
 
 ### Earlier View Measurements

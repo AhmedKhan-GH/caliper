@@ -24,9 +24,9 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
+from queue import Queue
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -46,7 +46,6 @@ def send(p, message):
         p.stdin.flush()
     except BrokenPipeError:
         raise Fail("the browser verifier closed its input") from None
-
 
 @contextmanager
 def browser_page(url, project, mode, session=False):
@@ -80,24 +79,63 @@ def page_result(p, project, mode):
     return result
 
 
-def open_in_browser(app, gate, link_file, instrument):
+def wait_for_api(stdout, api_outcome):
+    try:
+        with stdout:
+            for line in stdout:
+                if line.startswith(b"[api] Caliper API on "):
+                    api_outcome.set()
+    finally:
+        api_outcome.set()
+
+
+def drain_app_log(stderr, log, handoffs, api_outcome):
+    try:
+        with stderr:
+            for raw in stderr:
+                log.write(raw)
+                log.flush()
+                line = raw.rstrip(b"\r\n")
+                if line.startswith(b"[api] not started: "):
+                    api_outcome.set()
+                if line.startswith((b"[browser] the link of ", b"[ui] stopped")) or line == b"[ui] left the window":
+                    handoffs.put(line)
+    finally:
+        api_outcome.set()
+        handoffs.put(None)
+
+
+def open_in_browser(handoffs, gate, link_file, instrument):
     gate.touch()
-    end = time.monotonic() + 60
-    while app.poll() is None and time.monotonic() < end:
-        try:
-            line = link_file.read_text()
-        except FileNotFoundError:
-            line = ""
-        if line.endswith("\n"):
-            link_file.unlink()
-            url = urlsplit(line.rstrip("\n"))
-            query = parse_qs(url.query)
-            if (url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/v0/blueprint"
-                    and query.get("instrument") == [instrument] and len(query.get("token", ())) == 1):
-                return line.rstrip("\n")
-            raise Fail("Open in Browser gave an invalid link for the saved instrument")
-        time.sleep(0.05)
-    raise Fail("Open in Browser did not hand over the instrument link within 60 seconds")
+    notice = f"[browser] the link of {instrument} on ".encode()
+    handed_over = False
+    while True:
+        line = handoffs.get()
+        if line is None:
+            raise Fail("the app closed its log before Open in Browser finished")
+        if line.startswith(b"[ui] stopped"):
+            raise Fail("the app UI script stopped before Open in Browser finished. See app.log.")
+        if line.startswith(notice) and line.endswith(b" went to CALIPER_TEST_OPEN_URL"):
+            handed_over = True
+        # The UI script leaves the window after the click and its synchronous
+        # link write. Consume this event before releasing the next gate.
+        if line == b"[ui] left the window":
+            break
+    if not handed_over:
+        raise Fail("Open in Browser finished without handing over the instrument link. See app.log.")
+
+    try:
+        line, newline, extra = link_file.read_text().partition("\n")
+        link_file.unlink()
+        url = urlsplit(line)
+        query = parse_qs(url.query)
+        if (newline and not extra and url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/v0/blueprint"
+                and query.get("instrument") == [instrument] and len(query.get("token", ())) == 1):
+            return line
+    except (OSError, ValueError):
+        pass
+    raise Fail("Open in Browser gave an invalid link for the saved instrument")
+
 
 
 def check_programs(project, got):
@@ -272,7 +310,7 @@ for name in sys.argv[1:]:
         # because a new Open in Browser action ends the previous session.
         projects = projects[1:] + projects[:1]
         gates = [work / f"open-browser-{i}" for i in range(len(projects))]
-        steps = ["patience 900", "setup dismiss"]
+        steps = ["patience event", "setup dismiss"]
         for gate in gates:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
@@ -281,30 +319,20 @@ for name in sys.argv[1:]:
     api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        alog = (work / "app.log").open("w")
-        # The API startup text on standard output includes credentials. Only standard error goes to app.log.
+        alog = (work / "app.log").open("wb")
+        # The API announces startup after it writes api.json. Its announcement contains credentials.
+        # Discard stdout and use stderr for API refusals and the Open in Browser handoff.
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         procs.append(app)
-        # The API writes its file before it announces the endpoint on standard output. A refusal
-        # goes to standard error, and the app stays open without the API.
-        api_outcome = threading.Event()
-
-        def drain(stream, log, outcome):
-            try:
-                for line in stream:
-                    if line.startswith(outcome):
-                        api_outcome.set()
-                    if log:
-                        log.write(line)
-                        log.flush()
-            finally:
-                api_outcome.set()
-
-        readers = [threading.Thread(target=drain, args=(app.stdout, None, "[api] Caliper API on ")),
-                   threading.Thread(target=drain, args=(app.stderr, alog, "[api] not started: "))]
-        for reader in readers:
+        api_outcome = Event()
+        handoffs = Queue()
+        for reader in (
+            Thread(target=wait_for_api, args=(app.stdout, api_outcome)),
+            Thread(target=drain_app_log, args=(app.stderr, alog, handoffs, api_outcome)),
+        ):
             reader.start()
+            readers.append(reader)
         api_outcome.wait()
         if not api_file.is_file():
             raise Fail("The app did not start its API. See app.log.")
@@ -321,7 +349,7 @@ for name in sys.argv[1:]:
             r.step(f"the page draws both programs, {project}")
             keep_open = a.session and i == len(projects) - 1
             if a.session:
-                url = open_in_browser(app, gates[i], link_file, saved_id)
+                url = open_in_browser(handoffs, gates[i], link_file, saved_id)
             with browser_page(url, project, "session" if keep_open else "programs", a.session) as page:
                 result[project] = check_programs(project, page_result(page, project, "programs"))
                 if keep_open:

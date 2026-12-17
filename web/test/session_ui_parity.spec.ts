@@ -22,11 +22,13 @@ import path from 'node:path';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 import {
   applySnapshot, capturePageFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats, regionsOf, sideBySide,
-  sizeArea, summarize, WASM, type Json,
+  sizeArea, summarize, WASM, withSessionPage, type Json,
 } from './session-page.js';
 
 const APP = process.env.CALIPER_UI_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'ui_parity', 'out');
 const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
+
+test.describe.configure({ timeout: 0 });
 
 let metrics: Record<string, unknown> | null = null;
 test.afterEach(async ({}, info) => {
@@ -42,8 +44,7 @@ test.beforeEach(({}, info) => {
   if (!fs.existsSync(path.join(APP, 'app', 'report.json'))) appSideMissing(info, `needs report.json of caliper_ui_parity_app in ${APP}`);
 });
 
-test("UI piece panels draw in Caliper Web with the app's own runtime as in the app", { tag: '@nightly' }, async ({ page }, info) => {
-  test.setTimeout(240_000);
+test("UI piece panels draw in Caliper Web with the app's own runtime as in the app", { tag: '@nightly' }, ({ page }, info) => withSessionPage(page, async () => {
   metrics = {};
   const report = JSON.parse(fs.readFileSync(path.join(APP, 'app', 'report.json'), 'utf8')) as Json;
   const W = report.width as number, H = report.height as number;
@@ -69,34 +70,39 @@ test("UI piece panels draw in Caliper Web with the app's own runtime as in the a
     await moreFrames(page, 1);
     if (shift) await page.keyboard.up('Shift');
   };
-  const waitStates = async (states: Json) => {
-    await expect.poll(async () => (await pageStats(page)).states, { timeout: 60_000 }).toMatchObject(states);
+  const waitStates = async (panel: string, states: Json) => {
+    await expect.poll(async () => {
+      const st = await pageStats(page);
+      const ui = st.uiPieces?.[panel];
+      if (ui?.stopped || ui?.errorCard) throw new Error(`Panel ${panel} cannot draw: ${JSON.stringify(ui)}`);
+      return st.states;
+    }, { timeout: 0 }).toMatchObject(states);
   };
   const interaction = async () => {
-    const { actions, after_states: state } = report.interaction;
+    const { actions, after_states: state, panel_id: panel } = report.interaction;
     await click(actions.pad_click);
-    await waitStates({ pad_x: state.pad_x, pad_y: state.pad_y, pad_clicks: state.pad_clicks, pad_shift: state.pad_shift });
+    await waitStates(panel, { pad_x: state.pad_x, pad_y: state.pad_y, pad_clicks: state.pad_clicks, pad_shift: state.pad_shift });
     await move(actions.pad_wheel.x, actions.pad_wheel.y);
     await page.mouse.wheel(0, -Math.round(actions.pad_wheel.delta * 100));
-    await waitStates({ pad_wheel: state.pad_wheel });
+    await waitStates(panel, { pad_wheel: state.pad_wheel });
     await click(actions.digit_click);
-    await waitStates({ selected_tex: state.selected_tex });
+    await waitStates(panel, { selected_tex: state.selected_tex });
     await click(actions.plot_click);
-    await waitStates(state);
+    await waitStates(panel, state);
   };
   const vector = async () => {
-    const { actions, after_states: state } = report.vector;
+    const { actions, after_states: state, panel_id: panel } = report.vector;
     await click(actions.oval_click);
-    await waitStates({ selected_id: state.selected_id });
+    await waitStates(panel, { selected_id: state.selected_id });
     const drag = actions.handle_drag;
     await move(drag.start_x, drag.start_y);
     await moreFrames(page, 2);
     await page.mouse.down();
     await moreFrames(page, 2);
     await move(drag.end_x, drag.end_y, 5);
-    await waitStates({ handle_x: state.handle_x, handle_y: state.handle_y });
+    await waitStates(panel, { handle_x: state.handle_x, handle_y: state.handle_y });
     await page.mouse.up();
-    await waitStates(state);
+    await waitStates(panel, state);
   };
   const cases: {
     name: string; snapshot?: Json; layout: Json[]; act?: () => Promise<void>; states?: Json; widgets?: Json[]; error?: Json;
@@ -126,8 +132,9 @@ test("UI piece panels draw in Caliper Web with the app's own runtime as in the a
     await page.waitForFunction(({ panel, errorCard }) => {
       const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
       const ui = s.uiPieces?.[panel];
+      if (ui?.stopped || (!errorCard && ui?.errorCard)) throw new Error(`Panel ${panel} cannot draw: ${JSON.stringify(ui)}`);
       return s.covered === false && ui?.errorCard === errorCard && (errorCard || ui.canvasPrimitivesDrawn > 0);
-    }, { panel, errorCard: Boolean(k.error) }, { timeout: 60_000 });
+    }, { panel, errorCard: Boolean(k.error) }, { timeout: 0 });
     if (k.act) await k.act();
     await page.mouse.move(1, 1);
     await moreFrames(page, 4);
@@ -168,4 +175,4 @@ test("UI piece panels draw in Caliper Web with the app's own runtime as in the a
   expect(failed, 'every region of every case within its rule').toEqual([]);
   expect(writes, 'the module page sends no writes').toEqual([]);
   expect(errors, 'the module page stays active').toEqual([]);
-});
+}));

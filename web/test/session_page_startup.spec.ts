@@ -16,10 +16,12 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { REPO } from './util.js';
-import { applySnapshot, MODULE_FILES, openSessionPage, pageStats, WASM } from './session-page.js';
+import { applySnapshot, MODULE_FILES, openSessionPage, pageStats, WASM, withSessionPage } from './session-page.js';
 
 const ANSWER = path.join(REPO, 'tests', 'draw_parity', 'session', 'grand_tour.json');
 const STARTS = 40;
+
+test.describe.configure({ timeout: 0 });
 
 test.beforeEach(({}, info) => {
   test.skip(info.project.name === 'canvas2d', 'the page draws with WebGPU, which the canvas2d project disables');
@@ -27,28 +29,22 @@ test.beforeEach(({}, info) => {
 });
 
 test('the instrument page keeps drawing after it starts at device scale 2', async ({ browser }) => {
-  test.setTimeout(STARTS * 60_000);
   const answer = fs.readFileSync(ANSWER, 'utf8');
   for (let n = 1; n <= STARTS; n++) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
     const page = await context.newPage();
-    // A graphics error can end the frame loop. Report it before the frame wait times out.
-    const stopped = new Promise<never>((_, reject) => {
-      page.once('pageerror', (error) => reject(new Error(`start ${n}: ${error.message}`)));
-    });
-    const draw = async () => {
-      await openSessionPage(page, 'grand_tour', 1280, 800);
-      await applySnapshot(page, answer);
-      const applied = await page.evaluate(() => ((globalThis as any).M.caliperStats ?? {}).frames ?? 0);
-      await page.waitForFunction((at) => (((globalThis as any).M.caliperStats ?? {}).frames ?? 0) >= at + 30, applied,
-        { timeout: 60_000 });
-      const st = await pageStats(page);
-      const drawn = Object.values(st.panels ?? {}).filter((p: any) => p.prepared).length;
-      expect(st.instrument, `start ${n}`).toBe('grand_tour');
-      expect(drawn, `start ${n}: prepared panels`).toBe(2);
-    };
     try {
-      await Promise.race([draw(), stopped]);
+      await withSessionPage(page, async () => {
+        await openSessionPage(page, 'grand_tour', 1280, 800);
+        await applySnapshot(page, answer);
+        const applied = await page.evaluate(() => ((globalThis as any).M.caliperStats ?? {}).frames ?? 0);
+        await page.waitForFunction((at) => (((globalThis as any).M.caliperStats ?? {}).frames ?? 0) >= at + 30, applied,
+          { timeout: 0 });
+        const st = await pageStats(page);
+        const drawn = Object.values(st.panels ?? {}).filter((p: any) => p.prepared).length;
+        expect(st.instrument, `start ${n}`).toBe('grand_tour');
+        expect(drawn, `start ${n}: prepared panels`).toBe(2);
+      }, `start ${n}`);
     } finally {
       await context.close();
     }

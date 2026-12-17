@@ -62,9 +62,11 @@
 // them to every viewer of the session that announced the capability, and
 // sends them to a viewer right after the VIEWS of an attachment; a newer one
 // replaces one still waiting for a slow viewer. A CONTROLS reaches a viewer
-// after the data the hub received before it, or after 2 s
-// (CALIPER_NET_ORDER_WAIT_MS), so that a paused view shows the step the run
-// stopped at. VIEWS reach a viewer without
+// after the snapshots and series values the hub received before it for
+// that viewer. A newer snapshot replaces a pending snapshot. The run
+// state follows the replacement without a time limit. A snapshot too
+// large for a custom queue stays pending until replacement or cancellation.
+// VIEWS reach a viewer without
 // `selection` with the item spaces removed, and a select event reaches a
 // producer without `selection` without them. A viewer's CONTROL goes to the
 // producer of its own session only with allow_control (--allow-control, off
@@ -137,7 +139,7 @@ struct HubOptions {
     int handshake_timeout_ms = 10000;  // CALIPER_NET_HANDSHAKE_TIMEOUT_MS
     int ping_interval_ms = 10000;      // CALIPER_NET_PING_INTERVAL_MS
     int idle_timeout_ms = 30000;       // CALIPER_NET_IDLE_TIMEOUT_MS
-    int shutdown_timeout_ms = 2000;    // wait this long for peers to answer the close
+    int shutdown_timeout_ms = 10000;   // peer close only, after queued output drains
 
     // Session changes and connection close codes (the CLI prints them).
     // Null for silence. Excludes tokens and peer close reasons. Runs on the hub thread.
@@ -172,8 +174,9 @@ struct HubOptions {
     std::function<StreamAccess(const std::string& token)> stream_access;
     // For an embedded server with an endpoint that takes a body (Caliper
     // API's command endpoint): the most body bytes to read for a request head,
-    // 0 for none, as net/ws.h's Options::body_limit. A body must arrive within
-    // handshake_timeout_ms. Called on the hub's thread, before the Host check.
+    // 0 for none, as net/ws.h's Options::body_limit. The body uses
+    // Options::body_timeout_ms between reads. Called on the hub's thread,
+    // before the Host check.
     std::function<size_t(HttpRequest&)> body_limit;
 };
 
@@ -198,7 +201,6 @@ struct HubStats {
     // 3.2 draft: PROGRAMs forwarded and refused, PROGRAM_STATEs sent to viewers
     uint64_t programs_forwarded = 0, programs_refused = 0, program_states_out = 0;
     uint64_t controls_held = 0;             // CONTROLS that waited for the data before them
-    uint64_t controls_hold_expired = 0;     // of which went after 2 s with that data still unsent
     // 3.2 draft: scene messages in, out and replaced by a newer batch of the
     // same entity part while waiting, and the bytes of the batches kept
     uint64_t scenes_in = 0, scenes_out = 0, scenes_superseded = 0;

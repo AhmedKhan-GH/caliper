@@ -11,15 +11,14 @@ protocol 3.2 (draft), capability "scene_pieces", over a real loopback connection
 * each entity part keeps its scene program."""
 from __future__ import annotations
 
-import asyncio
-import time
-
 import numpy as np
 import pytest
 import torch
 
 import caliper
 from caliper import _scene, _scene_pieces, _wire as w
+from net_helpers import close_viewer
+from test_net_scene import Viewer as ArrayViewer, recv_message, run
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -47,13 +46,8 @@ def _forget_scenes(monkeypatch):
 def server(request, monkeypatch):
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setenv("CALIPER_NETIO", "1" if request.param == "native" else "0")
-    s = caliper.serve(port=0)
-    yield s
-    s.close()
-
-
-def run(coro, timeout=60.0):
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+    with caliper.serve(port=0) as s:
+        yield s
 
 
 class Viewer:
@@ -61,6 +55,7 @@ class Viewer:
 
     def __init__(self, server, caps=PIECES):
         self.url = server.stream_url
+        self.session = None
         self.caps = list(caps)
         self.got: list = []
         self.raw_parts: list = []
@@ -69,19 +64,26 @@ class Viewer:
 
     async def __aenter__(self):
         self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
-                                close_timeout=1).__aenter__()
-        await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
-        self.welcome = await self.next(lambda m: isinstance(m, w.Welcome))
-        # The connection ends at the VIEWS that confirms the attachment (net_helpers.py).
-        await self.next(lambda m: isinstance(m, w.Views) and m.session is not None)
+                                open_timeout=None, close_timeout=None)
+        try:
+            await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
+            self.welcome = await self.next(lambda m: isinstance(m, w.Welcome))
+            # The connection ends at the VIEWS that confirms the attachment (net_helpers.py).
+            await self.next(lambda m: isinstance(m, w.Views) and m.session is not None)
+        except BaseException:
+            await close_viewer(self.ws, failed=True)
+            raise
         return self
 
     async def __aexit__(self, *exc):
-        await self.ws.close()
+        await close_viewer(self.ws, failed=exc[0] is not None)
 
-    async def _recv(self, timeout):
-        m = w.decode(await asyncio.wait_for(self.ws.recv(), timeout))
+    async def _recv(self):
+        m = await recv_message(self.ws, self.session)
         if isinstance(m, w.Views):
+            if self.session is not None:
+                assert m.session == self.session
+            self.session = m.session
             self.views = {v["name"]: v for v in m.views}
         if isinstance(m, w.Resource) and m.split is not None:
             self.raw_parts.append(m)
@@ -91,30 +93,33 @@ class Viewer:
             m = whole
         return m
 
-    async def next(self, pred, timeout=20.0):
+    async def next(self, pred):
         """The first message, kept or new, for which ``pred`` holds; it stays in ``got``."""
-        deadline = time.monotonic() + timeout
-        seen = 0
+        for m in self.got:
+            if pred(m):
+                return m
         while True:
-            for m in self.got[seen:]:
-                if pred(m):
-                    return m
-            seen = len(self.got)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"not received; got {[type(m).__name__ for m in self.got]}")
-            try:
-                m = await self._recv(left)
-            except asyncio.TimeoutError:
-                continue
+            m = await self._recv()
             if m is not None:
                 self.got.append(m)
+                if pred(m):
+                    return m
 
     async def subscribe(self, sub, view):
         if view not in self.views:
             await self.next(lambda m: isinstance(m, w.Views) and any(v["name"] == view for v in m.views))
         await self.ws.send(w.encode(w.Subscribe(sub, view, 100 + sub, None, None)))
-        await self.next(lambda m: isinstance(m, w.ViewReply) and m.request_id == 100 + sub)
+        reply = await self.next(lambda m: isinstance(m, w.ViewReply) and m.request_id == 100 + sub)
+        assert reply.error is None, reply
+        # The reply can come before the producer watches the scene. The reset state of the
+        # subscription comes after the watch. Thus a batch that the test logs after this state
+        # reaches the viewer.
+        i = next(k for k, m in enumerate(self.got) if m is reply)
+        while not any(isinstance(m, w.SceneClear) and m.sub == sub and m.reset and m.state
+                      for m in self.got[i + 1:]):
+            m = await self._recv()
+            if m is not None:
+                self.got.append(m)
 
     async def update(self, path, part="points", state=None):
         return await self.next(lambda m: isinstance(m, w.SceneUpdate) and m.path == path and m.part == part
@@ -398,7 +403,6 @@ def test_encoded_images_refuse_malformed_and_oversize_headers(format):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_point_colors_preserve_class_ids_for_labels(server, device):
-    from test_net_scene import Viewer as ArrayViewer
     scene = caliper.scene("labels")
     positions = torch.tensor([[0, 1, 2], [3, 4, 5]], dtype=torch.float32, device=device)
     colors = torch.tensor([[255, 10, 20, 255], [30, 40, 255, 255]], dtype=torch.uint8, device=device)
@@ -406,6 +410,7 @@ def test_point_colors_preserve_class_ids_for_labels(server, device):
     async def body():
         async with ArrayViewer(server) as viewer:
             await viewer.subscribe(1, "labels")
+            await viewer.state(1, 0)            # the producer watches the scene before this state
             assert scene.points("points", positions, colors=colors, class_ids=ids)
             update = await viewer.update("points")
             np.testing.assert_array_equal(update.arrays["class_ids"].array(), ids.cpu().numpy())
@@ -468,7 +473,7 @@ def test_initial_bundles_stay_atomic_across_subscriptions(monkeypatch, delivery,
     route = _net_scene.SceneRoute(SimpleNamespace(_wake=lambda: None))
     for sub in (1, 2):
         route.join(link, SimpleNamespace(sub=sub, view=state.name, interval=0.0))
-    for _ in range(100):
+    while True:
         if delivery == "python":
             frame, _ = link.scenes.next_frame(0.0)
             if frame is None:
@@ -479,8 +484,8 @@ def test_initial_bundles_stay_atomic_across_subscriptions(monkeypatch, delivery,
             route.pump_native([link], 0.0)
             if len(sent) == before:
                 break
-    else:
-        pytest.fail("startup state did not finish")
+    for queue in link.scenes.subs.values():
+        assert not queue.state and not queue.pieces
 
     inbox, updates, split_parts = Inbox(), {}, 0
     for frame in sent:
@@ -539,7 +544,7 @@ def test_scene_batch_over_64_mib_streams_in_resource_parts(server):
             assert len(pixels.data) == 72 << 20
             got = np.frombuffer(bytes_of(pixels), dtype=np.uint8).reshape(h, wd, 4)
             assert np.array_equal(got, expected)
-    run(body(), timeout=60.0)
+    run(body())
 
 
 def test_all_drawable_parts_respect_protocol_resource_limits(monkeypatch):

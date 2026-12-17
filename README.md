@@ -163,12 +163,14 @@ Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Gran
 Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the path of the digit across steps. Select a cell in the confusion matrix to inspect digits with those true and predicted classes. Scalar charts backfill recorded series history from step 0 and append new values as steps advance. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
-  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 during a class 3 axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
+  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 after a class-axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
 </p>
 
 #### Stroke Evidence
 
-Stroke Evidence evaluates live model inputs that you draw, erase, or stamp on a 28 by 28 pixel pad. Live evaluation uses `history = 0`, thus panels always show the newest reply while cached `run.eval` replies preserve their evaluated step. The pad queues new edits and discards an older reply if newer input arrives. Accepted replies update the linked panels with class probabilities and the responses of `conv1`, `conv2`, `pool1`, `fc1`, and `fc2`. The Stroke Evidence map shows the target class probability at each position of the gray square.
+Draw, erase, or stamp a digit on the 28 by 28 pixel pad. One model request supplies the prediction, layer activations, and evidence map at the same model step. The map shows the probability of the selected class at each position of a gray square. The last complete result stays visible while the next result is pending.
+
+Move the cursor to see a retained result. Each evaluation source uses `history = 64`. Live evaluation requires `eval_full_occlude` support from the model and the connection. If support is absent, Caliper App keeps the ink and shows “This model cannot show live stroke evidence. Your drawing is still here.”
 
 <p align="center">
   <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence at step 400. With the brush still on a partial 7, the model predicts 7 with 95.2 percent probability. The other panels show the layer activations and evidence map.">
@@ -217,14 +219,14 @@ Select **Launch** to open **Model 3D** in the demo workspace. Caliper App starts
 ```sh
 . "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
 cd "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/repo"
-python scripts/capture.py --with-daam --no-export
+python scripts/capture.py --live --with-daam --no-export
 ```
 
 Attach to the live stream in **Sessions** (`F4`) without a demo relaunch. Open **Word Attribution** from **Instruments** during or after capture, because both instruments share one workspace capture.
 
 The 50-step Stable Diffusion 1.5 capture includes 51 U-Net evaluations. Model 3D shows 18 slabs for the input and U-Net activations, with a clean-image `x0` preview. Each slab shows its channel count and resolution. Use the scrub bar to select an evaluation. Word Attribution shows DAAM maps for the prompt words from the same capture.
 
-For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/9ed1b974f305408330ace30eeb30dd503495d9da/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
+For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/5d9c1b976618e7c845c1b0a914e14e62df01f8c1/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
 
 <p align="center">
   <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Model 3D in Caliper App with the Stable Diffusion 1.5 U-Net. The view shows channel L2 norms on 18 slabs and shows 12 skip links. The scrub bar is at evaluation 51 of 51. The coral reef preview is at the lower left.">

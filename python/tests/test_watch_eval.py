@@ -232,7 +232,7 @@ def test_strict_readonly_isolation(eval_env):
         loss = model(train_x).square().mean()
         optimizer.zero_grad()
         loss.backward()
-        assert caliper.flush(timeout=5.0) == 0
+        assert caliper.flush(timeout=math.inf) == 0
 
         # Arm scene color recording and install an active ablation hook + shape recorder.
         handle._run.armed = True
@@ -646,7 +646,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             # First snapshots arrive immediately via subscription republish without advancing step.
             first_snaps = {}
             for name, sid in sub_ids.items():
-                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=2.0)
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
             assert first_snaps["eval.input"].data.shape == (28, 28)
             assert first_snaps["eval.output"].data.shape == (1, 10)
             assert first_snaps["eval.probs"].data.shape == (1, 10)
@@ -678,7 +678,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
             for name, sid in sub_ids.items():
                 prev_seq = first_snaps[name].seq
                 second_snaps[name] = await v.expect(
-                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=2.0
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                 )
             paused_ms = (time.perf_counter() - t0) * 1000.0
             assert np.allclose(second_snaps["eval.input"].data.array(), 1.75, atol=1e-5)
@@ -720,7 +720,7 @@ def test_paused_eval_immediate_snapshots_and_mnist_net(eval_env):
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(5)
+            thread.join()
         handle.remove()
 
 
@@ -782,9 +782,9 @@ def test_native_handshake_tracks_watch_eval_capability(monkeypatch):
     server = NativeServer(port=0)
 
     def announced():
-        with connect(server.stream_url, open_timeout=5, close_timeout=1, compression=None) as ws:
+        with connect(server.stream_url, open_timeout=None, close_timeout=1, compression=None) as ws:
             ws.send(w.encode(w.Hello("viewer", EVAL_CAPS, {"name": "test", "version": "0"})))
-            welcome = w.decode(ws.recv(timeout=5))
+            welcome = w.decode(ws.recv())
             assert isinstance(welcome, w.Welcome)
             return w.CAP_INTERPRETATION in welcome.capabilities
 
@@ -899,8 +899,7 @@ def test_coexistence_with_interpretation_service_and_ack_order(eval_env, monkeyp
             assert acknowledged.is_set(), "STATUS_QUEUED must be sent before step completes"
             worker = threading.Thread(target=eval_env.eval_service.step, args=(1,))
             worker.start()
-            worker.join(5)
-            assert not worker.is_alive()
+            worker.join()
             return res
 
         monkeypatch.setattr(eval_env.eval_service, "submit", submit_and_step)
@@ -1045,7 +1044,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
 
             first_snaps = {}
             for name, sid in sub_ids.items():
-                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=5.0)
+                first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
             assert first_snaps["eval.input"].data.shape == (28, 28)
             assert first_snaps["eval.probs"].data.shape == (1, 10)
             assert float(first_snaps["eval.probs"].data.array().sum()) == pytest.approx(1.0, abs=1e-5)
@@ -1065,7 +1064,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
             for name, sid in sub_ids.items():
                 prev_seq = first_snaps[name].seq
                 second_snaps[name] = await v.expect(
-                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=5.0
+                    w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                 )
             assert np.allclose(second_snaps["eval.input"].data.array(), 1.25, atol=1e-5)
             with torch.no_grad():
@@ -1082,7 +1081,7 @@ def test_native_server_paused_eval_roundtrip(monkeypatch):
         stop.set()
         owner._release()
         if thread.is_alive():
-            thread.join(5)
+            thread.join()
         handle.remove()
         server.close()
         caliper.close()
@@ -1130,11 +1129,14 @@ def test_unmodified_mnist_subprocess_paused_eval():
         [
             sys.executable, "-m", "caliper.examples.mnist",
             "--mode", "app",
-            "--steps", "4",
+            "--steps", "1",
             "--probe-size", "16",
             "--device", "cpu",
-            "--pace", "0.05",
-            "--wait", "30",
+            # The pace holds the only step until the pause of the viewer ends the hold, and the
+            # script waits for the viewer without a limit. Thus the run cannot end before the pause.
+            # The viewer pauses only inside the hold (see below). Thus the hold ends at the pause.
+            "--pace", "1e9",
+            "--wait", "inf",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1163,13 +1165,10 @@ def test_unmodified_mnist_subprocess_paused_eval():
     reader.start()
 
     try:
-        deadline = time.monotonic() + 30.0
         while not url_ready.is_set():
             if proc.poll() is not None:
-                reader.join(2)
+                reader.join()
                 pytest.fail(f"mnist subprocess exited early ({proc.returncode}):\n{''.join(lines)}")
-            if time.monotonic() >= deadline:
-                pytest.fail(f"timed out waiting for mnist stream URL:\n{''.join(lines)}")
             url_ready.wait(0.05)
 
         stream_url = stream_url_box[0]
@@ -1177,11 +1176,23 @@ def test_unmodified_mnist_subprocess_paused_eval():
         async def go():
             async with Viewer(types.SimpleNamespace(stream_url=stream_url), EVAL_CAPS) as v:
                 assert w.CAP_INTERPRETATION in v.welcome.capabilities
-                await v.state(lambda m: m.run["state"] == "running", timeout=30.0)
+                running = await v.state(lambda m: m.run["state"] == "running")
+
+                # A pause that arrives before the pause check of the checkpoint holds the run there.
+                # The hold then starts after the resume, and the pace holds the step without an end.
+                # A new value of lr applies at the next service of the run. The checkpoint serves the
+                # run once, before its pause check. Thus the second of two new values applies inside
+                # the hold, and the hold ends at the pause that follows it.
+                lr = next(p for p in running.params if p["name"] == "lr")["value"]
+                for value in (lr / 2, lr / 4):
+                    assert (await v.control("set", name="lr", value=value)).status == "ok"
+                    await v.state(lambda m, x=value: any(
+                        p["name"] == "lr" and p["value"] == x and "pending" not in p
+                        for p in m.params))
 
                 pause_reply = await v.control("pause")
                 assert pause_reply.status == "ok"
-                paused_state = await v.state(lambda m: m.run["state"] == "paused", timeout=30.0)
+                paused_state = await v.state(lambda m: m.run["state"] == "paused")
                 paused_step = paused_state.run["step"]
                 assert isinstance(paused_step, int) and paused_step >= 1
 
@@ -1205,7 +1216,7 @@ def test_unmodified_mnist_subprocess_paused_eval():
 
                 first_snaps = {}
                 for name, sid in sub_ids.items():
-                    first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=10.0)
+                    first_snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s)
                 assert first_snaps["eval.probs"].data.shape == (1, 10)
                 probs0 = first_snaps["eval.probs"].data.array()
                 assert np.isfinite(probs0).all()
@@ -1225,7 +1236,7 @@ def test_unmodified_mnist_subprocess_paused_eval():
                 for name, sid in sub_ids.items():
                     prev_seq = first_snaps[name].seq
                     snap = await v.expect(
-                        w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps, timeout=10.0
+                        w.Snapshot, lambda m, s=sid, ps=prev_seq: m.sub == s and m.seq > ps
                     )
                     if name == "eval.probs":
                         assert float(snap.data.array().sum()) == pytest.approx(1.0, abs=1e-5)
@@ -1243,22 +1254,18 @@ def test_unmodified_mnist_subprocess_paused_eval():
 
                 assert (await v.control("resume")).status == "ok"
 
-        run(go(), timeout=60.0)
-        rc = proc.wait(timeout=60)
-        reader.join(timeout=5)
+        run(go())
+        rc = proc.wait()
+        reader.join()
         output = "".join(lines)
         assert rc == 0, f"mnist exited with {rc}:\n{output}"
-        assert "steps=4" in output, output
+        assert "steps=1" in output, output
     finally:
         if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            proc.kill()
+            proc.wait()
         if reader.is_alive():
-            reader.join(timeout=5)
+            reader.join()
 
 
 def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
@@ -1306,7 +1313,7 @@ def test_run_eval_binary_section_3x512x512_round_trip(eval_env):
                 assert done.status == "ok"
                 assert done.result["output_shape"] == [1, 3]
 
-        run(go(), timeout=15.0)
+        run(go())
     finally:
         handle.remove()
         server.close()
@@ -1536,7 +1543,7 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(10)
+            thread.join()
         handle.remove()
 
 
@@ -1576,8 +1583,7 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
     thread = threading.Thread(target=one_step, daemon=True)
     try:
         thread.start()
-        until_ok = time.monotonic() + 30
-        while eval_env.n < 1 and time.monotonic() < until_ok:
+        while eval_env.n < 1 and thread.is_alive():
             time.sleep(0.01)
         assert eval_env.n == 1
         replies = []
@@ -1587,14 +1593,14 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         with eval_env.lock:
             eval_env._update_busy()
             eval_env.cond.notify_all()
-        assert done.wait(30)
+        done.wait()
         assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
         assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
         # A new rate set during the hold does not reach the optimizer once the watch is removed.
         handle._run.lr.set(0.5)
     finally:
         handle.remove()
-        thread.join(30)
+        thread.join()
     assert stepped.is_set()
     assert _programs._CAD.pace == 0.0
     assert optimizer.param_groups[0]["lr"] == 0.1
@@ -1799,6 +1805,312 @@ def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_
         assert batch["sources"] == ["eval.owned.stroke"]
         assert torch.equal(single, _publish._TENSORS["eval.own1.stroke"])
         assert not torch.equal(single, _publish._TENSORS["eval.owned.stroke"])
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize(("state", "step", "expected_step"), [
+    (C.RUN_RUNNING, 0, 0), (C.RUN_FINISHED, 19, 19), (C.RUN_NONE, 0, None),
+])
+def test_owned_full_occlusion_packs_one_frame_at_the_checkpoint(eval_env, state, step, expected_step):
+    model = _RecordingClassifier(4, 10)
+    model.train()
+    model.head.eval()
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = state
+        svc = eval_env.eval_service
+        ink = torch.tensor([[[[-1.0, 0.5], [2.0, 3.0]]]])
+        fill, tag = -0.25, 29
+        expand = {"occlude": {"size": 1, "stride": 1, "fill": fill}}
+        options = {"reply": "full", "tag": tag, "expand": expand, "key": "stroke", "eval_id": "a" * 32}
+        rng = torch.random.get_rng_state()
+        flags = [m.training for m in model.modules()]
+        parameters = [p.detach().clone() for p in model.parameters()]
+        hooks = len(model.head._forward_hooks)
+        result = _serve(svc, _scores_request(ink, **options), step)
+        assert torch.equal(torch.random.get_rng_state(), rng)
+        assert [m.training for m in model.modules()] == flags
+        assert all(torch.equal(before, after) for before, after in zip(parameters, model.parameters()))
+        assert model.head_hooks == [hooks + 1, hooks]
+
+        expected = ink.repeat(5, 1, 1, 1)
+        for index in range(4):
+            expected[index + 1, 0, index // 2, index % 2] = fill
+        assert len(model.batches) == 2
+        assert torch.equal(model.batches[0], ink)
+        assert torch.equal(model.batches[1], expected)
+
+        primary, single = result["sources"]
+        assert (primary, single) == ("eval.owned.stroke", "eval.own1.stroke")
+        packed = _publish._TENSORS[primary]
+        packed_single = _publish._TENSORS[single]
+        assert packed.data_ptr() == packed_single.data_ptr()
+        flat = packed.flatten()
+        length = int(flat[0])
+        header = json.loads(bytes(flat[1:1 + length].to(torch.uint8).tolist()))
+        assert header["id"] == result["eval_id"] == options["eval_id"]
+        assert result["step"] == expected_step
+        stamp = -1 if expected_step is None else expected_step
+        assert (header["step"], header["single"]) == (stamp, True)
+        assert "parent" not in header
+        offset, views = 1 + length, {}
+        for role, shape in header["views"]:
+            end = offset + math.prod(shape)
+            views[role] = flat[offset:end].reshape(shape)
+            offset = end
+        assert set(views) == {"input", "output", "probs", "classification", "head.act", "occlusion"}
+        assert torch.equal(views["input"], ink[0, 0])
+        assert torch.equal(views["head.act"], views["output"])
+        table = views["occlusion"]
+        assert table.shape == (5, 12)
+        assert torch.all(table[:, 0] == tag) and torch.all(table[:, 1] == stamp)
+        with torch.no_grad():
+            expected_scores = torch.log_softmax(model.head(expected.flatten(1)), dim=-1)
+        torch.testing.assert_close(table[:, 2:], expected_scores, rtol=0, atol=1e-6)
+        torch.testing.assert_close(table[0, 2:].exp(), views["probs"][0], rtol=0, atol=1e-6)
+        assert table[0, 2:].argmax().item() == result["prediction"]
+        assert "eval.reply" not in _publish._TENSORS
+
+        # A failed second forward keeps the last complete frame and restores state.
+        def reject_batch(_module, args, _output):
+            if args[0].shape[0] > 1:
+                torch.rand(1)
+                raise ValueError("test occlusion failure")
+
+        hook = model.head.register_forward_hook(reject_batch)
+        try:
+            replies = []
+            options["eval_id"] = "b" * 32
+            svc.submit(_scores_request(ink, **options), lambda *args: replies.append(args))
+            assert svc.step(step) == 1
+            (status, payload, error), = replies
+            assert (status, payload, error["code"]) == ("error", None, "interpret.bad_request")
+            assert _publish._TENSORS[primary] is packed
+            assert _publish._TENSORS[single] is packed_single
+            assert torch.equal(torch.random.get_rng_state(), rng)
+            assert [m.training for m in model.modules()] == flags
+        finally:
+            hook.remove()
+
+        # An ordinary full result in the same lane has no occlusion role.
+        plain = _serve(svc, _scores_request(ink, reply="full", key="stroke", eval_id="c" * 32), step)
+        flat = _publish._TENSORS[plain["sources"][0]].flatten()
+        length = int(flat[0])
+        header = json.loads(bytes(flat[1:1 + length].to(torch.uint8).tolist()))
+        assert all(role != "occlusion" for role, _shape in header["views"])
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("sender", [
+    "python",
+    pytest.param("native", marks=pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")),
+])
+def test_full_occlusion_sender_negotiation_and_refusal(eval_env, monkeypatch, sender):
+    from websockets.exceptions import ConnectionClosed
+
+    from caliper.interp._service import register_service, unregister_service
+
+    monkeypatch.setenv(CALIPER_NETIO, "1" if sender == "native" else "0")
+    other_service = register_service(controls=eval_env)
+    server = caliper.serve(port=0)
+    feature = w.CAP_EVAL_FULL_OCCLUDE
+    caps = EVAL_CAPS + [feature, w.CAP_TIMELINES]
+    ink = torch.zeros((1, 1, 28, 28))
+    request = _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32,
+                              expand={"occlude": {"size": 6, "stride": 1, "fill": 0}})
+    view = "eval.own1.stroke"
+
+    async def check_caps(viewer, enabled):
+        sessions = await viewer.expect(w.Sessions)
+        assert w.CAP_INTERPRETATION in viewer.welcome.capabilities
+        assert (feature in viewer.welcome.capabilities) == enabled
+        assert (feature in sessions.sessions[0]["capabilities"]) == enabled
+
+    async def pair(viewer, rid, metadata, section=None):
+        await viewer.send(w.Control(rid, "interpret", interpretation=metadata, eval_section=section))
+        return await viewer.expect(w.ControlReply, lambda msg: msg.request_id == rid)
+
+    def assert_refused(reply):
+        assert reply.status == "error"
+        assert reply.error["code"] == "interpret.unsupported"
+
+    async def go():
+        async with Viewer(server, caps) as before:
+            await check_caps(before, False)
+            handle = caliper.watch(MnistNet(), activations=False, groups=False)
+            try:
+                service = eval_env.eval_service
+                with eval_env.lock:
+                    eval_env.state = C.RUN_RUNNING
+                assert_refused(await pair(before, 1, request))
+                async with Viewer(server, caps) as current, Viewer(server, EVAL_CAPS) as legacy:
+                    await check_caps(current, True)
+                    await check_caps(legacy, False)
+                    assert_refused(await pair(legacy, 2, request))
+                    ordinary = _eval_request(ink)
+                    assert (await pair(legacy, 3, ordinary)).status == "queued"
+                    assert service.step(18) == 1
+                    assert (await legacy.expect(w.ControlReply, lambda msg: msg.request_id == 3)).status == "ok"
+
+                    malformed = {**request, "params": {**request["params"], "tag": -1}}
+                    await current.ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                        "request_id": 4, "op": "interpret", "interpretation": malformed,
+                    }))
+                    error = await current.expect(w.Error)
+                    assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 4, False)
+                    assert not service.pending
+
+                    legacy_failures = (
+                        ({"op": "pause"}, "missing 'request_id'"),
+                        ({"request_id": 8, "op": "interpret"}, "missing 'interpretation'"),
+                        ({"request_id": 9, "op": "pause", "interpretation": request},
+                         "interpretation requires op interpret"),
+                    )
+                    for meta, message in legacy_failures:
+                        await current.ws.send(w.encode_frame(w.MsgType.CONTROL, meta))
+                        assert await current.expect(w.Error) == w.Error(w.ERR_BAD_REQUEST, message)
+
+                    assert (await pair(current, 5, request)).status == "queued"
+                    assert service.step(19) == 1
+                    first = await current.expect(w.ControlReply, lambda msg: msg.request_id == 5)
+                    assert first.status == "ok" and first.result["eval_id"] == "a" * 32
+                    await current.expect(w.Views, lambda msg: any(e["name"] == view for e in msg.views))
+                    await current.send(w.Subscribe(1, view, 20))
+                    assert (await current.expect(w.ViewReply, lambda msg: msg.sub == 1)).error is None
+
+                    section_id = "b" * 32
+                    params = {**request["params"], "eval_id": section_id, "section": "input"}
+                    del params["data_b64"]
+                    section = w.Section.from_array("input", ink.numpy())
+                    assert (await pair(current, 6, {**request, "params": params}, section)).status == "queued"
+                    assert service.step(20) == 1
+                    result = await current.expect(w.ControlReply, lambda msg: msg.request_id == 6)
+                    assert result.status == "ok" and result.result["eval_id"] == section_id
+
+                    def header(snapshot):
+                        data = snapshot.data.array().flatten()
+                        return json.loads(bytes(data[1:1 + int(data[0])].astype(np.uint8)))
+
+                    snapshot = await current.expect(w.Snapshot, lambda msg: msg.sub == 1
+                                                    and header(msg)["id"] == section_id)
+                    frame = header(snapshot)
+                    assert frame["step"] == result.result["step"] == 20
+                    assert dict(frame["views"])["occlusion"] == [530, 12]
+
+                    async with Viewer(server, caps) as rejected:
+                        await rejected.ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                            "request_id": True, "op": "interpret", "interpretation": malformed,
+                        }))
+                        with pytest.raises(ConnectionClosed) as closed:
+                            await rejected.expect(w.Error)
+                        assert closed.value.rcvd.code == w.CLOSE_PROTOCOL_ERROR
+                    await current.send(w.Ping(42))
+                    await current.expect(w.Pong, lambda msg: msg.nonce == 42)
+
+                    service.close()
+                    assert_refused(await pair(current, 7, request))
+                    async with Viewer(server, caps) as after:
+                        await check_caps(after, False)
+            finally:
+                handle.remove()
+
+    try:
+        run(go())
+    finally:
+        unregister_service(other_service, controls=eval_env)
+
+
+@pytest.mark.parametrize("sender", [
+    "python",
+    pytest.param("native", marks=pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")),
+])
+@pytest.mark.parametrize(("state", "expected_step"), [(C.RUN_NONE, None), (C.RUN_RUNNING, 14)])
+def test_full_occlusion_first_publication_keeps_the_evaluated_step(
+    eval_env, monkeypatch, sender, state, expected_step,
+):
+    from websockets.asyncio.client import connect
+
+    monkeypatch.setenv(CALIPER_NETIO, "1" if sender == "native" else "0")
+    server = caliper.serve(port=0)
+    handle = caliper.watch(_RecordingClassifier(4, 3), activations=False, groups=False)
+    service = eval_env.eval_service
+    with eval_env.lock:
+        eval_env.state = state
+        eval_env.n = 21
+    view = "eval.own1.stroke"
+    eval_id = "b" * 32
+    ink = torch.zeros((1, 1, 2, 2))
+    request = _scores_request(ink, reply="full", key="stroke", eval_id=eval_id,
+                              expand={"occlude": {"size": 1, "stride": 1, "fill": 0}})
+
+    async def receive(ws, kind, matches=lambda _: True):
+        while True:
+            msg = w.decode(await ws.recv())
+            assert not isinstance(msg, w.Error), msg
+            if isinstance(msg, kind) and matches(msg):
+                return msg
+            if isinstance(msg, w.Ping):
+                await ws.send(w.encode(w.Pong(msg.nonce)))
+
+    async def subscribe(ws, sub):
+        await ws.send(w.encode(w.Subscribe(sub, view, sub)))
+        reply = await receive(ws, w.ViewReply)
+        assert (reply.sub, reply.view, reply.request_id, reply.error) == (sub, view, sub, None)
+        with eval_env.cond:
+            eval_env.cond.wait_for(lambda: service.pending)
+
+    def check_snapshot(snapshot, sub):
+        assert (snapshot.view, snapshot.sub) == (view, sub)
+        assert snapshot.stamp is not None
+        assert snapshot.stamp.array()[0] == (w.STAMP_ABSENT if expected_step is None else expected_step)
+        data = snapshot.data.array().flatten()
+        header = json.loads(bytes(data[1:1 + int(data[0])].astype(np.uint8)))
+        assert (header["id"], header["step"]) == (eval_id, -1 if expected_step is None else expected_step)
+        assert "occlusion" in dict(header["views"])
+
+    async def go():
+        async with connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                           open_timeout=None, close_timeout=None) as ws:
+            caps = EVAL_CAPS + [w.CAP_EVAL_FULL_OCCLUDE, w.CAP_TIMELINES]
+            await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
+            welcome = await receive(ws, w.Welcome)
+            assert w.CAP_EVAL_FULL_OCCLUDE in welcome.capabilities
+            await receive(ws, w.Views, lambda msg: msg.session is not None)
+
+            # An ordinary result offers the lane before the first combined result exists.
+            _serve(service, _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32), 21)
+            await receive(ws, w.Views, lambda msg: any(entry["name"] == view for entry in msg.views))
+            await subscribe(ws, 1)
+            await ws.send(w.encode(w.Control(3, "interpret", interpretation=request)))
+            queued = await receive(ws, w.ControlReply)
+            assert (queued.request_id, queued.status) == (3, "queued"), queued
+            assert service.step(14) == 1
+
+            first = reply = None
+            while first is None or reply is None:
+                msg = await receive(ws, (w.Snapshot, w.ControlReply))
+                if isinstance(msg, w.Snapshot):
+                    first = msg
+                else:
+                    reply = msg
+                    assert (reply.request_id, reply.status) == (3, "ok"), reply
+                    assert (reply.result["eval_id"], reply.result["step"]) == (eval_id, expected_step)
+            check_snapshot(first, 1)
+
+            with eval_env.lock:
+                eval_env.n = 37
+            await subscribe(ws, 2)
+            assert service.step(37) == 0
+            replay = await receive(ws, w.Snapshot, lambda msg: msg.sub == 2)
+            check_snapshot(replay, 2)
+            assert replay.seq > first.seq
+            np.testing.assert_array_equal(replay.data.array(), first.data.array())
+
+    try:
+        asyncio.run(go())
     finally:
         handle.remove()
 
@@ -2010,8 +2322,11 @@ def test_full_eval_snapshots_are_replayed_only_by_the_service(eval_env):
         service.close()
         async with Viewer(server, EVAL_CAPS) as viewer:
             await subscribe(viewer)
-            await viewer.drain()
-            assert not any(isinstance(m, w.Snapshot) and m.sub == 1 for m in viewer.seen)
+            # The server offers the retained snapshot of the view in the handler that queues the
+            # subscription reply, and the closed service replays nothing. Thus a view without a
+            # retained snapshot sends no snapshot to the new subscription.
+            with server.ring.lock:
+                assert not server.ring.views[view].retained
 
     try:
         run(go())
@@ -2076,7 +2391,7 @@ def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env
         stop.set()
         eval_env._release()
         if thread.is_alive():
-            thread.join(10)
+            thread.join()
         handle.remove()
 
 

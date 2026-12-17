@@ -7,6 +7,8 @@
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_piece_input.h"
+#include "ui_piece/ui_piece_replay.h"
 #include "ui_piece/ui_vector.h"
 #include "ui_piece/ui_vm.h"
 
@@ -14,6 +16,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 #include <implot_internal.h>
+#include <toml++/toml.hpp>
 
 #include <array>
 #include <atomic>
@@ -5491,6 +5494,44 @@ std::string compute_ui_piece_hash(
         manifest["ui"] = std::move(ui_obj);
     }
 
+    // Keep input declaration order and omit the manifest defaults.
+    const toml::table parsed = toml::parse(piece_toml);
+    if (const auto* inputs = parsed["inputs"].as_array(); inputs && !inputs->empty()) {
+        nlohmann::json canonical_inputs = nlohmann::json::array();
+        for (const auto& node : *inputs) {
+            const auto* input = node.as_table();
+            if (!input)
+                return {};
+            nlohmann::json entry = {
+                {"name", (*input)["name"].value_or<std::string>("")},
+                {"kind", (*input)["kind"].value_or<std::string>("")},
+            };
+            if (const auto dtype = (*input)["dtype"].value_or<std::string>("f32"); dtype != "f32")
+                entry["dtype"] = dtype;
+            if (const auto rank = (*input)["rank_min"].value_or<std::int64_t>(1); rank != 1)
+                entry["rank_min"] = rank;
+            if (const auto rank = (*input)["rank_max"].value_or<std::int64_t>(8); rank != 8)
+                entry["rank_max"] = rank;
+            for (const char* key : {"element", "struct", "title"}) {
+                if (const auto value = (*input)[key].value<std::string>())
+                    entry[key] = *value;
+            }
+            if (const auto* fields = (*input)["fields"].as_array(); fields && !fields->empty()) {
+                entry["fields"] = nlohmann::json::array();
+                for (const auto& field : *fields) {
+                    const auto value = field.value<std::string>();
+                    if (!value)
+                        return {};
+                    entry["fields"].push_back(*value);
+                }
+            }
+            if ((*input)["optional"].value_or(false))
+                entry["optional"] = true;
+            canonical_inputs.push_back(std::move(entry));
+        }
+        manifest["inputs"] = std::move(canonical_inputs);
+    }
+
     const std::string body = normalize_lf(ui_luau);
     const std::string payload =
         "caliper-piece/1\n" + manifest.dump() + "\n--- ui.luau " + std::to_string(body.size()) + "\n" + body;
@@ -6328,6 +6369,8 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"mnist_class_axes", "1"},
         {"mnist_class_axes", "4"},
         {"mnist_class_axes", "5"},
+        {"mnist_class_axes", "7"},
+        {"mnist_class_axes", "8"},
         {"mnist_digit_inspector", "1"},
         {"digit_draw_pad", "1"},
         {"conv_layer_maps", "1"},
@@ -6353,6 +6396,16 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"pool_and_channel_detail", "2"},
         {"dense_layer_response", "2"},
         {"stroke_evidence", "1"},
+        {"digit_draw_pad", "5"},
+        {"conv_layer_maps", "3"},
+        {"pool_and_channel_detail", "3"},
+        {"dense_layer_response", "3"},
+        {"stroke_evidence", "2"},
+        {"digit_draw_pad", "6"},
+        {"conv_layer_maps", "4"},
+        {"pool_and_channel_detail", "4"},
+        {"dense_layer_response", "4"},
+        {"stroke_evidence", "3"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
@@ -7064,10 +7117,10 @@ return {
 namespace {
 
 void set_evaluation_id(caliper_ui::UiFrameInput& input, const std::string& slot,
-                       std::string id, std::string parent = {}) {
+                       std::string id, std::string parent = {}, std::optional<std::int64_t> step = {}) {
     auto it = std::find_if(input.bound_sources.begin(), input.bound_sources.end(),
                            [&](const auto& source) { return source.slot == slot; });
-    caliper::BoundSource status{slot, slot, caliper::SourceState::ready, {}, true, false,
+    caliper::BoundSource status{slot, slot, caliper::SourceState::ready, step, true, false,
                                 std::move(id), std::move(parent)};
     if (it == input.bound_sources.end()) input.bound_sources.push_back(std::move(status));
     else *it = std::move(status);
@@ -7410,6 +7463,46 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
         input.states["draw_evaluation"] = "";
         frame();
         CHECK(waiting());
+
+        const auto native = path.parent_path().parent_path() / "3/ui.luau";
+        REQUIRE_MESSAGE(vm.load(read_text_file(native)), vm.diagnostic().message);
+        input.props = {{"stroke", {{"updating", true}, {"missing", false}, {"filter", false}}}};
+        input.states["draw_evaluation"] = late;
+        input.cursor.live = true;
+        std::set<std::string> reads;
+        input.source_read = [&](std::string_view slot) { reads.emplace(slot); };
+        auto shows = [&](std::string_view text) {
+            return std::any_of(backend.labels.begin(), backend.labels.end(),
+                               [&](const std::string& label) { return label.find(text) != std::string::npos; });
+        };
+        set_evaluation_id(input, "eval_result", accepted, {}, 10);
+        for (const auto& [name, _] : panel.sources) set_evaluation_id(input, name, accepted, {}, 10);
+        frame();
+        CHECK(shows("Step 10"));
+        CHECK(shows("max 2.00"));
+        input.cursor.live = false;
+        input.props["stroke"]["missing"] = true;
+        frame();
+        CHECK(shows("Previous result. Step 10"));
+        CHECK(shows("No result at this step"));
+        CHECK(shows("max 2.00"));
+        CHECK_FALSE(waiting());
+        if (std::string_view(panel.piece) == "pool_and_channel_detail") {
+            CHECK(shows("Filter unavailable"));
+            CHECK(reads.count("conv1_filters") == 0);
+            input.props["stroke"]["filter"] = true;
+            set_evaluation_id(input, "conv1_filters", "", {}, 18);
+            frame();
+            CHECK(shows("Filter step 18"));
+            CHECK(shows("Previous result. Step 10"));
+            CHECK(reads.count("conv1_filters") == 1);
+        }
+        set_evaluation_id(input, "eval_result", "");
+        reads.clear();
+        frame();
+        CHECK(shows("No result at this step"));
+        CHECK_FALSE(shows("max 2.00"));
+        CHECK(reads.count("eval_conv1") == 0);
     }
 }
 
@@ -7526,6 +7619,442 @@ TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the 
     frame();
     CHECK_FALSE(shows("Step 13"));
     CHECK(shows("Draw a digit"));
+}
+
+TEST_CASE("ui_piece: Stroke Evidence shows retained scores and submits the independent working input") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/stroke_evidence/2/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct EvidenceBackend final : RecordingBackend {
+        std::string surface;
+        std::vector<std::string> labels;
+        std::vector<std::uint32_t> map;
+        int square = 0;
+        int square_click = 0;
+        bool disabled = false;
+        bool progress = false;
+        bool pin = false;
+        void disabled_begin(bool value) override { disabled = value; }
+        std::pair<int, bool> segmented(std::string_view label, int current, const std::vector<std::string>&) override {
+            if (label == "Square") {
+                square = current;
+                if (square_click) return {square_click, true};
+            }
+            return {current, false};
+        }
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float w, float h) override {
+            surface = id;
+            return RecordingBackend::canvas_begin(id, w, h);
+        }
+        caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+            caliper_ui::UiCanvasLocalPointer pointer;
+            if (pin && surface == "bars") {
+                pointer.clicked = true;
+                pointer.x = 1;
+            }
+            return pointer;
+        }
+        void text(std::string_view t, bool, bool) override { labels.emplace_back(t); }
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        void canvas_rect_filled(float, float, float, float h, std::uint32_t) override {
+            if (surface == "header" && h == 2) progress = true;
+        }
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (surface == "evidence" && w == 23 && h == 23) map.assign(rgba, rgba + w * h);
+        }
+    } backend;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = true;
+    const std::string full_id(32, 'a'), scores_id(32, 'b'), work_id(32, 'c');
+    input.states = {{"draw_evaluation", work_id}, {"square_size", 6}};
+    input.props = {{"stroke", {{"updating", true}, {"missing", false}}}};
+    auto& pen = input.props["stroke"];
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.map.clear();
+        backend.progress = false;
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto shows = [&](std::string_view needle) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label.find(needle) != std::string::npos; });
+    };
+    CHECK(frame().commands.empty());
+    CHECK(shows("Waiting for evidence"));
+    CHECK(backend.map.empty());
+
+    input.tensors["eval_result"] = {{1, 795}, "f32", std::vector<double>(795, 0.0)};
+    set_evaluation_id(input, "eval_result", full_id, {}, 10);
+    caliper_ui::UiCommandCall scores;
+    scores.args = {{"tag", 5}, {"expand", {{"occlude", {{"size", 6}}}}}};
+    input.tensors["eval_reply"] = scores_reply_for(scores, 14, 3, 1);
+    set_evaluation_id(input, "eval_reply", scores_id, full_id, 14);
+    std::vector<float> work(784, 1.25f);
+    work.back() = -0.375f;
+    pen["work"] = {{"id", work_id}, {"size", 6}, {"values", work}};
+    const auto out = frame();
+    REQUIRE(out.commands.size() == 1);
+    const auto& request = out.commands.front();
+    CHECK(request.name == "run.eval");
+    CHECK(request.parent_evaluation == work_id);
+    CHECK(request.args.at("reply") == "scores");
+    CHECK(request.args.at("key") == "evidence");
+    CHECK(request.args.at("tag") == 1);
+    CHECK(request.args.at("expand") == nlohmann::json({{"occlude", {{"size", 6}, {"stride", 1}, {"fill", 0}}}}));
+    const auto& bytes = *request.buffers.at("values");
+    REQUIRE(bytes.size() == work.size() * sizeof(float));
+    CHECK(std::memcmp(bytes.data(), work.data(), bytes.size()) == 0);
+    CHECK(shows("Step 14"));
+    CHECK(shows("3   90.0%"));
+    CHECK(backend.progress);
+    REQUIRE(backend.map.size() == 23 * 23);
+    const auto old_map = backend.map;
+
+    backend.square_click = 2;
+    CHECK(frame().commands.empty());
+    CHECK(input.states.at("square_size") == 3);
+    CHECK(backend.map == old_map);
+    pen["missing"] = true;
+    input.cursor.live = false;
+    backend.pin = true;
+    const auto held = frame();
+    CHECK(held.commands.empty());
+    CHECK(backend.disabled);
+    CHECK(backend.square == 4);
+    REQUIRE(held.state_writes.size() == 1);
+    CHECK(held.state_writes.front().id == "target_class");
+    CHECK(held.state_writes.front().value == 0);
+    CHECK(shows("Target 0 pinned"));
+    CHECK(shows("No result at this step"));
+    CHECK(shows("Step 14"));
+    REQUIRE(backend.map.size() == old_map.size());
+    CHECK(backend.map != old_map);
+
+    input.can_evaluate = false;
+    input.cursor.live = true;
+    pen["missing"] = false;
+    const auto frozen = frame();
+    CHECK(frozen.commands.empty());
+    CHECK(backend.disabled);
+    CHECK(shows("Target 3"));
+    CHECK_FALSE(shows("pinned"));
+    CHECK(backend.map == old_map);
+
+    backend.pin = false;
+    pen["missing"] = true;
+    input.cursor.live = false;
+    set_evaluation_id(input, "eval_reply", scores_id, work_id, 14);
+    CHECK(frame().commands.empty());
+    CHECK(backend.map.empty());
+    CHECK(shows("No result at this step"));
+}
+
+TEST_CASE("ui_piece: the published pen takes both buttons before a private frame can run") {
+    using caliper_ui::UiPieceInput;
+    HeadlessImGui context;
+    auto& host = *context.imgui;
+    host.IO.ConfigInputTrickleEventQueue = false;
+    UiPieceInput pad;
+    const auto draw = [&](bool reserve = false) {
+        context.new_frame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({400, 300});
+        ImGui::Begin("Pad", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        ImGui::SetCursorScreenPos({20, 20});
+        ImGui::BeginChild("Body", {200, 200});
+        pad.observe(host, *ImGui::GetCurrentWindow(), {20, 20});
+        if (reserve) UiPieceInput::reserve_escape(host);
+        pad.collect_live(host, false);
+        pad.accept_hits({}, caliper_ui::UiPiecePopup::None);
+        pad.accept_pen({{10, 10}, {110, 110}});
+        ImGui::EndChild();
+        ImGui::End();
+        context.end_frame();
+    };
+    draw();
+    auto button = ImGuiMouseButton_Left;
+    bool cancel = false, reserve = false;
+    SUBCASE("Left endpoint") {}
+    SUBCASE("Right endpoint") { button = ImGuiMouseButton_Right; }
+    SUBCASE("Right press and Escape in one display") { button = ImGuiMouseButton_Right; cancel = true; }
+    SUBCASE("A higher priority command owns Escape") { cancel = reserve = true; }
+    host.IO.AddMousePosEvent(60, 60);
+    host.IO.AddMouseButtonEvent(button, true);
+    if (cancel) host.IO.AddKeyEvent(ImGuiKey_Escape, true);
+    draw(reserve);
+    CHECK(UiPieceInput::keyboard_owner(host) == &pad);
+    CHECK(UiPieceInput::pen_cancelled(host) == (cancel && !reserve));
+    host.IO.AddMousePosEvent(350, 240);
+    host.IO.AddMouseButtonEvent(button, false);
+    if (cancel) host.IO.AddKeyEvent(ImGuiKey_Escape, false);
+    draw();
+    CHECK_FALSE(UiPieceInput::pen_cancelled(host));
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> piece(
+        ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::SetCurrentContext(&host);
+    int press = 0, escape = 0, release = 0, batch = 0;
+    ImVec2 point;
+    while (pad.pending_action()) {
+        ++batch;
+        pad.begin(host, *piece);
+        REQUIRE_FALSE(piece->InputEventsQueue.empty());
+        for (const auto& event : piece->InputEventsQueue) {
+            if (event.Type == ImGuiInputEventType_MousePos) point = {event.MousePos.PosX, event.MousePos.PosY};
+            if (event.Type == ImGuiInputEventType_MouseButton) {
+                CHECK(event.MouseButton.Button == button);
+                if (event.MouseButton.Down) {
+                    press = batch;
+                    CHECK(point.x == 60);
+                } else {
+                    release = batch;
+                    if (!cancel) CHECK(point.x == 350);
+                }
+            }
+            if (event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down)
+                escape = batch;
+        }
+        piece->IO.ClearEventsQueue();
+    }
+    CHECK(press > 0);
+    CHECK(release > press);
+    if (cancel && !reserve) CHECK(escape > press);
+    else CHECK(escape == 0);
+    host.IO.AddKeyEvent(ImGuiKey_Escape, true);
+    draw();
+    CHECK_FALSE(UiPieceInput::pen_cancelled(host));
+}
+
+TEST_CASE("ui_piece: live pad repeats unconfirmed ink and submits the clamped release endpoint") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/6/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct Pad final : RecordingBackend {
+        bool current = false, escape = false;
+        caliper_ui::UiCanvasInput pointer;
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view name, float, float) override {
+            current = name == "digit_pad";
+            return canvas_input();
+        }
+        caliper_ui::UiCanvasInput canvas_input() const override {
+            return current ? pointer : caliper_ui::UiCanvasInput{};
+        }
+        caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+            caliper_ui::UiCanvasLocalPointer p;
+            p.x = pointer.x;
+            p.y = pointer.y;
+            p.hovered = pointer.hovered;
+            p.active = pointer.active;
+            return p;
+        }
+        bool escape_pressed() const override { return escape; }
+    } pad;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = true;
+    auto& pen = input.props["stroke"];
+    pen = {{"epoch", 1}, {"revision", 0}, {"gesture", 0}, {"square", 3}, {"submitted", 0},
+           {"pixels", std::vector<float>(784)}, {"request_full", false}, {"updating", false}, {"missing", false}};
+    auto frame = [&]() {
+        ++input.frame;
+        auto out = vm.frame(input, pad);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        return out;
+    };
+    pad.pointer.hovered = pad.pointer.active = true;
+    pad.pointer.x = pad.pointer.y = 60;
+    pad.pointer.pressed.left = pad.pointer.down.left = true;
+    auto first = frame();
+    REQUIRE(first.commands.size() == 2);
+    const auto& edit = first.commands.front();
+    REQUIRE(edit.name == "stroke.edit");
+    REQUIRE(edit.buffers.size() == 2);
+    const auto& request = first.commands.back();
+    REQUIRE(request.name == "run.eval");
+    CHECK(request.args.at("reply") == "full");
+    CHECK(request.args.at("expand").at("occlude").at("size") == 3);
+    CHECK(request.args.at("tag") == 1);
+    CHECK(request.parent_evaluation.empty());
+    CHECK_FALSE(request.args.contains("key"));
+    pad.pointer.pressed.left = false;
+    const auto retry = frame();
+    REQUIRE_FALSE(retry.commands.empty());
+    CHECK(retry.commands.front().args == edit.args);
+    CHECK(*retry.commands.front().buffers.at("raw") == *edit.buffers.at("raw"));
+    auto pixels = [&](const auto& command) {
+        std::vector<float> data(784);
+        const auto& bytes = *command.buffers.at("raw");
+        REQUIRE(bytes.size() == data.size() * sizeof(float));
+        std::memcpy(data.data(), bytes.data(), bytes.size());
+        return data;
+    };
+    pen["pixels"] = pixels(edit);
+    pen["revision"] = edit.args.at("revision");
+    pen["gesture"] = edit.args.at("gesture");
+    pen["backup"] = std::vector<float>(784);
+    CHECK(frame().commands.empty());
+    SUBCASE("Release beyond the right edge") {
+        pad.pointer.hovered = pad.pointer.active = pad.pointer.down.left = false;
+        pad.pointer.released.left = true;
+        pad.pointer.x = 800;
+        auto last = frame();
+        REQUIRE(last.commands.size() == 2);
+        CHECK(last.commands.front().args.at("action") == "release");
+        const auto data = pixels(last.commands.front());
+        bool right_edge = false;
+        for (int y = 0; y < 28; ++y) right_edge |= data[28 * y + 27] > 0;
+        CHECK(right_edge);
+        CHECK(*last.commands.back().buffers.at("values") != *request.buffers.at("values"));
+    }
+    SUBCASE("A new held press starts a gesture after a scrub") {
+        input.cursor.live = false;
+        pen["epoch"] = 2;
+        pen["gesture"] = 0;
+        pen.erase("backup");
+        pad.pointer.x = 135;
+        pad.pointer.pressed.left = true;
+        const auto held = frame();
+        REQUIRE(held.commands.size() == 1);
+        CHECK(held.commands.front().name == "stroke.edit");
+        CHECK(held.commands.front().args.at("action") == "ink");
+        CHECK(*held.commands.front().buffers.at("backup") == *edit.buffers.at("raw"));
+        REQUIRE(held.cursor_writes.size() == 1);
+        CHECK(held.cursor_writes.front().live == true);
+    }
+    SUBCASE("Escape restores a blank backup without a command to the model") {
+        pad.escape = true;
+        const auto cancelled = frame();
+        REQUIRE(cancelled.commands.size() == 1);
+        CHECK(cancelled.commands.front().args.at("action") == "cancel");
+        CHECK(pixels(cancelled.commands.front()) == std::vector<float>(784));
+    }
+}
+
+TEST_CASE("ui_piece: Stroke Evidence pad records a held edit and restores the accepted live ink") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/5/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct PadBackend final : RecordingBackend {
+        std::string surface;
+        std::vector<std::string> labels;
+        int ink_rects = 0;
+        bool clear = false;
+        bool center = false;
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float w, float h) override {
+            surface = id;
+            return RecordingBackend::canvas_begin(id, w, h);
+        }
+        bool button(std::string_view label, float, float) override {
+            return (clear && label == "Clear") || (center && label == "Center");
+        }
+        void text(std::string_view t, bool, bool) override { labels.emplace_back(t); }
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        void canvas_rect_filled(float, float, float, float, std::uint32_t) override {
+            if (surface == "digit_pad") ++ink_rects;
+        }
+    } backend;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = false;
+    input.states["stamp_digit"] = 3;
+    input.props = {{"stroke", {{"epoch", 1}, {"revision", 4}, {"pixels", std::vector<float>(784, 0.0f)},
+                               {"updating", true}, {"missing", true}}}};
+    auto& pen = input.props["stroke"];
+    std::vector<double> full(795, -0.1307 / 0.3081);
+    full[0] = 10;
+    std::fill(full.begin() + 785, full.end(), 0.0);
+    full[785 + 7] = 0.75;
+    full[785 + 2] = 0.25;
+    input.tensors["eval_result"] = {{1, 795}, "f32", full};
+    set_evaluation_id(input, "eval_result", std::string(32, 'a'), {}, 10);
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.ink_rects = 0;
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto shows = [&](std::string_view needle) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label.find(needle) != std::string::npos; });
+    };
+    const auto held = frame();
+    REQUIRE(held.commands.size() == 1);
+    CHECK(held.commands.front().name == "stroke.edit");
+    CHECK(held.commands.front().args.at("action") == "stamp");
+    CHECK(held.commands.front().args.at("gesture") == 0);
+    CHECK(held.commands.front().args.at("revision") == 5);
+    REQUIRE(held.cursor_writes.size() == 1);
+    CHECK(held.cursor_writes.front().live == std::optional<bool>{true});
+    REQUIRE(held.state_writes.size() == 1);
+    CHECK(held.state_writes.front().id == "stamp_digit");
+    CHECK(held.state_writes.front().value == -1);
+    CHECK(shows("75.0%"));
+    CHECK(shows("Step 10"));
+    CHECK(shows("No result at this step"));
+    CHECK(backend.ink_rects > 1);
+
+    std::vector<float> accepted(784);
+    const auto& raw = *held.commands.front().buffers.at("raw");
+    REQUIRE(raw.size() == accepted.size() * sizeof(float));
+    std::memcpy(accepted.data(), raw.data(), raw.size());
+    CHECK(*std::max_element(accepted.begin(), accepted.end()) > 0.5f);
+    pen["pixels"] = accepted;
+    pen["revision"] = 5;
+    pen["epoch"] = 2;
+    pen["missing"] = false;
+    pen["request_full"] = true;
+    input.cursor.live = true;
+    const auto live = frame();
+    REQUIRE(live.commands.size() == 1);
+    CHECK(live.commands.front().name == "run.eval");
+    CHECK(live.cursor_writes.empty());
+    CHECK(live.state_writes.empty());
+    CHECK(shows("75.0%"));
+    CHECK(backend.ink_rects > 1);
+
+    pen["request_full"] = false;
+    CHECK(frame().commands.empty());
+    backend.clear = true;
+    const auto clear = frame();
+    REQUIRE(clear.commands.size() == 1);
+    CHECK(clear.commands.front().name == "stroke.edit");
+    CHECK(clear.commands.front().args.at("action") == "clear");
+    CHECK(backend.ink_rects == 1);
+    CHECK(shows("75.0%"));
+
+    // Center clips the right dot. The full request uses the exact ink left in the pad.
+    backend.clear = false;
+    backend.center = true;
+    std::vector<float> edge(784, 0.0f), centered(784), evaluated(784);
+    edge[14 * 28] = 1.0f;
+    edge[14 * 28 + 27] = 0.75f;
+    pen["pixels"] = edge;
+    const auto center = frame();
+    REQUIRE(center.commands.size() == 2);
+    CHECK(center.commands[0].args.at("action") == "center");
+    CHECK(center.commands[1].name == "run.eval");
+    const auto& center_raw = *center.commands[0].buffers.at("raw");
+    const auto& center_input = *center.commands[1].buffers.at("values");
+    REQUIRE(center_raw.size() == centered.size() * sizeof(float));
+    REQUIRE(center_input.size() == evaluated.size() * sizeof(float));
+    std::memcpy(centered.data(), center_raw.data(), center_raw.size());
+    std::memcpy(evaluated.data(), center_input.data(), center_input.size());
+    CHECK(centered[14 * 28 + 2] == 1.0f);
+    for (std::size_t i = 0; i < centered.size(); ++i)
+        CHECK(evaluated[i] == static_cast<float>((centered[i] - 0.1307) / 0.3081));
 }
 
 TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuous stroke with Updating") {

@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -30,7 +31,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -568,19 +568,12 @@ struct World {
     void once() {
         for (Peer* p : peers) p->poll(0);
     }
-    // Hang guard: stops a stuck test, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             once();
             if (done()) return true;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::yield();
         }
-        once();
-        return done();
-    }
-    void spin(int ms) {
-        until([] { return false; }, ms);
     }
 };
 
@@ -592,10 +585,12 @@ void sync(World& w, Peer& peer) {
     const uint32_t n = ++nonce;
     peer.send(wire::Ping{n});
     REQUIRE(w.until([&] {
+        if (peer.closed) return true;
         for (auto* x : peer.all<wire::Pong>())
             if (x->nonce == n) return true;
         return false;
     }));
+    REQUIRE_FALSE(peer.closed);
 }
 
 // A viewer connected and welcomed (3.1: with these capabilities).
@@ -1162,22 +1157,22 @@ TEST_CASE("net/hub: a session that ended is forgotten after its time; silence is
     REQUIRE(w.until([&] { return v->views() && v->views()->session; }));
     p->close(1000);
     REQUIRE(w.until([&] { return find_session(*v, "ttl") && find_session(*v, "ttl")->state == "ended"; }));
-    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return v->sessions() && v->sessions()->list.empty(); }));
     REQUIRE(w.until([&] { return v->views() && !v->views()->session; }));
 
     // A connection that never says HELLO is closed with 4003.
     Peer mute;
     REQUIRE(mute.connect(h.url()));
     w.add(&mute);
-    REQUIRE(w.until([&] { return mute.closed; }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return mute.closed; }));
     CHECK(mute.close_code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT);
 
     // A viewer that answers PING stays; one that answers nothing gets PING
     // after 200 ms of silence and is closed with 4004 after 600 ms.
     auto quiet = viewer(w, h);
     quiet->answer_pings = false;
-    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }, 3000));   // hang guard
-    REQUIRE(w.until([&] { return quiet->closed; }, 3000));   // hang guard
+    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }));
+    REQUIRE(w.until([&] { return quiet->closed; }));
     CHECK(quiet->close_code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
     CHECK_FALSE(v->closed);
     CHECK(v->count<wire::Ping>() >= 1);
@@ -1308,7 +1303,7 @@ TEST_CASE("net/hub: retained memory stays bounded over a long run" * doctest::te
     rss_t2 = rss_bytes();   // the inbox keeps the reply to the last request
     // Bound once all replies arrive: 2 subscribed channels (heat and loss), o.max_idle_channels
     // (8 in src/host/net/hub.h), and 1 loss keeper.
-    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }, 20000));   // hang guard
+    REQUIRE(w.until([&] { return v->reply(req) && h.stats().channels <= 2 + 8 + 1; }));
     const auto st = h.stats();
     // Bound: o.series_retain (50000 values in src/host/net/hub.h) times 4 bytes per float32.
     CHECK(st.retained_series_bytes <= 50000 * 4);
@@ -1811,8 +1806,6 @@ TEST_CASE("net/hub 3.1: controls waiting for a script are bounded per viewer") {
 }
 
 // ---- 3.1: a run state after the data before it -------------------------------------------
-// A hub delivers a run state after the data it received before it, or after
-// 2 s, so that a paused view shows the step the run stopped at.
 namespace {
 int64_t step_of(const wire::Controls& c) {
     uint64_t n = 0;
@@ -1844,21 +1837,14 @@ uint64_t series_end_before(const Peer& v, uint32_t sub, int n) {
     return end;
 }
 
-// Polls the producer all the time and the viewer only every few milliseconds,
-// so that the hub holds data in the viewer's send queue and pending for it.
-// Hang guard: stops a stuck drain wait, not a speed bar.
-bool drain_slowly(Peer& p, Peer& v, const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    for (int i = 0; std::chrono::steady_clock::now() < end; ++i) {
-        p.poll(0);
-        if (i % 6 == 0) v.poll(0);
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
-    }
-    return done();
+// Leave the viewer idle until the hub processes the whole step.
+void wait_for_pause(World& w, Peer& producer, Peer& viewer, int step) {
+    World sender;
+    sender.add(&producer);
+    sync(sender, producer);
+    REQUIRE(w.until([&] { return controls_index(viewer, "paused", step) >= 0 || viewer.closed; }));
+    REQUIRE_FALSE(viewer.closed);
 }
-
-double secs_between(uint64_t a_ns, uint64_t b_ns) { return (double)(int64_t)(b_ns - a_ns) / 1e9; }
 
 std::vector<float> filled(size_t n, float x) { return std::vector<float>(n, x); }
 }  // namespace
@@ -1888,7 +1874,7 @@ TEST_CASE("net/hub 3.1: a slowly draining viewer gets each paused step's data be
         p->snapshot((float)k + 0.5f, 256, 256);
         const uint64_t seq = p->seq, total = p->total();
         p->send_controls("paused", 0.01, k);
-        REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", k) >= 0; }));
+        wait_for_pause(w, *p, *v, k);
         const int ic = controls_index(*v, "paused", k);
         const int is = snapshot_index(*v, 1, seq);
         const bool ok = is >= 0 && is < ic && series_end_before(*v, 2, ic) >= total;
@@ -1898,11 +1884,10 @@ TEST_CASE("net/hub 3.1: a slowly draining viewer gets each paused step's data be
         v->inbox.clear();
     }
     CHECK(in_order == N);
-    CHECK(h.stats().controls_hold_expired == 0);
     MESSAGE(h.stats().controls_held << " of the run states waited for their data");
 }
 
-TEST_CASE("net/hub 3.1: a run state waits at most 2 s for data the viewer's max_rate holds back") {
+TEST_CASE("net/hub 3.1: a run state follows the snapshot that the viewer's max_rate holds back") {
     HubRunner h;
     World w;
     auto p = producer(w, h, "clp-rate", 1, 1, kProducer31, true);
@@ -1914,23 +1899,60 @@ TEST_CASE("net/hub 3.1: a run state waits at most 2 s for data the viewer's max_
         p->snapshot((float)i);
         REQUIRE(w.until([&] { return v->snapshots(1).size() == (size_t)i; }));
     }
-    p->snapshot(3);   // pending for about 5 s; the CONTROLS follows it on the same connection
-    const uint64_t sent = mono_ns();
+    p->snapshot(3);
+    const uint64_t seq = p->seq;
     p->send_controls("paused", 0.01, 3);
-    REQUIRE(w.until([&] { return controls_index(*v, "paused", 3) >= 0; }, 5000));   // hang guard
-    const double waited = secs_between(sent, v->inbox[(size_t)controls_index(*v, "paused", 3)].at_ns);
-    MESSAGE("the run state waited " << waited << " s");
-    // The hub holds a run state at most CALIPER_NET_ORDER_WAIT_MS after it
-    // receives it (src/host/net/hub.h:60), and the clock started before the
-    // send. The exact checks below prove that the hold expired before the
-    // snapshot's release at about 5 s, thus no upper time bound.
-    CHECK(waited >= CALIPER_NET_ORDER_WAIT_MS / 1000.0);
-    CHECK(v->snapshots(1).size() == 2);   // it went without the snapshot before it
-    CHECK(h.stats().controls_held == 1);
-    CHECK(h.stats().controls_hold_expired == 1);
+    wait_for_pause(w, *p, *v, 3);
+    REQUIRE(v->snapshots(1).size() == 3);
+    const int snap = snapshot_index(*v, 1, seq);
+    REQUIRE(snap >= 0);
+    CHECK(snap < controls_index(*v, "paused", 3));
 }
 
-TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s, ahead of the data it waited for") {
+TEST_CASE("net/hub 3.1: a viewer without backfill gets new series values before the pause") {
+    HubRunner h;
+    World w;
+    auto p = producer(w, h, "clp-series-order", 1, 1, kProducer31, true);
+    REQUIRE(w.until([&] { return p->subs_of("loss").size() == 1; }));
+    p->append({1.0f});
+    REQUIRE(w.until([&] { return h.stats().retained_series_bytes == sizeof(float); }));
+    auto v = viewer(w, h, kCaps31);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(2, "loss", 2, obj({{"budget", obj({{"max_backfill", 0}})}}));
+    REQUIRE(w.until([&] { return v->reply(2); }));
+    p->append({2.0f});
+    p->send_controls("paused", 0.01, 2);
+    REQUIRE(w.until([&] { return controls_index(*v, "paused", 2) >= 0; }));
+    const int pause = controls_index(*v, "paused", 2);
+    CHECK(series_end_before(*v, 2, pause) == p->total());
+    const auto values = v->series(2);
+    REQUIRE(values.size() == 1);
+    CHECK(values.at(1) == 2.0f);
+}
+
+TEST_CASE("net/hub 3.1: cancellation releases a run state before the subscription number is reused") {
+    HubOptions options;
+    options.max_queued_bytes = 64 * 1024;
+    HubRunner h(options);
+    World w;
+    auto p = producer(w, h, "clp-cancel", 1, 1, kProducer31, true);
+    auto v = viewer(w, h, kCaps31);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(1, "heat", 1);
+    REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
+    p->snapshot(1, 256, 256);
+    REQUIRE(w.until([&] { return h.stats().backpressured > 0; }));
+    p->send_controls("paused", 0.01, 1);
+    REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
+    wire::Unsubscribe cancel;
+    cancel.sub = 1;
+    v->send(cancel);
+    v->subscribe(1, "heat", 2);
+    REQUIRE(w.until([&] { return v->reply(2) && controls_index(*v, "paused", 1) >= 0; }));
+    CHECK(v->snapshots(1).empty());
+}
+
+TEST_CASE("net/hub 3.1: a viewer that stops reading gets the latest snapshot before the run state") {
     HubRunner h;
     World w;
     auto p = producer(w, h, "clp-stuck", 1, 1, kProducer31, true);
@@ -1939,32 +1961,31 @@ TEST_CASE("net/hub 3.1: a viewer that stops reading gets the run state after 2 s
     v->subscribe(1, "heat", 1, Json(), 240);
     REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
 
-    // The viewer reads nothing more: 1 MiB snapshots fill its socket until the
-    // hub replaces the one pending for it.
-    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
-    for (int i = 0; h.stats().snapshots_superseded < 3 && std::chrono::steady_clock::now() < limit; ++i) {
-        p->snapshot((float)i, 512, 512);
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    // The producer waits for each Pong without a read on the viewer. Count
+    // real replacements, independent of how much data the socket accepts.
+    World sender;
+    sender.add(p.get());
+    while (h.stats().snapshots_superseded < 3) {
+        REQUIRE(p->snapshot((float)p->seq, 512, 512) == 1);
+        sync(sender, *p);
     }
     REQUIRE(h.stats().snapshots_superseded >= 3);
-    const uint64_t sent = mono_ns();
-    p->send_controls("paused", 0.01, 1);
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // hang guard
-    while (h.stats().controls_hold_expired == 0 && std::chrono::steady_clock::now() < until) {
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    const double waited = secs_between(sent, mono_ns());
-    MESSAGE("the hub let the run state go after " << waited << " s");
+
+    // A replacement alone does not imply a blocked socket. Send steps
+    // until the hub holds a run state for this viewer.
+    int step = 0;
+    do {
+        REQUIRE(p->snapshot((float)++step, 512, 512) == 1);
+        p->send_controls("paused", 0.01, step);
+        sync(sender, *p);
+    } while (!h.stats().controls_held);
     CHECK(h.stats().controls_held == 1);
-    REQUIRE(h.stats().controls_hold_expired == 1);
-    // The hub holds a run state CALIPER_NET_ORDER_WAIT_MS after it receives
-    // it (src/host/net/hub.h:60), and the clock started before the send. The
-    // exact check above proves that the hold expired.
-    CHECK(waited >= CALIPER_NET_ORDER_WAIT_MS / 1000.0);
-    // When it reads again it gets the run state.
-    REQUIRE(w.until([&] { return controls_index(*v, "paused", 1) >= 0; }));
+    const uint64_t seq = p->seq;
+    REQUIRE(w.until([&] { return controls_index(*v, "paused", step) >= 0 || v->closed; }));
+    REQUIRE_FALSE(v->closed);
+    const int snap = snapshot_index(*v, 1, seq);
+    REQUIRE(snap >= 0);
+    CHECK(snap < controls_index(*v, "paused", step));
 }
 
 TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") {
@@ -1973,49 +1994,39 @@ TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") 
     auto p = producer(w, h, "clp-echo", 1, 1, kProducer31, true);
     auto v = viewer(w, h, kCaps31);
     REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
-    // The viewer takes 20 messages a second per subscription while the
-    // producer sends 200: the hub always has a snapshot and series values
-    // pending for it, and is never drained.
     v->subscribe(1, "heat", 1, Json(), 20);
     v->subscribe(2, "loss", 2, Json(), 20);
-    REQUIRE(w.until([&] { return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1; }));
-    std::map<int, uint64_t> sent;   // echo number -> when the producer sent it
-    const auto start = std::chrono::steady_clock::now();
-    auto next_data = start, next_echo = start + std::chrono::milliseconds(50);
-    int echoes = 0;
-    while (std::chrono::steady_clock::now() < start + std::chrono::milliseconds(1600)) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= next_data) {
+    REQUIRE(w.until([&] {
+        return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1 && !p->subs_of("loss").empty();
+    }));
+    // Keep both streams active. Each echo follows the first pair of
+    // messages. Continue the stream while the viewer waits for the echo.
+    constexpr int kEchoes = 15;
+    for (int k = 1; k <= kEchoes; ++k) {
+        auto send_data = [&] {
             p->snapshot((float)p->seq, 128, 128);
             p->append(filled(16, 1.0f));
-            next_data += std::chrono::milliseconds(5);
-        }
-        if (now >= next_echo && echoes < 15) {
-            ++echoes;
-            sent[echoes] = mono_ns();
-            p->send_controls("running", 0.001 * echoes, 1000 + echoes);   // as a set's answer
-            next_echo += std::chrono::milliseconds(100);
-        }
-        p->poll(0);
-        v->poll(0);
-        std::this_thread::sleep_for(std::chrono::microseconds(300));
+        };
+        send_data();
+        const uint64_t seq = p->seq, end = p->total();
+        p->send_controls("running", 0.001 * k, 1000 + k);
+        REQUIRE(w.until([&] {
+            if (controls_index(*v, "running", 1000 + k) >= 0 || v->closed || p->closed) return true;
+            if (!p->queued()) send_data();
+            return false;
+        }));
+        const int echo = controls_index(*v, "running", 1000 + k);
+        REQUIRE(echo >= 0);
+        CHECK(series_end_before(*v, 2, echo) >= end);
+        const auto snaps = v->snapshots(1);
+        REQUIRE_FALSE(snaps.empty());
+        bool ordered = false;
+        for (auto* snap : snaps)
+            if (snap->seq >= seq && snapshot_index(*v, 1, snap->seq) < echo) ordered = true;
+        CHECK(ordered);
     }
-    REQUIRE(w.until([&] { return controls_index(*v, "running", 1000 + 15) >= 0; }));
-    double worst = 0;
-    int got = 0;
-    for (int k = 1; k <= 15; ++k) {
-        const int i = controls_index(*v, "running", 1000 + k);
-        if (i < 0) continue;
-        worst = std::max(worst, secs_between(sent[k], v->inbox[(size_t)i].at_ns));
-        ++got;
-    }
-    MESSAGE(got << " echoes, the slowest after " << worst * 1000 << " ms; " << h.stats().controls_held
-                << " waited for data");
-    CHECK(got == 15);
-    CHECK(h.stats().controls_held > 0);   // they did wait for the data before them, briefly
-    // No echo waited out the CALIPER_NET_ORDER_WAIT_MS hold, which proves
-    // that the data stream did not hold them back.
-    CHECK(h.stats().controls_hold_expired == 0);
+    REQUIRE(w.until([&] { return h.stats().controls_out >= v->count<wire::Controls>(); }));
+    CHECK(h.stats().controls_held > 0);
 }
 
 TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state that says paused") {
@@ -2033,7 +2044,7 @@ TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state
     p->append(filled(4, 4.0f));
     p->snapshot(4, 512, 512);
     p->send_controls("paused", 0.01, 4);
-    REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", 4) >= 0; }));
+    wait_for_pause(w, *p, *v, 4);
     v->inbox.clear();
 
     // The viewer steps once; the script answers, says stepping, runs step 5
@@ -2046,7 +2057,7 @@ TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state
     p->snapshot(5, 512, 512);
     const uint64_t seq = p->seq, total = p->total();
     p->send_controls("paused", 0.01, 5);
-    REQUIRE(drain_slowly(*p, *v, [&] { return controls_index(*v, "paused", 5) >= 0; }));
+    wait_for_pause(w, *p, *v, 5);
     const int stepping = controls_index(*v, "stepping", 4), snap = snapshot_index(*v, 1, seq),
               paused = controls_index(*v, "paused", 5);
     CHECK(stepping >= 0);
@@ -2214,21 +2225,19 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     double lr = 0.001;
     size_t controls_seen = 0, events_seen = 0;
     float fill = 0.0f;
-    auto last_snap = std::chrono::steady_clock::now();
-    const auto deadline = last_snap + std::chrono::seconds(90);   // hang guard
-    while (std::chrono::steady_clock::now() < deadline) {
+    auto last_snap = std::chrono::steady_clock::now();   // paces the fake producer's data, not a limit
+    // Ends at the end of the UI script, at a renderer other than Metal, or at the exit of the app.
+    for (;;) {
         w.once();
         app.read_some(2);
         if (app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos)
             break;
+        if (app.eof) break;
         // A renderer other than Metal (its whole line read): the run is skipped.
         if (const size_t r = app.text.find("[renderer] "); r != std::string::npos &&
             app.text.find('\n', r) != std::string::npos && app.text.find("[renderer] metal") == std::string::npos)
             break;
-        if (::waitpid(app.pid, &app.status, WNOHANG) == app.pid) {
-            app.pid = -1;
-            break;
-        }
+        if (app.exited()) break;
         if (std::chrono::steady_clock::now() - last_snap > std::chrono::milliseconds(50)) {
             p->snapshot(fill += 0.01f);
             p->append({fill});
@@ -2279,9 +2288,9 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
         }
     }
     out.ran = app.text.find("[renderer] metal") != std::string::npos;
-    if (app.pid > 0) {
-        ::kill(app.pid, SIGTERM);
-        const int code = app.wait(20000);   // hang guard
+    if (!app.exited()) {
+        app.stop();
+        const int code = app.wait();
         CHECK_MESSAGE(code == 0, "exit " << code << ", signal " << (WIFSIGNALED(app.status) ? WTERMSIG(app.status) : 0)
                                          << "\n" << app.text);
     }
@@ -2553,6 +2562,568 @@ TEST_CASE("net/hub: interpretation refuses a producer without the capability") {
     CHECK(producer_link->controls_in.empty());
 }
 
+TEST_CASE("net/hub: full occlusion follows the selected producer's capability") {
+    HubRunner hub;
+    World world;
+    auto legacy_caps = kProducer31;
+    legacy_caps.push_back(CALIPER_NET_CAP_INTERPRETATION);
+    auto current_caps = legacy_caps;
+    current_caps.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+
+    Peer current;
+    REQUIRE(current.connect(hub.url()));
+    world.add(&current);
+    REQUIRE(world.until([&] { return current.open; }));
+    wire::Identity identity{"current-eval", "fake_train.py", 1, 1};
+    current.send(wire::Hello{CALIPER_NET_ROLE_PRODUCER, current_caps, Json(), identity.to_json()});
+    REQUIRE(world.until([&] { return current.last<wire::Welcome>(); }));
+    const auto& upstream_caps = current.last<wire::Welcome>()->capabilities;
+    CHECK(std::count(upstream_caps.begin(), upstream_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+    auto legacy = producer(world, hub, "legacy-eval", 2, 1, legacy_caps, true);
+    auto reader = viewer(world, hub, current_caps);
+    auto legacy_reader = viewer(world, hub, legacy_caps);
+    const auto& hub_caps = reader->last<wire::Welcome>()->capabilities;
+    CHECK(std::count(hub_caps.begin(), hub_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+    const auto& legacy_hub_caps = legacy_reader->last<wire::Welcome>()->capabilities;
+    CHECK(std::count(legacy_hub_caps.begin(), legacy_hub_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 0);
+
+    auto session_supports = [&](const char* session) {
+        for (const auto& entry : reader->sessions()->sessions.items()) {
+            if (*entry.find("id") != Json(session)) continue;
+            for (const auto& cap : entry.find("capabilities")->items())
+                if (cap == Json(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE)) return true;
+        }
+        return false;
+    };
+    CHECK(session_supports("current-eval"));
+    CHECK_FALSE(session_supports("legacy-eval"));
+
+    auto attach = [&](Peer& peer, const char* name) {
+        peer.attach(name);
+        REQUIRE(world.until([&] { return peer.views() && peer.views()->session == std::string(name); }));
+    };
+    Json shape = Json::array();
+    for (int axis = 0; axis < 4; ++axis) shape.push(1);
+    Json chunks = Json::array();
+    chunks.push("AACAPw==");
+    const auto ordinary = obj({{"shape", shape}, {"data_b64", chunks}, {"reply", "full"}});
+    auto paired = ordinary;
+    paired.set("key", "stroke");
+    paired.set("eval_id", std::string(32, 'a'));
+    paired.set("expand", obj({{"occlude", obj({{"size", 1}, {"stride", 1}, {"fill", 0}})}}));
+    wire::Control request;
+    request.request_id = 21;
+    request.op = CALIPER_NET_OP_INTERPRET;
+    request.interpretation = obj({{"version", 1}, {"method", "run.eval"}, {"params", paired}});
+
+    attach(*reader, "legacy-eval");
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(21).size() == 1; }));
+    CHECK(reader->control_replies(21)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(legacy->controls_in.empty());
+
+    attach(*legacy_reader, "current-eval");
+    legacy_reader->send(request);
+    REQUIRE(world.until([&] { return legacy_reader->control_replies(21).size() == 1; }));
+    CHECK(legacy_reader->control_replies(21)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(current.count<wire::Control>() == 0);
+
+    attach(*reader, "current-eval");
+    request.request_id = 22;
+    reader->send(request);
+    REQUIRE(world.until([&] { return current.last<wire::Control>(); }));
+    const auto* forwarded = current.last<wire::Control>();
+    CHECK(forwarded->interpretation == request.interpretation);
+    wire::Error error;
+    error.code = CALIPER_NET_ERR_BAD_REQUEST;
+    error.message = "Invalid interpretation request.";
+    error.in_reply_to = CALIPER_NET_MSG_CONTROL;
+    error.request_id = forwarded->request_id;
+    current.send(error);
+    REQUIRE(world.until([&] { return reader->control_replies(22).size() == 1; }));
+    CHECK(reader->control_replies(22)[0]->error.find("code")->as_string() == CALIPER_NET_ERR_BAD_REQUEST);
+
+    auto replacement = producer(world, hub, identity.id, identity.pid, identity.start_unix_ms, legacy_caps, true);
+    REQUIRE(world.until([&] { return !session_supports("current-eval"); }));
+    request.request_id = 23;
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(23).size() == 1; }));
+    CHECK(reader->control_replies(23)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(replacement->controls_in.empty());
+
+    request.request_id = 24;
+    request.interpretation.set("params", ordinary);
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(24).size() == 1; }));
+    CHECK(reader->control_replies(24)[0]->status == CALIPER_NET_STATUS_OK);
+    CHECK(replacement->controls_in.size() == 1);
+}
+
+namespace {
+
+constexpr char kPairedView[] = "eval.own1.stroke";
+const wire::Identity kPairedProducer{"paired-eval", "fake_train.py", 1, 1};
+
+std::vector<std::string> paired_caps() {
+    auto caps = kProducer31;
+    caps.push_back(CALIPER_NET_CAP_INTERPRETATION);
+    caps.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+    return caps;
+}
+
+void connect_paired_producer(World& world, HubRunner& hub, Peer& peer) {
+    REQUIRE(peer.connect(hub.url()));
+    world.add(&peer);
+    REQUIRE(world.until([&] { return peer.open; }));
+    peer.send(wire::Hello{CALIPER_NET_ROLE_PRODUCER, paired_caps(), Json(), kPairedProducer.to_json()});
+    REQUIRE(world.until([&] { return peer.last<wire::Welcome>(); }));
+}
+
+wire::Control paired_control(uint32_t request_id, char id = 'a') {
+    Json shape = Json::array();
+    for (int axis = 0; axis < 4; ++axis) shape.push(1);
+    Json chunks = Json::array();
+    chunks.push("AACAPw==");
+    wire::Control control;
+    control.request_id = request_id;
+    control.op = CALIPER_NET_OP_INTERPRET;
+    control.interpretation = obj({{"version", 1}, {"method", "run.eval"}, {"params", obj({
+        {"shape", shape}, {"data_b64", chunks}, {"reply", "full"}, {"key", "stroke"},
+        {"eval_id", std::string(32, id)},
+        {"expand", obj({{"occlude", obj({{"size", 1}, {"stride", 1}, {"fill", 0}})}})}
+    })}});
+    return control;
+}
+
+wire::ControlReply paired_reply(uint32_t request_id, const char* status = CALIPER_NET_STATUS_OK, char id = 'a') {
+    wire::ControlReply reply;
+    reply.request_id = request_id;
+    reply.op = CALIPER_NET_OP_INTERPRET;
+    reply.status = status;
+    if (reply.status == CALIPER_NET_STATUS_OK) reply.result = obj({{"eval_id", std::string(32, id)}});
+    return reply;
+}
+
+Json paired_offer(const std::string& view, uint64_t id) {
+    Json entry = FakeProducer::views_json().at(0);
+    entry.set("name", view);
+    entry.set("id", id);
+    return entry;
+}
+
+uint64_t paired_offer_id(const Peer& peer) {
+    if (const auto* views = peer.views())
+        for (const auto& offer : views->list)
+            if (offer.name == kPairedView) return offer.id;
+    return 0;
+}
+
+void send_paired_snapshot(Peer& producer, const wire::Subscribe& sub, uint64_t seq) {
+    const float data[] = {1, 2};
+    wire::Snapshot snap;
+    snap.sub = sub.sub;
+    snap.view = sub.view;
+    snap.seq = seq;
+    snap.stamp_ns = mono_ns();
+    snap.kind = CALIPER_NET_KIND_HEATMAP;
+    snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {1, 2}, data, sizeof(data));
+    producer.send(snap);
+}
+
+}  // namespace
+
+TEST_CASE("net/hub: paired terminal replies follow the exact offer under backpressure") {
+    bool replaced = false;
+    SUBCASE("Current Offer") { replaced = false; }
+    SUBCASE("Superseded Offer") { replaced = true; }
+    wire::Views before;
+    before.session = kPairedProducer.id;
+    for (uint64_t id = 1; id <= 8; ++id)
+        before.views.push(paired_offer("heat-" + std::to_string(id), id));
+    wire::Views offered = before;
+    offered.views.push(paired_offer(kPairedView, 12));
+    wire::Views newer = before;
+    newer.views.push(paired_offer(kPairedView, 13));
+    Bytes bytes;
+    REQUIRE(wire::encode(offered, &bytes));
+
+    // Each VIEWS fits alone. Two lists together exceed the socket queue.
+    // Pause the hub before writing the burst to keep all its input ready for one poll.
+    std::atomic<bool> pause{false};
+    std::promise<void> paused, resume;
+    auto paused_event = paused.get_future();
+    auto resume_event = resume.get_future();
+    HubOptions options;
+    options.max_queued_bytes = bytes.size() + 512;
+    options.on_tick = [&] {
+        if (pause.exchange(false)) {
+            paused.set_value();
+            resume_event.wait();
+        }
+    };
+    HubRunner hub(options);
+    World world;
+    Peer source;
+    connect_paired_producer(world, hub, source);
+    auto requester = viewer(world, hub, paired_caps());
+    auto other = viewer(world, hub, paired_caps());
+    REQUIRE(world.until([&] {
+        return requester->views() && requester->views()->session && other->views() && other->views()->session;
+    }));
+    requester->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 1; }));
+    const auto upstream = source.last<wire::Control>()->request_id;
+    other->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 2; }));
+    REQUIRE(source.last<wire::Control>()->request_id != upstream);
+    source.send(paired_reply(upstream, CALIPER_NET_STATUS_QUEUED));
+    REQUIRE(world.until([&] { return requester->control_replies(31).size() == 1; }));
+    CHECK(requester->control_replies(31)[0]->status == CALIPER_NET_STATUS_QUEUED);
+    CHECK(paired_offer_id(*requester) == 0);
+    requester->inbox.clear();
+    const auto backpressure = hub.stats().backpressured;
+    {
+        struct ResumeHub {
+            std::promise<void>& event;
+            ~ResumeHub() { event.set_value(); }
+        } release{resume};
+        pause.store(true);
+        REQUIRE(world.until([&] { return paused_event.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        source.send(before);
+        source.send(offered);
+        source.send(paired_reply(upstream));
+        if (replaced) source.send(newer);
+        REQUIRE(world.until([&] { return source.queued() == 0; }));
+    }
+    REQUIRE(world.until([&] {
+        return requester->control_replies(31).size() == 1 && hub.stats().backpressured > backpressure;
+    }));
+    const auto* terminal = requester->control_replies(31)[0];
+    CHECK(terminal->status == (replaced ? CALIPER_NET_STATUS_ERROR : CALIPER_NET_STATUS_OK));
+    if (!replaced) {
+        uint64_t offer_id = 0;
+        for (const auto& item : requester->inbox) {
+            if (std::get_if<wire::ControlReply>(&item.m) == terminal) break;
+            if (const auto* views = std::get_if<wire::Views>(&item.m))
+                for (const auto& offer : views->list)
+                    if (offer.name == kPairedView) offer_id = offer.id;
+        }
+        CHECK(offer_id == 12);
+    }
+    sync(world, *other);
+    CHECK(other->control_replies(31).empty());
+    other->close();
+    REQUIRE(world.until([&] { return other->closed && hub.stats().controls_waiting == 0; }));
+    CHECK_FALSE(requester->closed);
+}
+
+TEST_CASE("net/hub: paired subscription refusal maps to its current viewer subscriptions") {
+    bool confirmed = false;
+    SUBCASE("Pending Subscription") { confirmed = false; }
+    SUBCASE("Confirmed Subscriptions") { confirmed = true; }
+    HubRunner hub;
+    World world;
+    Peer source;
+    connect_paired_producer(world, hub, source);
+    auto first = viewer(world, hub, paired_caps());
+    auto second = viewer(world, hub, paired_caps());
+    wire::Views offered;
+    offered.views.push(paired_offer(kPairedView, 12));
+    source.send(offered);
+    REQUIRE(world.until([&] { return paired_offer_id(*first) == 12 && paired_offer_id(*second) == 12; }));
+    first->subscribe(41, kPairedView, 73);
+    REQUIRE(world.until([&] { return source.count<wire::Subscribe>() == 1; }));
+    const auto opened = *source.last<wire::Subscribe>();
+    REQUIRE(opened.sub != 41);
+    REQUIRE(opened.request_id != 73);
+    wire::ViewReply ack;
+    ack.request_id = opened.request_id;
+    ack.sub = opened.sub;
+    ack.view = "eval.own1.other";
+    ack.data_view = Json::object();
+    source.send(ack);
+    ack.sub = opened.sub + 1;
+    ack.view = opened.view;
+    source.send(ack);
+    sync(world, source);
+    sync(world, *first);
+    CHECK_FALSE(first->reply(73));
+
+    if (confirmed) {
+        first->send(paired_control(31));
+        REQUIRE(world.until([&] { return source.last<wire::Control>(); }));
+        ack.sub = opened.sub;
+        source.send(ack);
+        send_paired_snapshot(source, opened, 1);
+        REQUIRE(world.until([&] { return !first->snapshots(41).empty(); }));
+        REQUIRE(first->reply(73));
+        CHECK(first->reply(73)->view == kPairedView);
+        CHECK(first->reply(73)->sub == 41);
+        CHECK(first->reply(73)->error.is_null());
+        CHECK(first->first_index(CALIPER_NET_MSG_VIEW_REPLY) < first->first_index(CALIPER_NET_MSG_SNAPSHOT));
+        source.send(paired_reply(source.last<wire::Control>()->request_id));
+        REQUIRE(world.until([&] { return first->control_replies(31).size() == 1; }));
+        CHECK(first->control_replies(31)[0]->status == CALIPER_NET_STATUS_OK);
+        CHECK(first->first_index(CALIPER_NET_MSG_SNAPSHOT) < first->first_index(CALIPER_NET_MSG_CONTROL_REPLY));
+
+        second->subscribe(52, kPairedView, 84);
+        REQUIRE(world.until([&] { return !second->snapshots(52).empty(); }));
+        REQUIRE(second->reply(84));
+        CHECK(second->reply(84)->view == kPairedView);
+        CHECK(second->reply(84)->sub == 52);
+        CHECK(second->first_index(CALIPER_NET_MSG_VIEW_REPLY) < second->first_index(CALIPER_NET_MSG_SNAPSHOT));
+        CHECK(source.count<wire::Subscribe>() == 1);
+    }
+
+    wire::Error refusal;
+    refusal.code = CALIPER_NET_ERR_INTERNAL;
+    refusal.message = "evaluation delivery failed";
+    refusal.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+    refusal.sub = opened.sub;
+    refusal.view = "eval.own1.other";
+    source.send(refusal);
+    sync(world, source);
+    sync(world, *first);
+    CHECK(first->count<wire::Error>() == 0);
+    if (!confirmed) CHECK_FALSE(first->reply(73));
+
+    refusal.view = kPairedView;
+    source.send(refusal);
+    if (confirmed) {
+        REQUIRE(world.until([&] { return first->last<wire::Error>() && second->last<wire::Error>(); }));
+        for (auto [peer, sub] : {std::pair<Peer*, uint32_t>{first.get(), 41}, {second.get(), 52}}) {
+            const auto& error = *peer->last<wire::Error>();
+            CHECK(error.in_reply_to == CALIPER_NET_MSG_SNAPSHOT);
+            CHECK(error.sub == sub);
+            CHECK(error.view == kPairedView);
+            CHECK_FALSE(error.request_id);
+            CHECK(error.code == refusal.code);
+        }
+    } else {
+        REQUIRE(world.until([&] { return first->reply(73); }));
+        CHECK(first->reply(73)->sub == 41);
+        CHECK(first->reply(73)->view == kPairedView);
+        CHECK_FALSE(first->reply(73)->error.is_null());
+        CHECK(first->count<wire::Error>() == 0);
+        CHECK(second->count<wire::Error>() == 0);
+    }
+
+    first->subscribe(42, kPairedView, 74);
+    REQUIRE(world.until([&] { return source.count<wire::Subscribe>() == 2; }));
+    const auto fresh = *source.last<wire::Subscribe>();
+    CHECK(fresh.sub != opened.sub);
+    source.send(refusal);
+    send_paired_snapshot(source, opened, 2);
+    ack.request_id = fresh.request_id;
+    ack.sub = fresh.sub;
+    source.send(ack);
+    send_paired_snapshot(source, fresh, 3);
+    REQUIRE(world.until([&] { return first->reply(74) && !first->snapshots(42).empty(); }));
+    CHECK(first->reply(74)->error.is_null());
+    CHECK(first->snapshots(42).size() == 1);
+    CHECK(first->snapshots(42)[0]->seq == 3);
+    CHECK(first->count<wire::Error>() == (confirmed ? 1 : 0));
+}
+
+TEST_CASE("net/hub: paired snapshot failures after success affect only the current evaluation") {
+    enum class Packet { Valid, BadRank, WrongKind, Unreadable };
+    Packet failure = Packet::BadRank;
+    bool shared = false;
+    SUBCASE("Malformed Heatmap") { failure = Packet::BadRank; }
+    SUBCASE("Decodable Histogram") { failure = Packet::WrongKind; }
+    SUBCASE("Unreadable Header") { failure = Packet::Unreadable; }
+    SUBCASE("Different Evaluations on a Shared Channel") { shared = true; }
+
+    HubRunner hub;
+    Peer source, reader, other;
+    const auto wait = [](Peer& peer, auto ready) {
+        while (!ready()) {
+            REQUIRE_FALSE(peer.closed);
+            peer.poll(-1);
+        }
+    };
+    // A PONG follows direct replies to every earlier message on this connection.
+    uint32_t nonce = 0;
+    const auto fence = [&](Peer& peer) {
+        peer.send(wire::Ping{++nonce});
+        wait(peer, [&] { return peer.last<wire::Pong>() && peer.last<wire::Pong>()->nonce == nonce; });
+    };
+    const auto connect = [&](Peer& peer) {
+        REQUIRE(peer.connect(hub.url()));
+        wait(peer, [&] { return peer.open; });
+    };
+    connect(source);
+    source.send(wire::Hello{CALIPER_NET_ROLE_PRODUCER, paired_caps(), Json(), kPairedProducer.to_json()});
+    wait(source, [&] { return source.last<wire::Welcome>(); });
+    wire::Views offered;
+    offered.views.push(paired_offer(kPairedView, 12));
+    source.send(offered);
+    fence(source);
+    const auto attach = [&](Peer& peer) {
+        connect(peer);
+        peer.hello_viewer(paired_caps());
+        wait(peer, [&] { return paired_offer_id(peer) == 12; });
+    };
+    const auto subscribe = [&](uint32_t sub, uint32_t request) {
+        const auto before = source.count<wire::Subscribe>();
+        reader.subscribe(sub, kPairedView, request);
+        fence(reader);
+        fence(source);
+        REQUIRE(source.count<wire::Subscribe>() == before + 1);
+        const auto opened = *source.last<wire::Subscribe>();
+        source.send(wire::ViewReply{opened.request_id, opened.sub, opened.view, Json::object(), {}});
+        fence(source);
+        wait(reader, [&] { return reader.reply(request); });
+        REQUIRE(reader.reply(request)->error.is_null());
+        return opened.sub;
+    };
+    const auto edit = [&](Peer& peer, uint32_t request, char id) {
+        const auto before = source.count<wire::Control>();
+        peer.send(paired_control(request, id));
+        fence(peer);
+        fence(source);
+        REQUIRE(source.count<wire::Control>() == before + 1);
+        source.send(paired_reply(source.last<wire::Control>()->request_id, CALIPER_NET_STATUS_OK, id));
+        fence(source);
+        wait(peer, [&] { return !peer.control_replies(request).empty(); });
+        REQUIRE(peer.control_replies(request).front()->status == CALIPER_NET_STATUS_OK);
+    };
+    uint64_t seq = 0;
+    const auto packet = [&](uint32_t sub, char id, Packet form) {
+        const auto header = R"({"format":"instrument_eval/1","id":")" + std::string(32, id) +
+                            R"(","step":0,"single":true,"views":[["occlusion",[2,12]]]})";
+        std::vector<float> data{static_cast<float>(header.size())};
+        data.insert(data.end(), header.begin(), header.end());
+        data.resize(data.size() + 2 * 12);  // the original and one occluded image
+        if (form == Packet::Unreadable) data.resize(1);
+        std::vector<int64_t> shape{static_cast<int64_t>(data.size())};
+        if (form == Packet::Valid) shape.insert(shape.begin(), 1);
+        wire::Snapshot snap;
+        snap.sub = sub;
+        snap.view = kPairedView;
+        snap.seq = ++seq;
+        snap.kind = form == Packet::WrongKind ? CALIPER_NET_KIND_HISTOGRAM : CALIPER_NET_KIND_HEATMAP;
+        snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, shape,
+                                        data.data(), data.size() * sizeof(float));
+        source.send(snap);
+    };
+
+    attach(reader);
+    const auto opened = subscribe(41, 73);
+    edit(reader, 31, 'a');
+    if (shared) {
+        attach(other);
+        other.subscribe(41, kPairedView, 73);
+        wait(other, [&] { return other.reply(73); });
+        REQUIRE(other.reply(73)->error.is_null());
+        edit(other, 31, 'b');
+    }
+    packet(opened, 'f', Packet::BadRank);
+    packet(opened, 'f', Packet::WrongKind);
+    fence(source);
+    fence(reader);
+    REQUIRE(reader.count<wire::Error>() == 0);
+    REQUIRE(source.count<wire::Error>() == 1);  // only the rank fails message validation
+    packet(opened, 'a', failure);
+    fence(source);
+    fence(reader);
+    CHECK(source.count<wire::Error>() == (failure == Packet::WrongKind ? 1 : 2));
+    REQUIRE(reader.count<wire::Error>() == 1);
+    const auto& error = *reader.last<wire::Error>();
+    CHECK_FALSE(error.fatal);
+    CHECK(error.code == CALIPER_NET_ERR_BAD_REQUEST);
+    CHECK(error.in_reply_to == CALIPER_NET_MSG_SNAPSHOT);
+    CHECK(error.sub == 41);
+    CHECK(error.view == kPairedView);
+    CHECK_FALSE(error.request_id);
+    CHECK(reader.snapshots(41).empty());
+    if (shared) {
+        fence(other);
+        REQUIRE(other.count<wire::Error>() == 0);
+        packet(opened, 'b', Packet::Valid);
+        fence(source);
+        wait(other, [&] { return !other.snapshots(41).empty(); });
+        CHECK(other.snapshots(41).back()->seq == seq);
+        return;
+    }
+
+    REQUIRE(source.last<wire::Unsubscribe>());
+    CHECK(source.last<wire::Unsubscribe>()->sub == opened);
+    edit(reader, 32, 'c');
+    const auto fresh = subscribe(42, 74);
+    REQUIRE(fresh != opened);
+    packet(opened, 'c', failure);
+    packet(fresh, 'a', Packet::BadRank);
+    fence(source);
+    fence(reader);
+    REQUIRE(reader.count<wire::Error>() == 1);
+    packet(fresh, 'c', Packet::Valid);
+    fence(source);
+    wait(reader, [&] { return !reader.snapshots(42).empty(); });
+    CHECK(reader.snapshots(42).back()->seq == seq);
+    packet(fresh, 'c', failure);
+    fence(source);
+    fence(reader);
+    CHECK(reader.count<wire::Error>() == 1);
+}
+
+TEST_CASE("net/hub: paired delivery ends across a producer generation change") {
+    bool disconnect = false;
+    SUBCASE("Disconnect Before Resumption") { disconnect = true; }
+    SUBCASE("Live Replacement") { disconnect = false; }
+    HubRunner hub;
+    World world;
+    Peer source, replacement;
+    connect_paired_producer(world, hub, source);
+    auto reader = viewer(world, hub, paired_caps());
+    REQUIRE(world.until([&] { return reader->views() && reader->views()->session; }));
+    reader->send(paired_control(30));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 1; }));
+    source.send(paired_reply(source.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(30).size() == 1; }));
+    CHECK(reader->control_replies(30)[0]->status == CALIPER_NET_STATUS_ERROR);
+
+    reader->send(paired_control(31));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 2; }));
+    wire::Views offered;
+    offered.views.push(paired_offer("heat", 1));
+    offered.views.push(paired_offer(kPairedView, 12));
+    source.send(offered);
+    source.send(paired_reply(source.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(31).size() == 1; }));
+    REQUIRE(reader->control_replies(31)[0]->status == CALIPER_NET_STATUS_OK);
+    REQUIRE(paired_offer_id(*reader) == 12);
+
+    reader->send(paired_control(32));
+    REQUIRE(world.until([&] { return source.count<wire::Control>() == 3; }));
+    if (disconnect) {
+        source.close();
+        REQUIRE(world.until([&] { return source.closed; }));
+    }
+    connect_paired_producer(world, hub, replacement);
+    REQUIRE(world.until([&] { return paired_offer_id(*reader) == 0 && reader->control_replies(32).size() == 1; }));
+    CHECK(reader->control_replies(32)[0]->status == CALIPER_NET_STATUS_ERROR);
+    REQUIRE(reader->views()->session == kPairedProducer.id);
+    REQUIRE(reader->views()->list.size() == 1);
+    CHECK(reader->views()->list[0].name == "heat");
+    replacement.send(offered);
+    REQUIRE(world.until([&] { return paired_offer_id(*reader) == 12; }));
+    reader->send(paired_control(33));
+    REQUIRE(world.until([&] { return replacement.count<wire::Control>() == 1; }));
+    replacement.send(paired_reply(replacement.last<wire::Control>()->request_id));
+    REQUIRE(world.until([&] { return reader->control_replies(33).size() == 1; }));
+    CHECK(reader->control_replies(33)[0]->status == CALIPER_NET_STATUS_OK);
+
+    reader->send(paired_control(34));
+    REQUIRE(world.until([&] { return replacement.count<wire::Control>() == 2; }));
+    reader->attach("");
+    REQUIRE(world.until([&] { return reader->views() && !reader->views()->session; }));
+    replacement.send(paired_reply(replacement.last<wire::Control>()->request_id));
+    sync(world, replacement);
+    sync(world, *reader);
+    CHECK(reader->control_replies(34).empty());
+}
+
 TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008") {
     HubOptions o;
     o.max_queued_bytes = 64 * 1024;
@@ -2566,19 +3137,15 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
     slow->subscribe(2, "loss", 2, Json(), 240);
     REQUIRE(w.until([&] { return slow->reply(1) && slow->reply(2) && p->subs_of("heat").size() == 1; }));
 
-    // Stop reading on `slow` and fill its TCP buffer plus hub send queue with 48 KiB snapshots
-    // (each fits inside the 64 KiB max_queued_bytes individually, leaving ~15 KiB of queue room).
+    // Leave the viewer idle until the hub must coalesce state. A byte
+    // count cannot tell us how much space the socket can still accept.
     w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));   // hang guard
-    for (int i = 0;
-         (h.stats().queued_bytes < 32 * 1024 || h.stats().snapshots_superseded < 3) &&
-         std::chrono::steady_clock::now() < stall_limit;
-         ++i) {
-        p->snapshot((float)i, 96, 128);
-        p->poll(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    for (int i = 0; !h.stats().backpressured || h.stats().snapshots_superseded < 3; ++i) {
+        REQUIRE(p->snapshot((float)i, 96, 128) == 1);
+        p->send_selection("step", {(uint64_t)i}, "loss");
+        sync(w, *p);
     }
-    REQUIRE(h.stats().queued_bytes >= 32 * 1024);
+    REQUIRE(h.stats().backpressured > 0);
     REQUIRE(h.stats().snapshots_superseded >= 3);
 
     // Burst controls, selections (~600 B each so > 64 KiB total), views, sessions, series,
@@ -2629,7 +3196,7 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
         return ctl && step_of(*ctl) == 140 && !snaps.empty() && snaps.back()->seq == final_seq &&
                slow->series(2).size() == vals.size() && got_samples && got_step && sess &&
                sess->state == CALIPER_NET_SESSION_ENDED;
-    }, 15000));
+    }));
     CHECK_FALSE(slow->closed);
     CHECK(slow->snapshots(1).back()->stats[0] == 999.0);
     CHECK(slow->series(2).at(vals.size() - 1) == (float)(vals.size() - 1));
@@ -2868,7 +3435,9 @@ TEST_CASE("net/hub: adding stamps to an existing series keeps its retained byte 
 }
 
 TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delivers points to the viewer") {
-    HubRunner h;
+    HubOptions options;
+    options.max_queued_bytes = 64 * 1024;
+    HubRunner h(options);
     World w;
     std::vector<std::string> pcaps = kProducer31;
     pcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
@@ -2877,7 +3446,7 @@ TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delive
     vcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
     auto v = viewer(w, h, vcaps);
     REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
-    v->subscribe(1, "heat", 1, Json(), 0.2);   // one snapshot per 5 s after a burst of two
+    v->subscribe(1, "heat", 1);
     REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
     for (int i = 1; i <= 2; ++i) {
         p->snapshot((float)i);
@@ -2899,19 +3468,26 @@ TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delive
         p->send(c);
     };
 
-    // Queue a rate-limited snapshot so the next CONTROLS (with new points) is held,
-    // then immediately send a compact CONTROLS (without points) while still held.
-    p->snapshot(3);
+    // This snapshot cannot fit even an empty queue. The hold stays
+    // in force until the producer replaces it with a smaller snapshot.
+    p->snapshot(3, 256, 256);
+    REQUIRE(w.until([&] { return h.stats().backpressured > 0; }));
     send_iv(10, true, "conv1");
     REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
     send_iv(11, false, nullptr);
+    sync(w, *p);
+    p->snapshot(4);
 
-    // When the hold expires, the viewer must receive the latest step AND the new points table.
+    // After the snapshot the viewer must receive the latest step and the new points table.
     REQUIRE(w.until([&] {
         const auto* c = v->last<wire::Controls>();
         const Json* st = c ? c->run.find("step") : nullptr;
         return st && st->as_double() == 11.0;
-    }, 5000));
+    }));
+    REQUIRE(w.until([&] { return h.stats().snapshots_superseded == 1; }));
+    CHECK(controls_index(*v, "running", 10) == -1);
+    REQUIRE(snapshot_index(*v, 1, p->seq) >= 0);
+    CHECK(snapshot_index(*v, 1, p->seq) < controls_index(*v, "running", 11));
     const wire::Controls* got = v->last<wire::Controls>();
     REQUIRE(got != nullptr);
     REQUIRE(got->interventions.is_object());

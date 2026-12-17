@@ -255,11 +255,37 @@ struct HeadlessImGui {
 
 }  // namespace
 
-TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
+TEST_CASE("node_editor: Graph is available in Build mode by default") {
+    ScopedEnvVar unset_gate(caliper_env::kNodeEditor, std::nullopt);
+    const blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
+    BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp));
+    HeadlessImGui ui;
+    BlueprintRect button, graph_canvas;
+
+    CHECK(pane.node_editor_enabled());
+    CHECK_FALSE(pane.build_mode());
+    CHECK_FALSE(pane.graph_mode());
+    ui.draw_frame(pane);
+    CHECK_FALSE(pane.item_rect("bar:graph", &button));
+
+    pane.set_build_mode(true);
+    ui.draw_frame(pane);
+    CHECK_FALSE(pane.graph_mode());
+    CHECK_FALSE(pane.item_rect("graph:canvas", &graph_canvas));
+    CHECK(pane.item_rect("bar:canvas", &button));
+    REQUIRE(pane.item_rect("bar:graph", &button));
+
+    ui.click_point(pane, button.x + button.w * 0.5f, button.y + button.h * 0.5f);
+    CHECK(pane.graph_mode());
+    CHECK(pane.item_rect("graph:canvas", &graph_canvas));
+    CHECK(pane.sent().empty());
+}
+
+TEST_CASE("node_editor: explicit CALIPER_NODE_EDITOR gate and option precedence") {
     const blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
 
     {
-        ScopedEnvVar unset_gate(caliper_env::kNodeEditor, std::nullopt);
+        ScopedEnvVar off_gate(caliper_env::kNodeEditor, "0");
         auto port = std::make_unique<ReadOnlyMemoryPort>(bp);
         auto* raw = port.get();
         BuilderPane pane(std::move(port));
@@ -293,8 +319,10 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
 
     {
         ScopedEnvVar off_gate(caliper_env::kNodeEditor, "0");
-        BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp));
-        CHECK_FALSE(pane.node_editor_enabled());
+        BuilderPane::Options opts;
+        opts.node_editor = true;
+        BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp), opts);
+        CHECK(pane.node_editor_enabled());
     }
 
     {
@@ -303,6 +331,11 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
         CHECK(pane.node_editor_enabled());
         pane.set_graph_mode(true);
         CHECK(pane.graph_mode());
+
+        BuilderPane::Options opts;
+        opts.node_editor = false;
+        BuilderPane disabled_pane(std::make_unique<ReadOnlyMemoryPort>(bp), opts);
+        CHECK_FALSE(disabled_pane.node_editor_enabled());
     }
 }
 
@@ -359,6 +392,7 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         CHECK(g.count_category(NodeCategory::piece) == 2);
         CHECK(g.count_category(NodeCategory::panel) == 2);
         CHECK(g.find_node("state:cursor") != nullptr);
+        CHECK(g.find_node("state:show_trail") != nullptr);
         CHECK(g.has_edge("catalog:live:probe.class_separation.logits", "out", "source:probe_logits", "in"));
         CHECK(g.has_edge("source:probe_logits", "out", "source:digit_trajectory", "in"));
         CHECK(g.has_edge("state:selected_digit", "value", "source:digit_trajectory", "step[1].index"));
@@ -441,12 +475,16 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         const auto bp = parse_file(mnist_path("stroke_evidence"));
         const NodeGraphModel g = build_node_graph(bp);
         check_unique_imnodes_ids(g);
-        CHECK(g.count_category(NodeCategory::catalog) == 11);
-        CHECK(g.count_category(NodeCategory::source) == 11);
+        CHECK(g.count_category(NodeCategory::catalog) == 12);
+        CHECK(g.count_category(NodeCategory::source) == 12);
         CHECK(g.count_category(NodeCategory::state) == 10);
         CHECK(g.count_category(NodeCategory::piece) == 5);
         CHECK(g.count_category(NodeCategory::panel) == 5);
         CHECK(g.count_edges(EdgeKind::program_panel) == 5);
+        CHECK(g.has_edge("catalog:live:eval.single.occlusion", "out", "source:eval_reply", "in"));
+        CHECK(g.has_edge("source:eval_reply", "out", "panel:evidence", "eval_reply"));
+        CHECK(g.has_edge("catalog:live:eval.reply.evidence", "out", "source:eval_reply_legacy", "in"));
+        CHECK(g.has_edge("source:eval_reply_legacy", "out", "panel:evidence", "eval_reply_legacy"));
 
         const NodeGraphLayout lay = compute_node_graph_layout(g, bp.x);
         check_no_overlaps(lay, "stroke_evidence");

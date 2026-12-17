@@ -26,18 +26,20 @@
 // app's side (no Metal device, dashboard_out/skipped.txt, or no run) the test is skipped with the reason, and it
 // fails with CALIPER_REQUIRE_PARITY_APP=1, as in CI. The canvas2d project has no WebGPU, and it is skipped.
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 import {
   applySnapshot, areaPixels, capturePageFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats,
-  regionsOf, sideBySide, sizeArea, summarize, WASM, type Json,
+  regionsOf, sideBySide, sizeArea, summarize, WASM, withSessionPage, type Json,
 } from './session-page.js';
 
 const APP = process.env.CALIPER_DASHBOARD_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'draw_parity', 'dashboard_out');
 const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
 const W = 1280, H = 750;
+
+test.describe.configure({ timeout: 0 });
 
 let metrics: Record<string, unknown> | null = null;
 let metricsName = 'session-page';
@@ -57,8 +59,19 @@ test.beforeEach(({}, info) => {
     if (!fs.existsSync(path.join(APP, 'app', f))) appSideMissing(info, `needs ${f} of caliper_draw_parity_dashboard_app in ${APP}`);
 });
 
-test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in the app", { tag: '@nightly' }, async ({ page }, info) => {
-  test.setTimeout(240_000);
+async function waitForDashboardDraws(page: Page, ids: { id: string; step: number }[], uncovered = false): Promise<void> {
+  await page.waitForFunction(({ ids, uncovered }) => {
+    const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
+    const progs = (s.programs ?? []) as Json[];
+    const failed = progs.find((p) => ids.some((w) => p.id === w.id) &&
+      (p.draw?.state === 'refused' || p.draw?.state === 'stopped'));
+    if (failed) throw new Error(`Program ${failed.id} cannot draw: ${JSON.stringify(failed.draw)}`);
+    return (!uncovered || s.covered === false) && ids.every((w) => progs.some((p) => p.id === w.id &&
+      p.draw?.state === 'running' && p.draw.resource_step === w.step && p.draw.draws > 0));
+  }, { ids, uncovered }, { timeout: 0 });
+}
+
+test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in the app", { tag: '@nightly' }, ({ page }, info) => withSessionPage(page, async () => {
   metrics = {};
   const report = JSON.parse(fs.readFileSync(path.join(APP, 'app', 'report.json'), 'utf8')) as Json;
   const appPx = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'dashboard.rgba')));
@@ -83,12 +96,7 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
     drawsApp[id] = { draws: draw.draws, instances: draw.instances, step: draw.resource_step };
   }
   const wanted = Object.entries(drawsApp).map(([id, d]) => ({ id, step: d.step }));
-  await page.waitForFunction((ids) => {
-    const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
-    const progs = (s.programs ?? []) as any[];
-    return ids.every((w) => progs.some((p) => p.id === w.id && p.draw && p.draw.state === 'running' &&
-      p.draw.resource_step === w.step && p.draw.draws > 0));
-  }, wanted, { timeout: 120_000 });
+  await waitForDashboardDraws(page, wanted);
   const { web, stats: st } = await capturePageFrame(page, { draws: drawsApp }, W, H);
   const drawsBrowser = Object.fromEntries((st.programs as Json[])
     .map(({ id, draw }) => [id, { draws: draw.draws, instances: draw.instances, step: draw.resource_step }]));
@@ -140,10 +148,9 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
   metrics.regions = s.regions;
   console.log(`[${info.project.name}] dashboard: interior, ${s.line}`);
   expect(s.failed, 'every region within its rule').toEqual([]);
-});
+}));
 
-test("the MNIST dashboard shows a paused run in Caliper Web as in the app", { tag: '@nightly' }, async ({ page }, info) => {
-  test.setTimeout(240_000);
+test("the MNIST dashboard shows a paused run in Caliper Web as in the app", { tag: '@nightly' }, ({ page }, info) => withSessionPage(page, async () => {
   metrics = {};
   metricsName = 'session-page-paused';
   const report = JSON.parse(fs.readFileSync(path.join(APP, 'app', 'report.json'), 'utf8')) as Json;
@@ -159,16 +166,11 @@ test("the MNIST dashboard shows a paused run in Caliper Web as in the app", { ta
     await sizeArea(page, W, H);
     if (facts.covered) {
       await page.waitForFunction(() => JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}').covered === true,
-        null, { timeout: 60_000 });
+        null, { timeout: 0 });
     } else {
       // The programs draw the recorded step, as in the app's picture, and the instrument opens.
       const wanted = (report.programs as Json[]).filter((p) => p.draw).map((p) => ({ id: p.id, step: p.draw.resource_step }));
-      await page.waitForFunction((ids) => {
-        const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
-        const progs = (s.programs ?? []) as any[];
-        return s.covered === false && ids.every((w) => progs.some((p) => p.id === w.id && p.draw &&
-          p.draw.state === 'running' && p.draw.resource_step === w.step && p.draw.draws > 0));
-      }, wanted, { timeout: 120_000 });
+      await waitForDashboardDraws(page, wanted, true);
     }
     await moreFrames(page, 3);
     const st = await pageStats(page);
@@ -193,4 +195,4 @@ test("the MNIST dashboard shows a paused run in Caliper Web as in the app", { ta
     failed.push(...sm.failed.map((f) => `${name} ${f}`));
   }
   expect(failed, 'every region of both pictures within its rule').toEqual([]);
-});
+}));

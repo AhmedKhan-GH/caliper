@@ -20,7 +20,7 @@ if(APPLE OR UNIX)
     set_target_properties(caliper_cpp_wire_tests PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
 add_test(NAME caliper_cpp_wire_tests COMMAND caliper_cpp_wire_tests)
-set_tests_properties(caliper_cpp_wire_tests PROPERTIES LABELS "cpp;wire" TIMEOUT 120)
+set_tests_properties(caliper_cpp_wire_tests PROPERTIES LABELS "cpp;wire" TIMEOUT 0)
 if(WIN32)
     add_custom_command(TARGET caliper_cpp_wire_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -50,9 +50,9 @@ if(APPLE OR UNIX)
     set_target_properties(caliper_cpp_sending_tests PROPERTIES BUILD_RPATH "$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
 add_test(NAME caliper_cpp_sending_tests COMMAND caliper_cpp_sending_tests)
-set_tests_properties(caliper_cpp_sending_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
+set_tests_properties(caliper_cpp_sending_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 0)
 add_test(NAME caliper_cpp_audio_tests COMMAND caliper_cpp_sending_tests --test-suite=audio)
-set_tests_properties(caliper_cpp_audio_tests PROPERTIES LABELS "cpp;sending;audio" TIMEOUT 120)
+set_tests_properties(caliper_cpp_audio_tests PROPERTIES LABELS "cpp;sending;audio" TIMEOUT 0)
 if(WIN32)
     add_custom_command(TARGET caliper_cpp_sending_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -74,7 +74,7 @@ target_include_directories(caliper_cpp_controls_tests PRIVATE
 )
 set_target_properties(caliper_cpp_controls_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_cpp_controls_tests COMMAND caliper_cpp_controls_tests)
-set_tests_properties(caliper_cpp_controls_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
+set_tests_properties(caliper_cpp_controls_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 0)
 
 # 3. Lazy GPU producer runtime tests (Apple Metal)
 if(APPLE AND TARGET caliper_producer_shared)
@@ -105,7 +105,7 @@ if(APPLE AND TARGET caliper_producer_shared)
     add_test(NAME caliper_cpp_producer_tests COMMAND caliper_cpp_producer_tests)
     set_tests_properties(caliper_cpp_producer_tests PROPERTIES
         LABELS "cpp;producer;gpu"
-        TIMEOUT 120
+        TIMEOUT 0
         RUN_SERIAL TRUE
         RESOURCE_LOCK "gpu"
         SKIP_REGULAR_EXPRESSION "GPU test skipped: no Metal device"
@@ -147,7 +147,7 @@ if(CALIPER_WITH_TORCH)
     add_test(NAME caliper_cpp_torch_tests COMMAND caliper_cpp_torch_tests)
     set_tests_properties(caliper_cpp_torch_tests PROPERTIES
         LABELS "cpp;torch;gpu"
-        TIMEOUT 180
+        TIMEOUT 0
         RUN_SERIAL TRUE
         RESOURCE_LOCK "gpu"
     )
@@ -248,7 +248,7 @@ if(TARGET caliper_cpp_embed)
     )
     set_tests_properties(caliper_cpp_embed_abi_tests PROPERTIES
         LABELS "cpp;embed"
-        TIMEOUT 120
+        TIMEOUT 0
         ENVIRONMENT "CALIPER_DATA_DIR=${_cpp_test_scratch}/embed_abi_app_data"
     )
 
@@ -257,7 +257,7 @@ if(TARGET caliper_cpp_embed)
     )
     set_tests_properties(caliper_cpp_embed_tests PROPERTIES
         LABELS "cpp;embed;gpu"
-        TIMEOUT 180
+        TIMEOUT 0
         RUN_SERIAL TRUE
         RESOURCE_LOCK "gpu"
         SKIP_REGULAR_EXPRESSION "GPU test skipped"

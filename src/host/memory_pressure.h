@@ -504,11 +504,7 @@ public:
             std::lock_guard<std::mutex> lk(state_->mu);
             state_->callbacks.clear();
         }
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-        stop_mac_source();
-#elif (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
-        stop_poller();
-#endif
+        stop_platform_source();
     }
 
     MemoryPressureMonitor(const MemoryPressureMonitor&) = delete;
@@ -572,14 +568,23 @@ public:
         return current_level();
     }
 
-    // Updates stored level and fires registered callbacks synchronously so
-    // unit tests can deterministically drive warning and critical reactions.
+    // Stops background pressure events before it sets the level and notifies
+    // subscribers synchronously.
     void notify_for_test(MemoryPressureLevel level) {
+        stop_platform_source();
         state_->level.store(static_cast<int>(level), std::memory_order_release);
         state_->invoke_callbacks(level);
     }
 
 private:
+    void stop_platform_source() {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+        stop_mac_source();
+#elif (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
+        stop_poller();
+#endif
+    }
+
     struct SharedState {
         std::atomic<int> level{static_cast<int>(MemoryPressureLevel::kNormal)};
         std::atomic<bool> alive{true};

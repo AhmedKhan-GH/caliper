@@ -29,7 +29,8 @@ using namespace hub_detail;
 // send queue lacks room they coalesce in place and wait for Event::Writable
 // instead of disconnecting the viewer with 1008.
 bool Hub::Impl::has_pending_meta(const Peer& p) {
-    return p.pending_sessions || p.pending_views || p.pending_controls || p.pending_program_state ||
+    return p.pending_sessions || p.pending_views || !p.evaluation_replies.empty() ||
+           p.pending_controls || p.pending_program_state ||
            !p.pending_selections.empty() || !p.pending_draw_halves.empty();
 }
 
@@ -43,11 +44,13 @@ void Hub::Impl::offer_sessions(Peer& p, const SharedBytes& frame) {
     ++c.backpressured;
 }
 
-void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
+void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame, uint64_t revision) {
     if (p.closing || !frame) return;
     if (!p.pending_sessions && !p.pending_views && server.queued_bytes(p.conn) < kMetaQueueLimit &&
-        can_queue(p.conn, frame->size()) && server.send(p.conn, frame))
+        can_queue(p.conn, frame->size()) && server.send(p.conn, frame)) {
+        p.sent_views_revision = revision;
         return;
+    }
     p.pending_views = true;
     if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
     ++c.backpressured;
@@ -56,7 +59,7 @@ void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
 void Hub::Impl::offer_views(Peer& p, const Session* s) {
     std::vector<uint8_t> b;
     if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) return;
-    offer_views(p, std::make_shared<const Bytes>(std::move(b)));
+    offer_views(p, std::make_shared<const Bytes>(std::move(b)), s ? s->views_revision : 0);
 }
 
 void Hub::Impl::offer_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
@@ -119,10 +122,12 @@ void Hub::Impl::offer_draw_half(Peer& p, const std::string& id, const SharedByte
 void Hub::Impl::flush_meta(Peer& p) {
     if (p.closing || !server.is_open(p.conn)) return;
     if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+    const bool required = !p.evaluation_replies.empty();
     if (p.pending_sessions) {
         std::vector<uint8_t> b;
         if (wire::encode(sessions_msg(), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
                 ++c.backpressured;
                 return;
             }
@@ -132,14 +137,21 @@ void Hub::Impl::flush_meta(Peer& p) {
     if (p.pending_views) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         std::vector<uint8_t> b;
-        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
+        const Session* s = session_of(p);
+        if (wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
                 ++c.backpressured;
                 return;
             }
+            p.sent_views_revision = s ? s->views_revision : 0;
+        } else if (required) {
+            close(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not send evaluation offer");
+            return;
         }
         p.pending_views = false;
     }
+    if (!flush_evaluation_replies(p)) return;
     if (p.pending_controls) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         if (!can_queue(p.conn, p.pending_controls->size()) || !server.send(p.conn, p.pending_controls)) {
@@ -187,14 +199,44 @@ void Hub::Impl::flush_meta(Peer& p) {
     }
 }
 
-// A hub delivers a run state after the data it received before it, or
-// after 2 s, so that a paused view shows the step the run stopped at. A
-// CONTROLS for a viewer waits until each of its subscriptions has sent, or
-// replaced with a newer one, the snapshot that was pending when the
-// CONTROLS came, and has sent its series up to where they then ended. It
-// never waits for the viewer to drain: while data streams, an echo waits
-// for at most one message per subscription. kOrderWaitUs after the first
-// CONTROLS held for a viewer it goes anyway, with any newer one in its place.
+// VIEWS coalesces under load. Check that its latest list still contains the
+// exact offer before forwarding a success that waited behind it.
+bool Hub::Impl::flush_evaluation_replies(Peer& p) {
+    Session* s = session_of(p);
+    while (!p.evaluation_replies.empty()) {
+        const EvaluationReply& pending = p.evaluation_replies.front();
+        const ViewInfo* offer = nullptr;
+        if (s && s->live && s->producer == pending.producer && !s->resubscribe) {
+            auto it = s->view_index.find(pending.route.evaluation_view);
+            if (it != s->view_index.end()) offer = &it->second;
+        }
+        if (!offer || offer->id != pending.view_id || offer->kind != CALIPER_NET_KIND_HEATMAP) {
+            answer_route(pending.route, CALIPER_NET_ERR_UNKNOWN_VIEW, "the evaluation offer ended before delivery");
+        } else {
+            Bytes bytes;
+            if (!wire::encode(pending.reply, &bytes)) {
+                close(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not encode evaluation reply");
+                return false;
+            }
+            if (!can_queue(p.conn, bytes.size())) {
+                if (server.queued_bytes(p.conn) == 0) overflow(p.conn);
+                ++c.backpressured;
+                return false;
+            }
+            if (!send_bytes(p.conn, std::move(bytes))) return false;
+            --p.controls_waiting;
+            ++c.control_replies;
+        }
+        p.evaluation_replies.pop_front();
+        if (s) --s->evaluation_replies_waiting;
+        if (p.closing) return false;
+    }
+    return true;
+}
+
+// Record the subscriptions with pending snapshots and the current end of
+// each series. A newer snapshot takes the place of the pending one. Later
+// series values do not extend the hold unless a new CONTROLS arrives.
 void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
     if (!p.cap_controls || !frame) return;
     if (Session* s = session_of(p))
@@ -207,30 +249,26 @@ void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame, uint64_t poi
                     need = std::max(need, h->second.end());
                 }
             } else if (v.pending) {
-                p.held_snaps[kv.first] = v.pending_n;
+                p.held_snaps[kv.first] = v.ticket;
             }
         }
     if (!p.held_controls && p.held_snaps.empty() && p.held_series.empty()) {
         offer_controls(p, frame, points_rev);
         return;
     }
-    if (!p.held_controls) {
-        p.held_since_us = now_us();
-        ++c.controls_held;
-    }
+    if (!p.held_controls) ++c.controls_held;
     p.held_controls = frame;
     p.held_controls_rev = points_rev;
     p.dirty = true;
 }
 
-// In pump(): sends a held CONTROLS once what it waits for has gone out or
-// been replaced, or its time is up.
-void Hub::Impl::release_controls(Peer& p, uint64_t now) {
+// A new subscription can reuse an old subscription number.
+void Hub::Impl::release_controls(Peer& p) {
     if (!p.held_controls) return;
     Session* s = session_of(p);
     for (auto it = p.held_snaps.begin(); it != p.held_snaps.end();) {
         auto v = p.subs.find(it->first);
-        const bool waits = v != p.subs.end() && v->second.pending && v->second.pending_n == it->second;
+        const bool waits = v != p.subs.end() && v->second.pending && v->second.ticket == it->second;
         it = waits ? std::next(it) : p.held_snaps.erase(it);
     }
     for (auto it = p.held_series.begin(); it != p.held_series.end();) {
@@ -243,9 +281,7 @@ void Hub::Impl::release_controls(Peer& p, uint64_t now) {
         }
         it = waits ? std::next(it) : p.held_series.erase(it);
     }
-    const bool waits = !p.held_snaps.empty() || !p.held_series.empty();
-    if (waits && now < p.held_since_us + kOrderWaitUs) return;
-    if (waits) ++c.controls_hold_expired;
+    if (!p.held_snaps.empty() || !p.held_series.empty()) return;
     SharedBytes frame = std::move(p.held_controls);
     const uint64_t rev = p.held_controls_rev;
     drop_held_controls(p);
@@ -257,7 +293,6 @@ void Hub::Impl::drop_held_controls(Peer& p) {
     p.held_controls_rev = 0;
     p.held_snaps.clear();
     p.held_series.clear();
-    p.held_since_us = 0;
 }
 
 // The session's latest CONTROLS as one viewer may see it, limited to its capabilities.
@@ -331,27 +366,24 @@ void Hub::Impl::stop_sending_resource(Peer& p) {
 }
 
 // ---- delivery --------------------------------------------------------------------------
-// A held CONTROLS goes right behind the data it waited for, in the same
-// send queue; until then the viewer is due again when its wait runs out.
+// Check for a canceled subscription before the next send. Then queue a
+// held CONTROLS directly after the last data message it needs.
 void Hub::Impl::pump(Peer& p, uint64_t now) {
     p.due_us = 0;
     if (p.closing) return;
-    release_controls(p, now);
+    release_controls(p);
     pump_data(p, now);
-    if (!p.held_controls) return;
-    release_controls(p, now);
-    if (!p.held_controls) return;
-    const uint64_t until = p.held_since_us + kOrderWaitUs;
-    if (!p.due_us || until < p.due_us) p.due_us = until;
+    release_controls(p);
 }
 
 // Hands the next data message of one viewer to its socket, if the last one
-// has drained: series before snapshots, the subscription that waited
-// longest first, each at most at its max_rate.
+// has drained. First serve data that a run state needs. Otherwise a
+// continuous stream of new series values can starve an earlier snapshot.
+// Within a group, serve series first, then the oldest eligible snapshot.
 void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     if (has_pending_meta(p)) {
         flush_meta(p);   // control, views, sessions, and draw halves before data/resources
-        if (has_pending_meta(p)) return;
+        if (p.closing || has_pending_meta(p)) return;
     }
     if (p.in_flight) return;
     Session* s = session_of(p);
@@ -369,7 +401,7 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
         p.sending_scene.clear();
     }
     VSub* best = nullptr;
-    bool best_series = false;
+    bool best_required = false;
     uint64_t due_min = 0;
     VSub* scene_v = nullptr;           // 3.2 draft: the scene message to send next, if any
     bool scene_head = false;           // from the in-order queue (else a pending batch)
@@ -418,14 +450,20 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
             if (!due_min || due < due_min) due_min = due;
             continue;
         }
-        if (!best || (v.series && !best_series) ||
-            (v.series == best_series && v.last_us < best->last_us)) {
-            best = &v;
-            best_series = v.series;
+        const bool required = v.series ? p.held_series.count(v.sub) : p.held_snaps.count(v.sub);
+        if (best && required != best_required) {
+            if (!required) continue;
+        } else if (best && v.series != best->series) {
+            if (!v.series) continue;
+        } else if (best && v.last_us >= best->last_us) {
+            continue;
         }
+        best = &v;
+        best_required = required;
     }
     p.due_us = due_min;
-    if (scene_v && !(best && best->series)) {   // 3.2 draft: scenes after series, before snapshots
+    const bool send_data_first = best_required || (best && best->series);
+    if (scene_v && !send_data_first) {
         bool ok;
         if (scene_head && !scene_v->scene_first.empty()) {
             auto item = scene_v->scene_first.front();
@@ -453,7 +491,7 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     // 3.2 draft: resources after series and scenes, before snapshots; the one that waited longest.
     // The parts of a version in parts go in order, one at a time; between two of them at most one
     // waiting version in one frame goes, and another version in parts waits for the end of this one.
-    if ((p.sending_resource || !p.pending_resources.empty()) && !(best && best->series)) {
+    if ((p.sending_resource || !p.pending_resources.empty()) && !send_data_first) {
         auto oldest = p.pending_resources.end(), single = p.pending_resources.end();
         for (auto it = p.pending_resources.begin(); it != p.pending_resources.end(); ++it) {
             if (oldest == p.pending_resources.end() || it->second.first < oldest->second.first) oldest = it;
@@ -589,15 +627,33 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
         encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, tail_len, &head, nullptr,
                                     CALIPER_NET_PROTOCOL_MINOR, snap->flags);
     }
+    const size_t frame_bytes = head.size() + tail_len;
+    if (p.cap_eval_full_occlude && is_owned_single_eval(v.view) &&
+        (!encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes)))) {
+        Session* s = session_of(p);
+        if (s && s->finish_evaluation(p.conn, v.view, snap->evaluation_id)) {
+            wire::Error error;
+            error.code = CALIPER_NET_ERR_LIMIT;
+            error.message = "the hub could not send the evaluation snapshot";
+            error.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+            error.sub = v.sub;
+            error.view = v.view;
+            send_required(p.conn, error);
+            end_vsub(p, v.sub);
+            return false;
+        }
+    }
     if (!encoded) {
         v.pending.reset();
         return false;
     }
-    const size_t frame_bytes = head.size() + tail_len;
     if (!can_queue(p.conn, frame_bytes) ||
         !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;
         return false;
+    }
+    if (!snap->evaluation_id.empty() && p.cap_eval_full_occlude) {
+        if (Session* s = session_of(p)) s->finish_evaluation(p.conn, v.view, snap->evaluation_id);
     }
     v.pending.reset();
     ++c.snapshots_out;

@@ -31,7 +31,7 @@ The folder holds these items:
 | `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper AI sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
 | `agent-permissions.json` | The modes and the saved rules for agent commands (mode 0600), with the lock file `agent-permissions.json.lock` beside it. You can write it by hand or from a script, and the app reloads it when it changes. See [Permissions File](../agents/side-chat.md#permissions-file). |
 | `live/` | The viewer lists the live session records in this folder. On Linux, producers and viewers use `.lock` to coordinate record updates and cleanup. See [Caliper Viewer Attachment](../python/script-attachment.md). |
-| `streams/` | Each server writes a private JSON file (mode `0600`) with its stream link and token. The server removes the file on close. The app lists these streams in `F4 Attach Session`. See [Stream Links](../python/stream-links.md). |
+| `streams/` | Each server writes a private JSON file (mode `0600`) with its stream link and token. The server removes the file on close. The app lists these streams in **Attach Session** (F4). See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
 | `settings.json` | Caliper App preferences. Edit `interface_size` to change the desktop interface size. See [Settings Access](../agents/widget-agent-setup.md#settings-access). |
 | `recent-projects.json` | The recent projects of the landing screen: the path and the last-opened time of each project folder. Removal from the list leaves the folders. See [Landing Screen](../instruments/hello-world.md#projects). |
@@ -120,7 +120,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_DUCKDB_ARTIFACTS_MEMORY_LIMIT` | `string` | Unset | Sets the DuckDB memory limit for `artifacts.duckdb` and overrides `CALIPER_DUCKDB_MEMORY_LIMIT`. |
 | `CALIPER_LOGIN_SHELL` | `string` | `auto` | Controls startup login-shell environment loading on macOS (`auto` when `SHLVL` and `TERM` are unset, `1` to force, `0` to skip). |
 | `CALIPER_DEMO_CATALOG` | `path` | Unset | Sets the path of a JSON file that overrides the bundled demo catalog. |
-| `CALIPER_NODE_EDITOR` | `bool` | `0` | Set to `1` to enable the Node Editor graph view in Build mode. |
+| `CALIPER_NODE_EDITOR` | `bool` | `1` | Set to `0` before you start Caliper App to hide the Graph view in Build mode. |
 | `CALIPER_WATCHDOG_SILENCE_MS` | `string` | `30000` | Sets the default silence limit in milliseconds or duration syntax (`500ms`, `30s`, `2m`) for progress watchdogs when no specific variable applies. |
 | `CALIPER_ACP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for ACP setup requests and before the side chat marks a turn `STALLED`. |
 | `CALIPER_MCP_SILENCE_MS` | `string` | `30000` | Sets the silence limit in milliseconds or duration syntax for Caliper MCP loopback HTTP requests while no socket bytes progress. |

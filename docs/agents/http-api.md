@@ -76,7 +76,7 @@ Do not give the same file to `--api-token-file` and to `caliper serve --token-fi
 
 ### App Startup
 
-Two features in the app start Caliper API when the app started without `--api`. The first is the [Side Chat](side-chat.md). The second is ⌘O Open in browser on the blueprint page ([Builder Pane](../builder/builder-pane.md#browser-preview)), which opens a saved instrument in Caliper Web. In both cases, the HTTP interface follows `--api` rules, and no setting changes its address or port. The app reports startup in Activity and on standard error. On standard output, it prints the start line of `--api`. An HTTP interface started with `--api` stays untouched, and neither feature starts a second server or stops it.
+Two features in the app start Caliper API when the app started without `--api`. The first is the [Side Chat](side-chat.md). The second is **Open in browser** (⌘O) on the blueprint page ([Builder Pane](../builder/builder-pane.md#browser-preview)), which opens a saved instrument in Caliper Web. In both cases, the HTTP interface follows `--api` rules, and no setting changes its address or port. The app reports startup in Activity and on standard error. On standard output, it prints the start line of `--api`. An HTTP interface started with `--api` stays untouched, and neither feature starts a second server or stops it.
 
 **Side chat startup.** The side chat starts the HTTP interface on your first message. The chat agent does not read `api.json`. Each agent session receives its own connection file, `api-agent-<pid>-<n>.json` in the app-data folder, with identical keys and mode 0600. Its token runs commands as origin `agent`, thus blueprint edits wait for your review. The app revokes that token and removes the file when the session ends. The Caliper AI sidecar receives its own connection file in the same way. When the chat agent ends, the side chat stops the HTTP interface it started and removes the connection file. If Open in browser issued a link from that instance, the HTTP interface stays active until the app quits.
 
@@ -403,6 +403,12 @@ Requests that read or change app state wait for the app frame thread, which proc
 | Concurrent TCP connections, stream included | 512 | Connection closes |
 
 Stream bounds match hub bounds ([Hub Setup](../python/stream-links.md#hub-setup)). When the app exits, pending requests receive 503.
+
+The development stand-in uses `CommandServer`. Its HTTP limits follow [nginx 1.28.0](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c).
+The complete request head must arrive within 60 seconds. Each body read and response write allows 60 seconds between byte transfers.
+Input expiry answers with HTTP 408. Output expiry closes the connection.
+Before close, unread input drains for at most 30 seconds, with at most 5 seconds between reads.
+The [nginx HTTP core documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout) describes these intervals.
 
 ## Errors
 

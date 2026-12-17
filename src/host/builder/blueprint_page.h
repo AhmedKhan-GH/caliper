@@ -57,6 +57,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct BlueprintInstrumentFacts;   // ui/landing_screen.h
@@ -72,6 +73,7 @@ class AgentSettings;
 class AppSession;
 class SavePrompt;
 class BuilderPane;
+class BlueprintRuntime;
 class ChatPane;
 class JobsTray;
 class PanelRenderSeam;
@@ -107,7 +109,7 @@ public:
     // False when the builder is not in this build.
     static bool built();
     // Present the accepted selection before the frame thread opens its files.
-    void draw_opening(bool project, bool instrument);
+    void draw_opening(bool project, bool instrument, std::string_view instrument_id = {});
 
     // True once for each instrument.open, or agent's blueprint.new or blueprint.open, that
     // succeeded since the last call.
@@ -260,6 +262,8 @@ public:
     std::string scene_panel_at(float x, float y) const;
     // Per-panel cursor and source readiness for the existing frame log.
     std::string source_frame_json() const;
+    // Borrowed for the hidden driver's log of this draw only.
+    const BlueprintRuntime* stroke_runtime() const;
     // For the hidden app's input driver: a named rectangle of the page's own
     // ("page:browser"), in window points, as the last frame drew it.
     bool item_rect(const std::string& name, float rect[4]) const;

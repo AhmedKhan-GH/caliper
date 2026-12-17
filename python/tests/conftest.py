@@ -5,12 +5,12 @@ import os
 
 os.environ["CALIPER_TEST_UI_CLOCK"] = "1"
 
+import caliper
 import numpy as np
 import pytest
 import torch
-
-import caliper
 from caliper._env_gen import CALIPER_DATA_DIR, CALIPER_TEST_RUN
+from mps_hold import mps_hold  # noqa: F401  (session fixture)
 
 
 def mps_available() -> bool:
@@ -46,8 +46,8 @@ _NOTEBOOK_SUITES: frozenset[str] = frozenset()
 _NOTEBOOK_CASES = frozenset({("test_widget.py", "test_widget_draws_in_jupyterlab")})
 _TIMING_CASES: frozenset[tuple[str, str]] = frozenset()
 _SERIAL_CASES = frozenset({
-    # Wall-clock timeit.repeat microbenchmark (< 1000 ns/call): concurrent xdist
-    # workers on a 3-vCPU runner preempt the loop and inflate perf_counter().
+    # Reports a wall-clock timeit.repeat cost per call: concurrent xdist workers
+    # on a 3-vCPU runner preempt the loop and inflate the reported value.
     ("test_net_controls.py", "test_step_stays_cheap_with_a_viewer"),
 })
 

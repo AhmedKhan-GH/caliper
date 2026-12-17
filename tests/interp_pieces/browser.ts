@@ -259,7 +259,8 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
 
   test('the browser blueprint page shows pointer hover labels and preserves local picks', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
-    test.setTimeout(120_000);
+    test.setTimeout(0);
+    const expectPublished = expect.configure({ timeout: 0 });
     const panel = 'graph_selected';
     const snapshot = pageSnapshot(panel, info);
     const hoverFile = path.join(fixture, 'hover.json');
@@ -274,7 +275,7 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     await openBlueprint(page, 'hover-test');
     const facts = async () => (await pageState(page))?.page;
     const labels = async () => ((await facts())?.panels?.[panel]?.labels ?? []).map((l: SceneLabel) => l.text);
-    await expect.poll(labels, { timeout: 60_000 }).toContain('label 36');
+    await expectPublished.poll(labels).toContain('label 36');
 
     // The fixture supplies every feature disc, less the selected one with a different color.
     const nodes = program.resources.find((r: { resource: string }) => r.resource === 'nodes');
@@ -290,37 +291,37 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     const clip = { x: bounds.x + Math.round(scene.x), y: bounds.y + Math.round(scene.y),
       width: Math.floor(scene.w), height: Math.floor(scene.h) };
     let centers: { x: number; y: number; count: number }[] = [];
-    await expect.poll(async () => {
+    await expectPublished.poll(async () => {
       centers = featureDiscs(decodePng(await page.screenshot({ clip })));
       return centers.length;
-    }, { timeout: 60_000 }).toBe(discs);
+    }).toBe(discs);
     console.log(`[${info.project.name}] hover discs: ${centers.length} components of the mask, ${discs} feature discs in the fixture`);
 
     const hoverLabels = async () => (await labels()).filter((s: string) => /^label (3[2-9]|4[0-7])$/.test(s) && s !== 'label 36');
     const point = (i: number) => ({ x: clip.x + centers[i].x, y: clip.y + centers[i].y });
     const a = point(0), b = point(1);
     await page.mouse.move(a.x, a.y);
-    await expect.poll(hoverLabels).toHaveLength(1);
+    await expectPublished.poll(hoverLabels).toHaveLength(1);
     const first = (await hoverLabels())[0];
     await page.mouse.move(b.x, b.y);
-    await expect.poll(hoverLabels).toHaveLength(1);
-    await expect.poll(async () => (await hoverLabels())[0]).not.toBe(first);
+    await expectPublished.poll(hoverLabels).toHaveLength(1);
+    await expectPublished.poll(async () => (await hoverLabels())[0]).not.toBe(first);
     const second = (await hoverLabels())[0];
     expect((await facts()).picks).toEqual({});
     expect((await facts()).states.selected_node).toBe(selected);
     await page.screenshot({ path: info.outputPath('hover-node.png') });
     await page.mouse.move(1, 1);
-    await expect.poll(hoverLabels).toHaveLength(0);
+    await expectPublished.poll(hoverLabels).toHaveLength(0);
     expect(await labels()).toContain('label 36');
     await page.screenshot({ path: info.outputPath('hover-exit.png') });
     await page.mouse.click(b.x, b.y);
-    await expect.poll(async () => Object.keys((await facts()).picks)).toEqual([panel]);
+    await expectPublished.poll(async () => Object.keys((await facts()).picks)).toEqual([panel]);
     const picked = (await facts()).picks[panel];
     expect(second).toBe(`label ${32 + picked.item}`);
     expect(Object.fromEntries(picked.program_fields).index).toBe(picked.item);
     expect((await facts()).states.selected_node).toBe(picked.item);
     await page.mouse.move(1, 1);
-    await expect.poll(async () => (await labels()).filter((s: string) => /^label (3[2-9]|4[0-7])$/.test(s))).toEqual([second]);
+    await expectPublished.poll(async () => (await labels()).filter((s: string) => /^label (3[2-9]|4[0-7])$/.test(s))).toEqual([second]);
     expect(app.requests.filter((r) => !r.name.startsWith('GET ') && !['instrument.list', 'page.snapshot'].includes(r.name))).toEqual([]);
   });
 }

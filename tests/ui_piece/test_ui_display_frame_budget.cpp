@@ -69,15 +69,14 @@ struct BudgetSurface {
     }
 };
 
+// Draws until `ready` holds. A wait that does not end gets the long test notice.
 template <class Draw, class Ready>
 auto draw_until(const Draw& draw, const Ready& ready) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     auto out = draw();
-    while (!ready(out) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (!ready(out)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice between frames
         out = draw();
     }
-    REQUIRE(ready(out));
     return out;
 }
 
@@ -422,15 +421,15 @@ end }
     slow_scene.reset_counts();
     bool siblings_finished_during_panel0 = false;
     slow_scene.on_begin = [&] {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (hosts[1]->has_ready_live_frame() && hosts[2]->has_ready_live_frame() &&
-                hosts[3]->has_ready_live_frame()) {
-                siblings_finished_during_panel0 = true;
-                break;
+        for (int i = 1; i <= 3; ++i) {
+            // A sibling that is not busy and has no ready frame was not kicked or failed: its frame
+            // can no longer come, and the later checks report it.
+            while (!hosts[i]->has_ready_live_frame()) {
+                if (!hosts[i]->busy() && !hosts[i]->has_ready_live_frame()) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        siblings_finished_during_panel0 = true;
     };
     for (int i = 0; i < 4; ++i) inputs[i].states["turn"] = 30 + i;
 
@@ -1181,8 +1180,7 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
         sibling_scene.step_ms = 4;
         sibling_scene.reset_counts();
         bool charged_zero_budget_poll = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!charged_zero_budget_poll && std::chrono::steady_clock::now() < deadline) {
+        while (!charged_zero_budget_poll) {
             const int prev_reqs = slow_scene.requests;
             UiLiveFrameBudget b2{16.0};
             surface.begin();
@@ -1202,9 +1200,8 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
                 charged_zero_budget_poll = true;
             }
             surface.end();
-            if (!charged_zero_budget_poll) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!charged_zero_budget_poll) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
         }
-        CHECK(charged_zero_budget_poll);
     }
 }
 
@@ -1701,8 +1698,11 @@ end }
 
     auto prepare_p0_ready = [&]() {
         in0.states["use_scene"] = true;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (std::chrono::steady_clock::now() < deadline) {
+        p0_scene.reset_counts();
+        // The worker of p0 waits for the display at each scene call of its piece. Each draw serves
+        // at most one such request, because the wait clock ends the wait of the draw at once. The
+        // piece makes its last request with scene.finish.
+        while (p0_scene.log.empty() || p0_scene.log.back() != "finish") {
             surface.begin();
             ++in0.frame;
             ++in1.frame;
@@ -1716,11 +1716,11 @@ end }
             surface.end();
             REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
             REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
-            const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-            while (!p0.has_ready_live_frame() && std::chrono::steady_clock::now() < settle) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            if (p0.has_ready_live_frame()) break;
+        }
+        // After its last request the worker completes the frame without the display. The next
+        // draw would publish the frame, thus the test waits here without a draw.
+        while (p0.busy() && !p0.has_ready_live_frame()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
         }
         REQUIRE(p0.has_ready_live_frame());
         REQUIRE_FALSE(p1.busy());

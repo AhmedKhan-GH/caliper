@@ -81,6 +81,8 @@ class WorkspacePieces;
 
 namespace caliper_host {
 
+namespace stroke { class Controller; }
+
 class BlueprintScene;   // blueprint_entities.h
 
 struct BlueprintLiveHost;   // blueprint_live_host.h
@@ -523,6 +525,13 @@ public:
     bool page_covered() const;
     // The notice that the panel's title strip showed at its last draw, as drawn; empty when none.
     std::string panel_notice(const std::string& panel_id) const;
+#ifndef __EMSCRIPTEN__
+    // The page admits only the controller's current request. Frame probes
+    // borrow the actual installed replay for this display frame.
+    stroke::Controller* stroke_controller();
+    const stroke::Controller* stroke_controller() const;
+    const caliper_ui::UiFrameInput* stroke_frame(const std::string& panel_id) const;
+#endif
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
@@ -534,6 +543,8 @@ public:
         std::string panel_id;
         std::string program_id;
         caliper_ui::UiCommandCall command;
+        // A linked evaluation observes the terminal result of this command only.
+        std::shared_ptr<std::optional<bool>> receipt{};
     };
     struct ForeignPieceApproval {
         std::string target;   // "program:<id>"
@@ -547,16 +558,15 @@ public:
     std::vector<UiPanelPickWrite> take_ui_pick_writes();
     // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
     std::vector<UiPanelCommand> take_ui_commands();
-    // The generation of the open blueprint, which grows when it closes; a command result of an
-    // earlier generation is ignored.
+    // A new generation invalidates old panel notices. A catalog refresh can keep live evaluations.
     std::uint64_t blueprint_generation() const;
     // The result of a command that a piece of `panel_id` sent, on the frame thread: a refusal shows
     // as the panel's notice until a later command of that panel succeeds, the blueprint closes or
     // the run changes; command.needs_approval changes nothing.
     void note_command_result(const std::string& panel_id, const std::string& command,
                              const caliper_builder::CommandResult& result, std::uint64_t generation);
-    // The refusals that the panels' notices show now: the command and its error, by panel id, as
-    // note_command_result() kept them (page.snapshot carries them to Caliper Web's copy of the page).
+    // The command and error behind each panel's command notice, including linked watch problems.
+    // page.snapshot carries these refusals from the frame thread to Caliper Web.
     std::map<std::string, std::pair<std::string, caliper_builder::Error>> command_refusals() const;
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
@@ -572,6 +582,9 @@ public:
     double audio_position() const;
 
 private:
+    friend class stroke::Controller;
+    const stroke::Controller* stroke_owner(const caliper_builder::CommandInvocation& poll) const;
+
     struct Entry {
         caliper_builder::blueprint::Panel panel;   // the fragment the data was resolved for
         BlueprintPanelView view;
@@ -686,8 +699,7 @@ public:
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
         caliper_builder::StepHistorySource* history,
-        void* native_device,
-        void* native_queue,
+        const BlueprintRuntime::SceneLayer& open_scene_layer,
         std::string workspace = {});
     ~OffscreenUiSession();
     OffscreenUiSession(const OffscreenUiSession&) = delete;

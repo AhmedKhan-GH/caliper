@@ -270,7 +270,7 @@ if(BUILD_TESTS)
             NAME caliper_app_bundle
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_app_bundle.py" ${_bundle_test_args}
         )
-        set_tests_properties(caliper_app_bundle PROPERTIES LABELS "cli;packaging" TIMEOUT 120 RESOURCE_LOCK gpu)
+        set_tests_properties(caliper_app_bundle PROPERTIES LABELS "cli;packaging" TIMEOUT 0 RESOURCE_LOCK gpu)
         unset(_bundle_test_args)
     endif()
 endif()

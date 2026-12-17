@@ -3,6 +3,7 @@
 #include "pages/load_progress.h"
 #include <caliper_builder/session/runner_commands.h>
 #include <filesystem>
+#include <string_view>
 
 struct ImRect;
 namespace caliper_builder {
@@ -14,6 +15,15 @@ namespace caliper_host {
 
 class BlueprintRuntime;
 struct BlueprintLook;
+struct RunReadout;
+
+struct InstrumentGuide {
+    const char* title;
+    const char* question;
+    const char* use;
+};
+
+const InstrumentGuide* mnist_instrument_guide(std::string_view id);
 
 // What the page's session supplies to report(): whether the page has a session and a blueprint, and while
 // the attached script compiles the blueprint's programs, how many of them it compiled.
@@ -41,6 +51,7 @@ public:
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {});
     LoadSurface report(caliper::LoadStage stage, const LoadFacts& facts, const std::optional<LoadSurface>& status = {});
+    bool replacing_run(const RunReadout* run) const;
     // The app only: run_status() of the run that the session's page waits for (run_load_state()).
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
     // The app's note for a demo whose run was not started, such as a changed script; "" for none. While it is
@@ -51,8 +62,8 @@ public:
     std::optional<LoadSurface> run_status(const std::string& state, bool attached);
     // Whether a blueprint reads a live source, the only case where the page shows the run's status.
     static bool live_sources(const caliper_builder::blueprint::Blueprint& blueprint);
-    static void cover(const ImRect& area, const LoadSurface& surface);
-    static void strip(ImRect& area, const LoadSurface& status);
+    static void cover(const ImRect& area, const LoadSurface& surface, const InstrumentGuide* guide = nullptr);
+    static void strip(ImRect& area, const LoadSurface* status, const RunReadout* run, const char* hint = nullptr);
     // One frame of an open instrument with the loading surfaces of the app's blueprint page, whose
     // draw_blueprint() takes the same steps with its own between them: the run's status strip over the
     // top of `area` while `status` holds one, the runtime below it, and one cover over the whole

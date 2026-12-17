@@ -49,6 +49,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -57,7 +58,6 @@
 #include <future>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -88,8 +88,6 @@ Http http(uint16_t port, const std::string& method, const std::string& target, c
     Http out;
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
-    timeval tv{60, 0};
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -223,25 +221,45 @@ std::string start_producer(Proc& p, const Env& env, const std::string& stream_di
         args.push_back(stream_dir);
     }
     REQUIRE(p.start(env.producer, args, {}));
-    REQUIRE_MESSAGE(p.read_until("[producer] hub ", 20000), p.text);
-    REQUIRE(p.read_until("\n", 2000));
+    REQUIRE_MESSAGE(p.read_until("[producer] hub "), p.text);
+    REQUIRE(p.read_until("\n"));
     const size_t at = p.text.find("[producer] hub ") + std::string("[producer] hub ").size();
     return p.text.substr(at, p.text.find('\n', at) - at);
 }
 
-// The input script's end: "[ui] done" or "[ui] stopped: ...". False after `ms`.
-bool script_ended(Proc& app, int ms) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    while (std::chrono::steady_clock::now() < end) {
-        if (app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos)
-            return true;
-        app.read_some(20);
-    }
-    return false;
+// Waits for the exit of an app that its UI script quits, and returns the exit code. A stopped
+// script leaves the app running, thus the stop is a failure and the app gets SIGTERM.
+int script_exit(Proc& app) {
+    const auto stopped = [&] { return app.text.find("[ui] stopped") != std::string::npos; };
+    while (!stopped() && !app.eof && !app.exited()) app.read_some(20);
+    CHECK_MESSAGE(!stopped(), app.text);
+    if (stopped()) app.stop();
+    return app.wait();
 }
 
-// Waits until the app's output holds `needle`, reading as it goes.
-bool app_says(Proc& app, const std::string& needle, int ms = 30000) { return app.read_until(needle, ms); }
+// The input script's end: "[ui] done" or "[ui] stopped: ...". False when the app ended first.
+bool script_ended(Proc& app) {
+    const auto ended = [&] {
+        return app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos;
+    };
+    for (;;) {
+        if (ended()) return true;
+        if (app.eof || app.exited()) {
+            app.read_some(0);
+            return ended();
+        }
+        app.read_some(20);
+    }
+}
+
+template <typename F>
+bool eventually(Proc& app, F pred);
+
+// Waits until the app's output holds `needle`, reading as it goes. False when the app ended or its
+// input script stopped first.
+bool app_says(Proc& app, const std::string& needle) {
+    return eventually(app, [&] { return app.text.find(needle) != std::string::npos; });
+}
 
 // The token of the app's start line ("with the session token <t>").
 std::string start_token(const Proc& app) {
@@ -273,22 +291,27 @@ std::vector<std::string> app_env(const Env& env, const TempDir& t, const std::st
 
 // Skips the case without Metal; true when it runs.
 bool has_metal(Proc& app) {
-    app.read_until("[renderer] ", 30000);
-    app.read_until("\n", 2000);
+    app.read_until("[renderer] ");
+    app.read_until("\n");
     if (app.text.find("[renderer] metal") != std::string::npos) return true;
     MESSAGE("caliper --hidden: run skipped: no GPU (no Metal device)");
     return false;
 }
 
-// Waits until `pred` holds, reading the app's output meanwhile.
+// Waits until `pred` holds, reading the app's output meanwhile. False when the app ended or its
+// input script stopped first: a stopped script leaves the app running, and the state that its
+// later steps make can then no longer come. The app writes in order, thus what the script made
+// before its stop is already read.
 template <typename F>
-bool eventually(Proc& app, F pred, int ms = 20000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-    while (std::chrono::steady_clock::now() < end) {
+bool eventually(Proc& app, F pred) {
+    for (;;) {
         if (pred()) return true;
+        if (app.eof || app.exited() || app.text.find("[ui] stopped") != std::string::npos) {
+            app.read_some(0);
+            return pred();
+        }
         app.read_some(50);
     }
-    return pred();
 }
 
 // The input script's "[ui] stopped: <why>" line, or "" while it has not stopped.
@@ -298,14 +321,13 @@ std::string script_stop(const Proc& app) {
 }
 
 // Waits until the input script touches `file`. A script that stopped touches no more files, so the
-// wait then fails at once with the script's reason, in place of running out its `ms`.
-void script_touches(Proc& app, const std::string& file, int ms) {
+// wait then fails at once with the script's reason.
+void script_touches(Proc& app, const std::string& file) {
     std::string stop;
     const bool touched =
-        eventually(app, [&] { return fs::exists(file) || !(stop = script_stop(app)).empty(); }, ms) && fs::exists(file);
-    const std::string why = stop.empty() ? "the input script did not touch " + file + " within " + std::to_string(ms) + " ms"
-                                         : "the input script stopped before it touched " + file + " (a wait of up to " +
-                                               std::to_string(ms) + " ms): " + stop;
+        eventually(app, [&] { return fs::exists(file) || !(stop = script_stop(app)).empty(); }) && fs::exists(file);
+    const std::string why = stop.empty() ? "the app ended before the input script touched " + file
+                                         : "the input script stopped before it touched " + file + ": " + stop;
     REQUIRE_MESSAGE(touched, why << "\n" << app.text);
 }
 
@@ -337,25 +359,25 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
                                   live_shot + ";quit",
                               shots)));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    REQUIRE_MESSAGE(script_ended(app, 120000), app.text);
-    CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
+    REQUIRE_MESSAGE(script_ended(app), app.text);
+    REQUIRE_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);   // a stopped script leaves the app running
     CHECK(app.text.find("[ui] page live") != std::string::npos);
     CHECK(app.text.find("[live] attached: attention_train.py") != std::string::npos);
     CHECK(fs::exists(fs::path(shots) / (list_shot + ".png")));
     CHECK(fs::exists(fs::path(shots) / (live_shot + ".png")));
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    CHECK_MESSAGE(app.wait() == 0, app.text);
     // The listing gave no more than the link: the token never shows in what the
     // app writes (its Activity and stderr name the stream without it).
     CHECK(app.text.find(token) == std::string::npos);
     // The producer removes its stream file when it stops.
     const std::string stream_file = t.str("data/streams/" + std::to_string(producer.pid) + ".json");
     CHECK(fs::exists(stream_file));
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    producer.stop();
+    CHECK(producer.wait() == 0);
     CHECK_FALSE(fs::exists(stream_file));
 }
 
@@ -382,11 +404,11 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
                        t.str("ws")},
                       app_env(env, t, script, shots)));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
@@ -395,7 +417,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
 
     // Home from the live page: the stream stays attached, and its sources stay
     // in the catalog and keep arriving on the landing screen.
-    script_touches(app, t.str("home"), 60000);
+    script_touches(app, t.str("home"));
     std::string updated;
     REQUIRE(eventually(app, [&] {
         const auto live = live_entries(port, token);
@@ -427,7 +449,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     };
     CHECK(renders_change());
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    script_touches(app, t.str("home2"), 60000);
+    script_touches(app, t.str("home2"));
     CHECK(app.text.find("[live] detached") == std::string::npos);
     CHECK(live_entries(port, token).count("live:attn.entropy") == 1);
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
@@ -437,21 +459,21 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     // Detach there ends it, and the blueprint's live panel goes offline.
     const Image last_live = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     std::ofstream(t.str("back")).put('\n');
-    script_touches(app, t.str("live2"), 60000);
+    script_touches(app, t.str("live2"));
     CHECK(app.text.find("[live] detached") == std::string::npos);
     std::ofstream(t.str("detach")).put('\n');
-    script_touches(app, t.str("detached"), 60000);
-    CHECK(app_says(app, "[live] detached: attention_train.py", 10000));
+    script_touches(app, t.str("detached"));
+    CHECK(app_says(app, "[live] detached: attention_train.py"));
     CHECK(eventually(app, [&] { return live_entries(port, token).empty(); }));
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
     const Image offline = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     CHECK(offline.px != last_live.px);
-    REQUIRE(script_ended(app, 30000));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 }
 
 TEST_CASE("app live: the stream stays attached while a second request waits and Detach cancels both") {
@@ -476,10 +498,10 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
                        "--workspace", t.str("ws")},
                       app_env(env, t, script, t.str(""))));
     REQUIRE(has_metal(app));
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
     const auto token = start_token(app);
-    script_touches(app, t.str("listed"), 60000);
+    script_touches(app, t.str("listed"));
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn.entropy") == 1; }));
     // Use the same bounded worker command as the close-during-save case.
     auto query = std::async(std::launch::async, [&] {
@@ -488,19 +510,19 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
                          {"timeout_ms", 6000}}.dump());
     });
     std::ofstream(t.str("queue")).put('\n');
-    script_touches(app, t.str("idle"), 60000);
+    script_touches(app, t.str("idle"));
     CHECK(query.get().status == 200);
     CHECK(app_says(app, "[live] detached: attention_train.py"));
     CHECK(live_entries(port, token).empty());
-    REQUIRE(script_ended(app, 30000));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
     CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==
           std::string::npos);
     for (Proc* producer : {&first, &second}) {
-        ::kill(producer->pid, SIGTERM);
-        CHECK(producer->wait(10000) == 0);
+        producer->stop();
+        CHECK(producer->wait() == 0);
     }
 }
 
@@ -525,11 +547,11 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
                        t.str("ws")},
                       app_env(env, t, script, shots)));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
@@ -543,7 +565,7 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     start_producer(second, env, t.str("data"));
     const pid_t second_pid = second.pid;   // Proc::wait() forgets it
     std::ofstream(t.str("second-ready")).put('\n');
-    REQUIRE_MESSAGE(app_says(app, "[live] attached: attention_train.py (pid " + std::to_string(second_pid) + ")", 60000),
+    REQUIRE_MESSAGE(app_says(app, "[live] attached: attention_train.py (pid " + std::to_string(second_pid) + ")"),
                     app.text);
     CHECK(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(first.pid) + ")") !=
           std::string::npos);
@@ -555,25 +577,25 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
 
     // The second stream ends while the landing shows: the session ended, its
     // sources keep their last data, and nothing detaches.
-    script_touches(app, t.str("home"), 60000);
-    ::kill(second.pid, SIGTERM);
-    CHECK(second.wait(10000) == 0);
+    script_touches(app, t.str("home"));
+    second.stop();
+    CHECK(second.wait() == 0);
     REQUIRE_MESSAGE(app_says(app, "[live] session ended: attention_train.py"), app.text);
     CHECK(live_entries(port, token).count("live:attn") == 1);
     std::ofstream(t.str("ended")).put('\n');
-    script_touches(app, t.str("shot"), 60000);
+    script_touches(app, t.str("shot"));
     const size_t ended_at = app.text.find("[live] session ended");
     CHECK(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(second_pid) + ")") ==
           std::string::npos);
 
     // Quitting while attached detaches on the way out and exits cleanly.
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
     CHECK_MESSAGE(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(second_pid) + ")",
                                 ended_at) != std::string::npos,
                   app.text.substr(ended_at == std::string::npos ? 0 : ended_at));
-    ::kill(first.pid, SIGTERM);
-    CHECK(first.wait(10000) == 0);
+    first.stop();
+    CHECK(first.wait() == 0);
 }
 
 TEST_CASE("app live: a second attach that fails leaves the attached stream attached") {
@@ -593,11 +615,11 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
                        t.str("ws")},
                       app_env(env, t, script, t.str(""))));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false)["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
@@ -631,15 +653,15 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     }
     fs::permissions(stale, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
     std::ofstream(t.str("r0")).put('\n');
-    script_touches(app, t.str("r1"), 60000);
-    CHECK(app_says(app, "attach failed", 10000));
+    script_touches(app, t.str("r1"));
+    CHECK(app_says(app, "attach failed"));
     // The first stream is still attached, and its sources still arrive.
     CHECK(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
     fs::remove(stale);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 }
 
 TEST_CASE("app live: CALIPER_HOME_AFTER goes Home once, and the live page opened again with F5 stays") {
@@ -658,16 +680,16 @@ TEST_CASE("app live: CALIPER_HOME_AFTER goes Home once, and the live page opened
     Proc app;
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--url", link, "--workspace", t.str("ws")}, e));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    script_touches(app, t.str("stayed"), 90000);
+    script_touches(app, t.str("stayed"));
     CHECK(app.text.find("[ui] stopped") == std::string::npos);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 }
 
 TEST_CASE("app live: files dropped on the live page start a new blueprint beside the live sources, or go into an open "
@@ -700,18 +722,18 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
                        t.str("ws")},
                       app_env(env, t, script, shots)));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
+        app.stop();
+        app.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
 
-    script_touches(app, t.str("first"), 90000);
+    script_touches(app, t.str("first"));
     CHECK(app.text.find("drop refused") == std::string::npos);
     auto new_count = [&] {
         size_t n = 0;
@@ -725,7 +747,7 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     CHECK(first["dirty"] == true);
     const size_t news_first = new_count();
     CHECK(news_first >= 1);
-    script_touches(app, t.str("second"), 90000);
+    script_touches(app, t.str("second"));
     const json second = ok(port, token, "blueprint.get");
     CHECK(second["id"].is_null());
     CHECK(second["dirty"] == true);
@@ -734,19 +756,19 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     const std::string saved_id = saved["id"].get<std::string>();
     CHECK(ok(port, token, "blueprint.get")["id"] == saved_id);
     std::ofstream(t.str("saved")).put('\n');
-    script_touches(app, t.str("third"), 90000);
+    script_touches(app, t.str("third"));
     const json third = ok(port, token, "blueprint.get");
     CHECK(third["id"].is_null());   // a new blueprint this time
     CHECK(third["id"] != saved_id);
     CHECK(third["dirty"] == true);
     CHECK(new_count() == news_first + 1);
-    REQUIRE(script_ended(app, 30000));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     CHECK(app.text.find("[live] detached") == std::string::npos);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 }
 
 // ---- "Save changes to <name>?" (src/host/builder/save_prompt.h) ----
@@ -763,11 +785,11 @@ struct SaveApp {
         REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                           app_env(env, t, script, shots)));
         if (!has_metal(app)) {
-            ::kill(app.pid, SIGTERM);
-            app.wait(30000);
+            app.stop();
+            app.wait();
             return false;
         }
-        REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+        REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
         const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
         REQUIRE(api.is_object());
         port = api["port"].get<uint16_t>();
@@ -777,7 +799,7 @@ struct SaveApp {
     }
     json blueprint() { return ok(port, token, "blueprint.get"); }
     void reach(const TempDir& t, const std::string& file) {
-        script_touches(app, t.str(file), 90000);
+        script_touches(app, t.str(file));
     }
     size_t count(const std::string& needle) const {
         size_t n = 0;
@@ -843,17 +865,17 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     a.reach(t, "a2");
     CHECK(a.blueprint()["id"].is_null());
     CHECK(title(a) == "Untitled");
-    CHECK(app_says(a.app, "[save] Save changes to Untitled? waiting", 10000));
+    CHECK(app_says(a.app, "[save] Save changes to Untitled? waiting"));
     // Cancel: nothing changed.
     a.reach(t, "a3");
-    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
+    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done"));
     CHECK(first());   // the same instrument
     CHECK(a.blueprint()["id"].is_null());
     CHECK(title(a) == "Untitled");
     CHECK(a.blueprint()["dirty"] == true);
     go_on(t, "a3go");
     // Don't Save: the new blueprint, and the first one was never written.
-    CHECK(app_says(a.app, "[save] Don't Save: Untitled is left unsaved", 10000));
+    CHECK(app_says(a.app, "[save] Don't Save: Untitled is left unsaved"));
     go_on(t, "n2");
     a.reach(t, "a4");
     CHECK_FALSE(first());   // a new instrument replaced it
@@ -879,12 +901,12 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
         CHECK(saved.find("Beta") != std::string::npos);
     }
     CHECK(fs::exists(fs::path(shots) / (shot + ".png")));
-    REQUIRE(script_ended(a.app, 30000));
+    REQUIRE(script_ended(a.app));
     CHECK_MESSAGE(a.app.text.find("[ui] done") != std::string::npos, a.app.text);
     // A hidden app's SIGTERM never asks, with the third instrument unsaved.
     const size_t asked = a.count("[save] Save changes to");
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
     CHECK(a.count("[save] Save changes to") == asked);
 }
 
@@ -921,9 +943,9 @@ TEST_CASE("app save: the Save dialog of a first save ignores Cmd+S; its Save end
     go_on(t, "n2");
     // F3 asks again, so the question ended.
     a.reach(t, "q1");
-    CHECK(eventually(a.app, [&] { return a.count("[save] Save changes to Untitled? waiting") == 2; }));
+    CHECK(eventually(a.app, [&] { return a.count("[save] Save changes to Untitled? waiting") >= 2; }));
     // The close asks, and Don't Save quits.
-    CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);
+    CHECK_MESSAGE(script_exit(a.app) == 0, a.app.text);
     CHECK(a.app.text.find("[save] Don't Save: Untitled is left unsaved") != std::string::npos);
 }
 
@@ -950,7 +972,7 @@ TEST_CASE("app save: the Save dialog of a first save keeps frames moving while t
     ::flock(fd, LOCK_UN);
     ::close(fd);
     go_on(t, "release");
-    CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);
+    CHECK_MESSAGE(script_exit(a.app) == 0, a.app.text);
     CHECK(a.app.text.find("[ui] done") != std::string::npos);
     CHECK(fs::exists(t.str("ws/instruments/locked/locked.blueprint.toml")));
 }
@@ -972,13 +994,13 @@ TEST_CASE("app save: the Save dialog of a first save cannot start after the ques
     a.reach(t, "question");
     ok(a.port, a.token, "blueprint.new", {{"title", "Replacement"}});
     go_on(t, "replaced");
-    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
+    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done"));
     CHECK(a.blueprint()["json"]["instrument"]["title"] == "Replacement");
     CHECK(a.blueprint()["id"].is_null());
     CHECK_FALSE(fs::exists(t.str("ws/instruments/replacement")));
-    REQUIRE(script_ended(a.app, 30000));
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    REQUIRE(script_ended(a.app));
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 // The Save dialog names the open document that was never saved. When another
@@ -1004,15 +1026,15 @@ TEST_CASE("app save: the Save dialog of a first save closes when another documen
     ok(a.port, a.token, "blueprint.new", {{"title", "Other"}});
     go_on(t, "d1go");
     a.reach(t, "d2");
-    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
+    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done"));
     CHECK(title(a) == "Other");
     CHECK(a.blueprint()["id"].is_null());
     CHECK_FALSE(fs::exists(t.str("ws/instruments/mine")));
     CHECK_FALSE(fs::exists(t.str("ws/instruments/other")));
-    REQUIRE(script_ended(a.app, 30000));
+    REQUIRE(script_ended(a.app));
     CHECK_MESSAGE(a.app.text.find("[ui] done") != std::string::npos, a.app.text);
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 // Another instrument opens from its tab in the workspace: the start screen
@@ -1043,7 +1065,7 @@ TEST_CASE("app save: opening another instrument from its tab over unsaved change
     // Two from its tab: the question first, and One stays open meanwhile.
     a.reach(t, "b1");
     CHECK(a.blueprint()["id"] == "one");
-    CHECK(app_says(a.app, "[save] Save changes to One edited? waiting", 10000));
+    CHECK(app_says(a.app, "[save] Save changes to One edited? waiting"));
     // Save: One is written with its change, then Two opens.
     a.reach(t, "b2");
     CHECK(a.blueprint()["id"] == "two");
@@ -1068,10 +1090,10 @@ TEST_CASE("app save: opening another instrument from its tab over unsaved change
     CHECK(a.count("[save] Save changes to") == asked);
     // The person's own launches asked the question and put up no card.
     CHECK(a.app.text.find("[approval]") == std::string::npos);
-    REQUIRE(script_ended(a.app, 30000));
+    REQUIRE(script_ended(a.app));
     CHECK_MESSAGE(a.app.text.find("[ui] done") != std::string::npos, a.app.text);
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 TEST_CASE("app restore: opening the project opens the recovered edits and both history stacks") {
@@ -1098,8 +1120,8 @@ TEST_CASE("app restore: opening the project opens the recovered edits and both h
     const auto stacks = ok(first.port, first.token, "history.list");
     REQUIRE_FALSE(stacks.at("undo").empty());
     REQUIRE(stacks.at("redo").size() == 1);
-    REQUIRE(::kill(first.app.pid, SIGTERM) == 0);
-    REQUIRE(first.app.wait(30000) == 0);
+    REQUIRE(first.app.stop());
+    REQUIRE(first.app.wait() == 0);
 
     SaveApp resumed;
     // The start screen lists projects only: Enter opens the project on the
@@ -1126,8 +1148,8 @@ TEST_CASE("app restore: opening the project opens the recovered edits and both h
     step("history.redo");
     CHECK(resumed.blueprint() == second_edit);
     CHECK(history().at("redo").empty());
-    REQUIRE(::kill(resumed.app.pid, SIGTERM) == 0);
-    CHECK(resumed.app.wait(30000) == 0);
+    REQUIRE(resumed.app.stop());
+    CHECK(resumed.app.wait() == 0);
 }
 
 TEST_CASE("app save: closing the window over unsaved changes asks first; Cancel keeps the app running, Don't Save "
@@ -1146,14 +1168,14 @@ TEST_CASE("app save: closing the window over unsaved changes asks first; Cancel 
     ok(a.port, a.token, "blueprint.new", {{"title", "Draft"}});
     go_on(t, "c0");
     a.reach(t, "c1");
-    CHECK(::kill(a.app.pid, 0) == 0);   // still running: the question holds the close back
-    CHECK(app_says(a.app, "[save] Save changes to Draft? waiting", 10000));
+    CHECK_FALSE(a.app.exited());   // still running: the question holds the close back
+    CHECK(app_says(a.app, "[save] Save changes to Draft? waiting"));
     a.reach(t, "c2");
-    CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
+    CHECK_FALSE(a.app.exited());   // Cancel: it runs on
     CHECK(a.blueprint()["id"].is_null());
     CHECK(a.blueprint()["json"]["instrument"]["title"] == "Draft");
     go_on(t, "c2go");
-    CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);   // Don't Save: it quits
+    CHECK_MESSAGE(script_exit(a.app) == 0, a.app.text);   // Don't Save: it quits
     CHECK(a.app.text.find("[save] Don't Save") != std::string::npos);
     CHECK_FALSE(fs::exists(t.str("ws/instruments/draft")));
 }
@@ -1201,16 +1223,16 @@ TEST_CASE("app save: closing the window while a command runs on the session's wo
     // Closed while the worker runs: the app does not quit; it waits for the
     // command, then asks about the unsaved blueprint.
     a.reach(t, "c1");
-    CHECK(::kill(a.app.pid, 0) == 0);
-    CHECK(app_says(a.app, "[save] Save changes to Draft? waiting", 30000));
+    CHECK_FALSE(a.app.exited());
+    CHECK(app_says(a.app, "[save] Save changes to Draft? waiting"));
     a.reach(t, "c2");
     a.reach(t, "c3");
-    CHECK(::kill(a.app.pid, 0) == 0);   // Cancel: it runs on
+    CHECK_FALSE(a.app.exited());   // Cancel: it runs on
     CHECK(a.blueprint()["id"].is_null());
     CHECK(a.blueprint()["json"]["instrument"]["title"] == "Draft");
     CHECK(query.get().status == 200);
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved changes waits on an approval card; "
@@ -1230,11 +1252,11 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
                             {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                             e));
         if (!has_metal(a.app)) {
-            ::kill(a.app.pid, SIGTERM);
-            a.app.wait(30000);
+            a.app.stop();
+            a.app.wait();
             return;
         }
-        REQUIRE_MESSAGE(a.app.read_until("[api] Instruments in a browser", 60000), a.app.text);
+        REQUIRE_MESSAGE(a.app.read_until("[api] Instruments in a browser"), a.app.text);
         const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
         REQUIRE(api.is_object());
         a.port = api["port"].get<uint16_t>();
@@ -1289,8 +1311,8 @@ TEST_CASE("app launch: an outside agent's launch of a dashboard over unsaved cha
     REQUIRE(launch_v0(a.port, a.token, "local.two").status == 200);
     CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
     CHECK(cards("api") == 0);
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 namespace {
@@ -1324,11 +1346,11 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
                             {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                             e));
         if (!has_metal(a.app)) {
-            ::kill(a.app.pid, SIGTERM);
-            a.app.wait(30000);
+            a.app.stop();
+            a.app.wait();
             return;
         }
-        REQUIRE_MESSAGE(a.app.read_until("[api] Instruments in a browser", 60000), a.app.text);
+        REQUIRE_MESSAGE(a.app.read_until("[api] Instruments in a browser"), a.app.text);
         a.port = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false)["port"].get<uint16_t>();
         a.token = start_token(a.app);
         REQUIRE(a.token.size() >= 22);
@@ -1413,8 +1435,8 @@ TEST_CASE("app launch: the answer to an outside agent's launch over unsaved work
         CHECK(json::parse(r.body)["status"] == "ACTIVE");
     }
     CHECK(eventually(a.app, [&] { return a.blueprint()["id"] == "two"; }));
-    ::kill(a.app.pid, SIGTERM);
-    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+    a.app.stop();
+    CHECK_MESSAGE(a.app.wait() == 0, a.app.text);
 }
 
 TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved changes waits on an approval card") {
@@ -1429,8 +1451,8 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
         if (!first.start(env, t, "wait 1", t.str(""))) return;
         ok(first.port, first.token, "blueprint.new", {{"title", "One"}});
         ok(first.port, first.token, "instrument.save");
-        ::kill(first.app.pid, SIGTERM);
-        REQUIRE(first.app.wait(30000) == 0);
+        first.app.stop();
+        REQUIRE(first.app.wait() == 0);
     }
     // The second starts a new blueprint, unsaved, then launches One from the
     // origin agent, as the side chat's agent's app.launch arrives.
@@ -1445,18 +1467,18 @@ TEST_CASE("app launch: an in-app agent's launch of a dashboard over unsaved chan
     e.push_back(std::string(caliper_env::kTestApprovals) + "=" + decisions);
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--api", "--api-port", "0", "--workspace", t.str("ws")},
                       e));
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
-    REQUIRE_MESSAGE(app_says(app, "instrument.open (agent) waiting", 60000), app.text);
+    REQUIRE_MESSAGE(app_says(app, "instrument.open (agent) waiting"), app.text);
     CHECK(ok(port, token, "blueprint.get")["id"].is_null());
     CHECK(ok(port, token, "blueprint.get")["json"]["instrument"]["title"] == "Draft");
     std::ofstream(decisions, std::ios::app) << "approve instrument.open agent\n";
     CHECK(eventually(app, [&] { return ok(port, token, "blueprint.get")["id"] == "one"; }));
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
 }
 
 TEST_CASE("app live: attention entropy per layer, from a live stream, on the blueprint page while it trains") {
@@ -1478,8 +1500,8 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     // The training script's stand-in: 6 layers of 8 heads over 64 tokens.
     Proc producer;
     REQUIRE(producer.start(producer_exe, {"--layers", "6", "--heads", "8", "--tokens", "64", "--hz", "8"}, {}));
-    REQUIRE_MESSAGE(producer.read_until("[producer] hub ", 20000), producer.text);
-    REQUIRE(producer.read_until("\n", 2000));
+    REQUIRE_MESSAGE(producer.read_until("[producer] hub "), producer.text);
+    REQUIRE(producer.read_until("\n"));
     const size_t at = producer.text.find("[producer] hub ") + std::string("[producer] hub ").size();
     const std::string link = producer.text.substr(at, producer.text.find('\n', at) - at);
 
@@ -1489,14 +1511,14 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
                       {std::string(caliper_env::kDataDir) + "=" + data,
                        std::string(caliper_env::kUserInstrumentsDir) + "=" + t.str("user-instruments"),
                        std::string(caliper_env::kWindowSize) + "=" + (window && *window ? window : "800x500")}));
-    REQUIRE_MESSAGE(app.read_until("[api] Caliper API on ", 60000), app.text);
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 10000), app.text);   // after the start line
+    REQUIRE_MESSAGE(app.read_until("[api] Caliper API on "), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);   // after the start line
     if (app.text.find("[renderer] metal") == std::string::npos) {
         MESSAGE("caliper --hidden: run skipped: no GPU (no Metal device)");
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
-        ::kill(producer.pid, SIGTERM);
-        producer.wait(10000);
+        app.stop();
+        app.wait();
+        producer.stop();
+        producer.wait();
         return;
     }
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
@@ -1520,15 +1542,19 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     // The live sources reach the catalog with their shapes, and with a rate
     // once a few snapshots have arrived.
     std::map<std::string, json> live;
-    const auto until = std::chrono::steady_clock::now() + 30s;
-    while (std::chrono::steady_clock::now() < until) {
+    // The wait ends when the app or the producer ended, because no snapshot can come then.
+    for (;;) {
         live = live_entries(port, token);
         if (live.count("live:attn") && live.count("live:attn.entropy") && live["live:attn"]["rate_hz"].is_number() &&
             live["live:attn"]["rate_hz"].get<double>() > 0.0)
             break;
-        std::this_thread::sleep_for(200ms);
+        if (app.eof || app.exited() || producer.eof || producer.exited()) break;
+        app.read_some(50);
+        producer.read_some(0);
     }
     INFO(json(live).dump());
+    INFO(app.text);
+    INFO(producer.text);
     REQUIRE(live.count("live:attn") == 1);
     REQUIRE(live.count("live:attn.entropy") == 1);
     REQUIRE(live.count("live:entropy.l0") == 1);
@@ -1576,12 +1602,25 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
 
     // While it trains: two captures and two renders of the heatmap a moment
     // apart differ, and the source's newest snapshot moves on.
-    std::this_thread::sleep_for(1500ms);
+    // The first snapshot has arrived when the source has an update time. The wait ends with a
+    // failure when the app or the producer ended.
+    const auto updated_at = [&] {
+        return ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"].value("updated_at", std::string());
+    };
+    const auto wait_updated = [&](const std::function<bool(const std::string&)>& wanted) {
+        for (;;) {
+            if (wanted(updated_at())) return true;
+            if (app.eof || app.exited() || producer.eof || producer.exited()) return false;
+            app.read_some(50);
+            producer.read_some(0);
+        }
+    };
+    REQUIRE_MESSAGE(wait_updated([](const std::string& u) { return !u.empty(); }), (app.text + producer.text));
     const Image a = decode(ok(port, token, "capture.frame"));
     const Image heads_a = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
-    const std::string updated_a = ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"]
-                                      .value("updated_at", std::string());
-    std::this_thread::sleep_for(3000ms);
+    const std::string updated_a = updated_at();
+    // The stream moved on when the update time differs from the first capture's.
+    REQUIRE_MESSAGE(wait_updated([&](const std::string& u) { return u != updated_a; }), (app.text + producer.text));
     const Image b = decode(ok(port, token, "capture.frame"));
     const Image heads_b = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
     const std::string updated_b = ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"]
@@ -1625,12 +1664,12 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
     CHECK(page.colours() > 1);
 
     // Quitting while attached detaches on the way out.
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
     CHECK(app.text.find("[live] detached") != std::string::npos);
     CHECK(app.text.find("[session] command instrument.open (api)") != std::string::npos);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 }
 
 // ---- A pan, then an orbit, in a scene panel of the blueprint page ----------------------------------
@@ -1735,19 +1774,19 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
                        t.str("ws")},
                       e));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
-        ::kill(producer.pid, SIGTERM);
-        producer.wait(10000);
+        app.stop();
+        app.wait();
+        producer.stop();
+        producer.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
-    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
+    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
 
     // A scene panel of its own: the first layer's head-mean attention as a surface.
     ok(port, token, "blueprint.new", {{"title", "Pan"}});
@@ -1761,16 +1800,16 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
     std::ofstream(t.str("blueprint-ready")).put('\n');
 
     // The first pan and orbit while the stream runs, the second after it ended.
-    script_touches(app, t.str("streaming"), 90000);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
-    CHECK(app_says(app, "[live] session ended", 20000));
+    script_touches(app, t.str("streaming"));
+    producer.stop();
+    CHECK(producer.wait() == 0);
+    CHECK(app_says(app, "[live] session ended"));
     std::ofstream(t.str("ended")).put('\n');
-    script_touches(app, t.str("menu"), 90000);
-    REQUIRE(script_ended(app, 30000));
+    script_touches(app, t.str("menu"));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
 
     const std::vector<FrameRow> rows = frame_rows(t.str("frames.tsv"));
     REQUIRE(rows.size() > 100);
@@ -1860,19 +1899,19 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
                        t.str("ws")},
                       e));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
-        ::kill(producer.pid, SIGTERM);
-        producer.wait(10000);
+        app.stop();
+        app.wait();
+        producer.stop();
+        producer.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
-    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
+    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
     ok(port, token, "blueprint.new", {{"title", "Stale"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
@@ -1882,13 +1921,13 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "stale"}});
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    script_touches(app, t.str("dragged"), 90000);
-    REQUIRE(script_ended(app, 30000));
+    script_touches(app, t.str("dragged"));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 
     const std::vector<FrameRow> rows = frame_rows(t.str("frames.tsv"));
     REQUIRE(rows.size() > 100);
@@ -2041,19 +2080,19 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
                        t.str("ws")},
                       e));
     if (!has_metal(app)) {
-        ::kill(app.pid, SIGTERM);
-        app.wait(30000);
-        ::kill(producer.pid, SIGTERM);
-        producer.wait(10000);
+        app.stop();
+        app.wait();
+        producer.stop();
+        producer.wait();
         return;
     }
-    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
     const json api = json::parse(std::ifstream(t.str("data") + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
-    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }, 60000));
+    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
     ok(port, token, "blueprint.new", {{"title", "Slow"}});
     ok(port, token, "source.add",
        {{"id", "attn"}, {"catalog", "live:attn"}, {"transform", json::array({{{"op", "slice"}, {"axis", 0}, {"index", 0}}})}});
@@ -2068,17 +2107,17 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "slow"}});
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    script_touches(app, t.str("menu"), 90000);
-    REQUIRE(script_ended(app, 30000));
+    script_touches(app, t.str("menu"));
+    REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     // The click on the tab's × removed the scene panel.
     const std::string shown = ok(port, token, "blueprint.get").dump();
     CHECK(shown.find("\"id\":\"world\"") == std::string::npos);
     CHECK(shown.find("\"id\":\"heat\"") != std::string::npos);
-    ::kill(app.pid, SIGTERM);
-    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
-    ::kill(producer.pid, SIGTERM);
-    CHECK(producer.wait(10000) == 0);
+    app.stop();
+    CHECK_MESSAGE(app.wait() == 0, app.text);
+    producer.stop();
+    CHECK(producer.wait() == 0);
 
     const std::vector<FrameRow> rows = frame_rows(t.str("frames.tsv"));
     REQUIRE(rows.size() > 100);

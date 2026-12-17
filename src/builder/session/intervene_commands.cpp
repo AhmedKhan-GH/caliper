@@ -68,9 +68,8 @@ std::string grouped(std::uint64_t n) {
     return out;
 }
 
-// The rows of a scores evaluation: the batch of the input, or 1 + the points of its expansion. None when the
-// expansion is malformed, which the wire check of the request then refuses.
-std::optional<std::uint64_t> scores_rows(const json& options, const std::vector<std::int64_t>& dims) {
+// The rows of an evaluation table: the input batch or one row plus the expansion points.
+std::optional<std::uint64_t> evaluation_rows(const json& options, const std::vector<std::int64_t>& dims) {
     const auto expand = options.find("expand");
     if (expand == options.end()) return dims.empty() ? std::nullopt : std::optional<std::uint64_t>(dims.front());
     if (dims.size() != 4 || !expand->is_object()) return std::nullopt;
@@ -487,6 +486,20 @@ Error check_intervention_spec(const nlohmann::json& spec, const std::string& whe
     return {};
 }
 
+static std::shared_ptr<EvaluationSource> evaluation_source(DataSources* sources) {
+    return sources ? std::dynamic_pointer_cast<EvaluationSource>(sources->get(CatalogKind::live)) : nullptr;
+}
+
+EvaluationRoute evaluation_route(DataSources* sources, const std::string& lane) {
+    const auto source = evaluation_source(sources);
+    return source ? source->route(lane) : EvaluationRoute{};
+}
+
+std::shared_ptr<EvaluationWatch> watch_evaluation(DataSources* sources, const CommandInvocation& invocation) {
+    const auto source = evaluation_source(sources);
+    return source ? source->watch(invocation) : nullptr;
+}
+
 CommandOutput interpretation_command(const CommandContext& context, RunControl* control,
                                      const CommandSourceContext* source_ctx) {
     const auto& name = context.invocation.name;
@@ -586,15 +599,22 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
         }
-        // The scores reply: the wire check bounds the expansion against the input shape.
         const auto reply_it = params.find("reply");
+        const bool full = reply_it != params.end() && reply_it->is_string() && *reply_it == "full";
         const bool scores = reply_it != params.end() && reply_it->is_string() && *reply_it == "scores";
-        if (reply_it != params.end() && !scores && !(reply_it->is_string() && *reply_it == "full"))
+        if (reply_it != params.end() && !scores && !full)
             return fail_with_recorded(
                 fail(caliper_codes::kCommandInvalidArgs, "reply must be \"full\" or \"scores\".", "args.reply"));
-        // The key names the requester of a scores request.
+        const auto expand_it = params.find("expand");
+        const auto& evaluation_id = context.invocation.evaluation_id;
+        const bool full_occlusion = full && !context.invocation.evaluation_owner.empty() &&
+            evaluation_id.size() == 32 && std::all_of(evaluation_id.begin(), evaluation_id.end(), [](char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            }) && context.invocation.parent_evaluation.empty() &&
+            expand_it != params.end() && expand_it->is_object() &&
+            expand_it->size() == 1 && expand_it->contains("occlude");
         for (const char* key : {"tag", "expand", "key"}) {
-            if (params.contains(key) && !scores)
+            if (params.contains(key) && !scores && !full_occlusion)
                 return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                                std::string(key) + " needs reply \"scores\".", std::string("args.") + key));
         }
@@ -609,7 +629,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
                                            "key must be a view name of 1 to " + std::to_string(kEvalKeyMax) +
                                                " bytes: letters, digits and _, then also . and -.",
                                            "args.key"));
-        if (const auto expand_it = params.find("expand"); expand_it != params.end() &&
+        if (expand_it != params.end() &&
             (!expand_it->is_object() || expand_it->size() != 1 ||
              (!expand_it->contains("occlude") && !expand_it->contains("affine"))))
             return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
@@ -821,8 +841,28 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             recorded_args["shape"] = resolved_shape;
             recorded_args.update(reply_options);
         }
-        if (reply_options.value("reply", "") == "scores") {
-            if (const auto rows = scores_rows(reply_options, resolved_dims); rows && *rows > kEvalReplyRowsMax) {
+        if (scores || full_occlusion) {
+            const auto rows = evaluation_rows(reply_options, resolved_dims);
+            if (full_occlusion) {
+                const auto& spec = (*expand_it)["occlude"];
+                if (resolved_dims.size() != 4 || resolved_dims[0] != 1 || !rows ||
+                    !spec.is_object() || spec.size() != 3 ||
+                    !spec.contains("fill") || !spec["fill"].is_number() ||
+                    !std::isfinite(spec["fill"].get<double>()) ||
+                    spec["stride"] > std::max(resolved_dims[2], resolved_dims[3])) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs,
+                             "Full occlusion requires one image and valid size, stride and fill.", "args.expand"),
+                        recorded_args);
+                }
+                if (*rows > kEvalInputElementsMax / numel) {
+                    return fail_with_recorded(
+                        fail(caliper_codes::kCommandInvalidArgs, "The expansion exceeds the evaluation element limit.",
+                             "args.expand"),
+                        recorded_args);
+                }
+            }
+            if (rows && *rows > kEvalReplyRowsMax) {
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs,
                          "This evaluation asks for " + grouped(*rows) + " rows. The limit is " +
@@ -868,6 +908,18 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         return fail_with_recorded(
             fail(caliper_codes::kCommandInvalidArgs, "The interpretation request must contain valid UTF-8."),
             recorded_args);
+    }
+    // The session supplies a source context even for inline values. Recheck
+    // the original registration after resolution, just before dispatch.
+    if (source_ctx && !request && name == "run.eval" && params.contains("expand") && params["reply"] == "full") {
+        const auto source = evaluation_source(source_ctx->sources);
+        const auto& lane = params.at("key").get_ref<const std::string&>();
+        if (!source || !source->route(lane).supported)
+            return fail_with_recorded(fail(caliper_codes::kProgramResourcesUnavailable, kLiveEvaluationUnsupported),
+                                      recorded_args);
+        if (!source->admits(context.invocation, lane))
+            return fail_with_recorded(fail(caliper_codes::kInterpretRefused, "The evaluation is no longer active."),
+                                      recorded_args);
     }
     auto output = (binary_payload.bytes && !binary_payload.bytes->empty())
         ? control->interpret_with_binary(name, params, request, binary_payload)

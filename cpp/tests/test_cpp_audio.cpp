@@ -248,8 +248,8 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
     caliper_test::TestViewer plain_viewer({CALIPER_NET_CAP_TIMELINES});
 
     wire::Welcome aw, pw;
-    REQUIRE(audio_viewer.connect(sess.stream_url(), 5000, &aw));
-    REQUIRE(plain_viewer.connect(sess.stream_url(), 5000, &pw));
+    REQUIRE(audio_viewer.connect(sess.stream_url(), &aw));
+    REQUIRE(plain_viewer.connect(sess.stream_url(), &pw));
     CHECK(std::find(aw.capabilities.begin(), aw.capabilities.end(), CALIPER_NET_CAP_AUDIO) != aw.capabilities.end());
     CHECK(std::find(pw.capabilities.begin(), pw.capabilities.end(), CALIPER_NET_CAP_AUDIO) != pw.capabilities.end());
 
@@ -322,7 +322,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(audio_viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "speech"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "speech"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 48000);
         CHECK(snap.data.shape == std::vector<int64_t>{16, 2});
@@ -338,7 +338,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(audio_viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "speech" && s.sample_rate == 16000; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "speech" && s.sample_rate == 16000; }, &keep));
         CHECK(snap.data.shape == std::vector<int64_t>{4, 2});
     }
 
@@ -358,17 +358,24 @@ TEST_CASE("cpp audio: local shared-memory writes CALIPER_LIVE_KIND_AUDIO and slo
     AudioEnvGuard env;
     env.set("1");
 
-    namespace fs = std::filesystem;
-    const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "local_shm_audio_test";
-    std::error_code ec;
-    fs::remove_all(scratch_dir, ec);
-    fs::create_directories(scratch_dir, ec);
-
-    caliper::Session sess;
     caliper::LocalOptions lo;
     lo.session = "cpp-aud-" + std::to_string(getpid());
     lo.script = "local_shm_audio_test";
-    lo.data_dir = scratch_dir.string();
+
+    namespace fs = std::filesystem;
+    struct ScratchDir {
+        fs::path path;
+        ~ScratchDir() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    };
+    const ScratchDir scratch_dir{fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / lo.session};
+    fs::remove_all(scratch_dir.path);
+    fs::create_directories(scratch_dir.path);
+
+    caliper::Session sess;
+    lo.data_dir = scratch_dir.path.string();
     lo.write_session_file = true;
     sess.open_local(lo);
     REQUIRE(sess.local_open());
@@ -488,7 +495,7 @@ TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contigu
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "torch_audio"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "torch_audio"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 48000);
         CHECK(snap.data.shape == std::vector<int64_t>{32, 2});
@@ -516,7 +523,7 @@ TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contigu
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "mps_audio"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "mps_audio"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 16000);
         CHECK(snap.data.shape == std::vector<int64_t>{16, 2});

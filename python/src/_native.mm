@@ -65,7 +65,9 @@
 #include <caliper/embed.h>
 #include <caliper/live_views.h>
 #include <caliper/tensor.h>
-#include <imgui.h>   // ImGuiKey values only (CaliperInputEvent.key == ImGuiKey)
+#include <imgui.h>
+#include <implot.h>
+#include <implot3d.h>
 
 #include "dlpack.h"
 #include "embed/render_stats.h"   // copy counters and frame statistics (host-internal, in-tree)
@@ -145,6 +147,35 @@ void require_main_thread(const char* what) {
         throw std::runtime_error(std::string("caliper: ") + what +
                                  " must be called from the main thread (AppKit/GLFW)");
 }
+
+// UI contexts use thread-local bindings. The core owns the contexts, and the
+// render thread borrows them until stop_render_thread() joins it.
+struct UiContexts {
+    ImGuiContext* imgui = nullptr;
+    ImPlotContext* implot = nullptr;
+    ImPlot3DContext* implot3d = nullptr;
+
+    static UiContexts current() {
+        return {ImGui::GetCurrentContext(), ImPlot::GetCurrentContext(),
+                ImPlot3D::GetCurrentContext()};
+    }
+
+    void bind() const {
+        ImGui::SetCurrentContext(imgui);
+        ImPlot::SetCurrentContext(implot);
+        ImPlot3D::SetCurrentContext(implot3d);
+    }
+};
+
+struct ScopedUiContexts {
+    UiContexts saved = UiContexts::current();
+
+    explicit ScopedUiContexts(const UiContexts& contexts) { contexts.bind(); }
+    ~ScopedUiContexts() { saved.bind(); }
+
+    ScopedUiContexts(const ScopedUiContexts&) = delete;
+    ScopedUiContexts& operator=(const ScopedUiContexts&) = delete;
+};
 
 // --- log ring --------------------------------------------------------------
 struct LogRing {
@@ -512,6 +543,7 @@ public:
             throw std::runtime_error(
                 "caliper_core_create failed (one live core per process; see log_lines()): " +
                 last_log_line());
+        ui_contexts_ = UiContexts::current();
     }
     ~Core() { close(); }
 
@@ -1247,6 +1279,7 @@ public:
                 caliper_core_shutdown(core_);
             }
             core_ = nullptr;
+            ui_contexts_ = {};
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -1579,6 +1612,9 @@ private:
     }
 
     void render_main() {
+        // Bind before startup reports ready. Keep the bindings through the
+        // final queued tasks, then restore this thread's previous bindings.
+        ScopedUiContexts contexts(ui_contexts_);
         pthread_setname_np("caliper.render");
         // Leave process-directed signals (SIGINT, SIGALRM, ...) to the main
         // thread, where Python runs its handlers.
@@ -1811,6 +1847,7 @@ private:
     }
 
     CaliperCore* core_ = nullptr;
+    UiContexts ui_contexts_;
     GLFWwindow* win_ = nullptr;
     bool glfw_inited_ = false;
     bool attached_ = false;

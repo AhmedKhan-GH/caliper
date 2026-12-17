@@ -51,6 +51,11 @@ history = 64
 
 [[source]]
 id = "eval_reply"
+catalog = "live:eval.single.occlusion"
+history = 64
+
+[[source]]
+id = "eval_reply_legacy"
 catalog = "live:eval.reply.evidence"
 history = 64
 
@@ -158,36 +163,36 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 id = "evidence"
 primitive = "ui"
 title = "Stroke Evidence"
-bind = { eval_result = "eval_result", eval_reply = "eval_reply" }
+bind = { eval_result = "eval_result", eval_reply = "eval_reply", eval_reply_legacy = "eval_reply_legacy" }
 
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:bc76ea00890c2f44f6f6e514d9bcf6da73e3984cbf380424c154a68891a82a98", name = "digit_draw_pad", version = 4 }
+piece = { from = "workspace", hash = "sha256:b8e4f257c2e3380d6123c125c94b79eaa59b87d13349f7c714248821857d055f", name = "digit_draw_pad", version = 6 }
 panel = "draw_pad"
 
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:ab917c298cc1850f9841fa096762106e6ba64fa8ac7bb6326b5c075da58802e2", name = "conv_layer_maps", version = 2 }
+piece = { from = "workspace", hash = "sha256:4d3d8ddd0676aa59bb882aa57eb0a529f94879d8869bca6a577ee92531eebf6e", name = "conv_layer_maps", version = 4 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:c82a074ee71f5fdb38cf31b47950028759544743234b7aaa779712ba57926ff8", name = "pool_and_channel_detail", version = 2 }
+piece = { from = "workspace", hash = "sha256:c85a538b5a09d406f4140d9f101832ff0af31afd089aadcc89a99091218b16fe", name = "pool_and_channel_detail", version = 4 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:8484652ef337f61b01f7023dd087f0d5f981a23270cf7d87af4b46893a775be6", name = "dense_layer_response", version = 2 }
+piece = { from = "workspace", hash = "sha256:9a6148ec190e215bae843fb52d20b4284a45596f2560c5b312f95da7e506aacb", name = "dense_layer_response", version = 4 }
 panel = "dense_layers"
 
 [[program]]
 id = "evidence_ui"
 title = "Stroke Evidence"
-piece = { from = "workspace", hash = "sha256:5e0e4e37f4659e3740395a560cb2b5302e964415263f1cd3785d8932324460ae", name = "stroke_evidence", version = 1 }
+piece = { from = "workspace", hash = "sha256:d868cce74bb0c2dec83e91dd688dd5d126c8fe7f94a4e098240f4b1b770b880a", name = "stroke_evidence", version = 3 }
 panel = "evidence"
 
 [layout]

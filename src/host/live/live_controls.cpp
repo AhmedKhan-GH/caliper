@@ -224,10 +224,15 @@ void draw_action(RunControls& rc, const ControlsLook& look, const ControlAction&
     ImGui::PopID();
 }
 
+bool watched(const ControlReply& reply) {
+    const auto watch = reply.watch.lock();
+    return watch && watch->active();
+}
+
 template <typename Map>
 typename Map::iterator find_evictable_interpretation(Map& interpretations) {
     auto is_done = [](const auto& item) {
-        return item.second.second.status != CALIPER_NET_STATUS_QUEUED;
+        return item.second.second.status != CALIPER_NET_STATUS_QUEUED && !watched(item.second.second);
     };
     const auto alias_start = interpretations.lower_bound(0x80000000u);
     auto it = std::find_if(alias_start, interpretations.end(), is_done);
@@ -251,10 +256,6 @@ std::string run_state_text(const Controls& c) {
 }
 
 // ---- RunControls ------------------------------------------------------------------------------
-// The interpretation requests, run.eval included, whose replies RunControls retains; the most run.eval
-// keys in flight at one time (limit live_interpretations_max).
-constexpr std::size_t kMaxInterpretations = 64;
-
 void RunControls::reset() {
     const uint32_t epoch = text_epoch_ + 1;
     *this = RunControls();
@@ -281,23 +282,31 @@ void RunControls::record_eval_alias(uint32_t alias_id, uint32_t target_id) {
     if (eval_aliases_.find(alias_id) == eval_aliases_.end()) eval_alias_order_.push_back(alias_id);
     eval_aliases_[alias_id] = target_id;
     while (eval_alias_order_.size() > kMaxEvalAliases) {
-        const uint32_t oldest = eval_alias_order_.front();
-        eval_alias_order_.pop_front();
-        eval_aliases_.erase(oldest);
+        const auto oldest = std::find_if(eval_alias_order_.begin(), eval_alias_order_.end(), [&](uint32_t id) {
+            const auto it = interpretations_.find(eval_aliases_.at(id));
+            return it == interpretations_.end() || !watched(it->second.second);
+        });
+        if (oldest == eval_alias_order_.end()) break;
+        eval_aliases_.erase(*oldest);
+        eval_alias_order_.erase(oldest);
     }
 }
 
 void RunControls::fail_pending_eval(EvalLane& lane, const std::string& code, const std::string& message) {
     if (!lane.pending) return;
     const uint32_t id = lane.pending->alias_id;
+    const auto watch = lane.pending->watch.lock();
     lane.pending.reset();
-    if (interpretations_.size() >= kMaxInterpretations) {
+    if (watch) watch->finish(false, message);
+    if (!interpretations_.count(id) && interpretations_.size() >= kMaxInterpretations) {
         const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) return;
         interpretations_.erase(evict);
     }
     ControlReply failed;
     failed.request_id = id;
+    failed.connection = interpretation_connection_;
+    failed.watch = watch;
     failed.op = CALIPER_NET_OP_INTERPRET;
     failed.status = CALIPER_NET_STATUS_ERROR;
     failed.error_code = code;
@@ -339,7 +348,21 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
         end_lane(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
         return;
     }
-    if (!src_->supports_interpretation()) {
+    const auto watch = lane.pending->watch.lock();
+    if (full_occlusion(lane.pending->params)) {
+        if (!src_->supports_full_occlusion() || !src_->supports_interpretation()) {
+            end_lane(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
+            return;
+        }
+        if (!watch || lane.pending->connection != src_->control_connection() ||
+            !watch->can_issue(lane.pending->connection)) {
+            end_lane(caliper_codes::kInterpretRefused, "The evaluation is no longer active.");
+            return;
+        }
+        // Transfer this watch's reserved result from the poll alias to
+        // the real wire ID. No other request can take this slot.
+        interpretations_.erase(lane.pending->alias_id);
+    } else if (!src_->supports_interpretation()) {
         end_lane(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         return;
     }
@@ -364,6 +387,11 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
               CALIPER_NET_OP_INTERPRET, "", interpretation, 0, next.section_shape, next.section_bytes, &reason)
         : src_->send_control(CALIPER_NET_OP_INTERPRET, "", interpretation, 0, &reason);
     if (!wire_id) {
+        if (watch && !src_->supports_full_occlusion()) {
+            lane.pending = std::move(next);
+            end_lane(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
+            return;
+        }
         if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
         const char* end = ImTextFindValidUtf8CodepointEnd(
             reason.data(), reason.data() + reason.size(),
@@ -374,6 +402,8 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
     }
     ControlReply queued;
     queued.request_id = wire_id;
+    queued.connection = next.connection;
+    queued.watch = watch;
     queued.status = CALIPER_NET_STATUS_QUEUED;
     interpretations_[wire_id] = {"run.eval", queued};
     lane.in_flight = wire_id;
@@ -385,6 +415,17 @@ void RunControls::sync_interpretation_session(Source* src) {
     const std::string session = src ? src->label() : std::string();
     const uint64_t start = src ? src->start_unix_ms() : 0;
     const int32_t pid = src ? src->producer_pid() : 0;
+    const uint64_t connection = src ? src->control_connection() : 0;
+    if (connection != interpretation_connection_) {
+        for (auto& pair : interpretations_) {
+            auto& reply = pair.second.second;
+            if (const auto watch = reply.watch.lock(); watch && reply.status == CALIPER_NET_STATUS_QUEUED)
+                watch->finish(false, "The run connection closed.");
+        }
+        interpretations_.clear();
+        clear_eval_state();
+        interpretation_connection_ = connection;
+    }
     if (src != src_ || session != interpretation_session_ ||
         start != interpretation_start_ || pid != interpretation_pid_) {
         interpretations_.clear();
@@ -408,6 +449,7 @@ void RunControls::sync_interpretation_session(Source* src) {
         for (auto& [id, entry] : interpretations_) {
             auto& reply = entry.second;
             if (reply.status != CALIPER_NET_STATUS_QUEUED) continue;
+            if (const auto watch = reply.watch.lock()) watch->finish(false, "The run connection closed.");
             reply.op = CALIPER_NET_OP_INTERPRET;
             reply.status = CALIPER_NET_STATUS_ERROR;
             reply.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
@@ -676,6 +718,14 @@ caliper_net::Json RunControls::interpret(
         const Json* key = method == "run.eval" ? params.find("key") : nullptr;
         const bool owned_eval = method == "run.eval" && params.find("eval_id");
         std::string eval_key = key && key->is_string() ? key->as_string() : std::string();
+        std::shared_ptr<EvaluationControl> watch;
+        if (method == "run.eval" && full_occlusion(params)) {
+            if (!src_->supports_full_occlusion() || !src_->supports_interpretation())
+                return error(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
+            watch = src_->evaluation_control(eval_key, params.find("eval_id")->as_string());
+            if (!watch || !watch->can_issue(interpretation_connection_))
+                return error(caliper_codes::kInterpretRefused, "The evaluation is no longer active.");
+        }
         if (owned_eval) eval_key.insert(0, "owned:");
         if (!src_->supports_interpretation())
             return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
@@ -686,6 +736,12 @@ caliper_net::Json RunControls::interpret(
         if (method == "run.eval") {
             const auto lane = eval_lanes_.find(eval_key);
             if (lane != eval_lanes_.end() && lane->second.in_flight != 0) {
+                if (watch && interpretations_.size() >= kMaxInterpretations) {
+                    const auto it = find_evictable_interpretation(interpretations_);
+                    if (it == interpretations_.end())
+                        return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
+                    interpretations_.erase(it);
+                }
                 const uint32_t alias_id = alloc_eval_alias_id();
                 if (owned_eval) {
                     fail_pending_eval(lane->second, caliper_codes::kInterpretRefused,
@@ -693,7 +749,16 @@ caliper_net::Json RunControls::interpret(
                 } else if (lane->second.pending) {
                     record_eval_alias(lane->second.pending->alias_id, alias_id);
                 }
-                lane->second.pending = PendingEval{params, section_shape, section_bytes, alias_id};
+                lane->second.pending = PendingEval{params, section_shape, section_bytes, alias_id,
+                                                   interpretation_connection_, watch};
+                if (watch) {
+                    ControlReply waiting;
+                    waiting.request_id = alias_id;
+                    waiting.connection = interpretation_connection_;
+                    waiting.watch = watch;
+                    waiting.status = CALIPER_NET_STATUS_QUEUED;
+                    interpretations_[alias_id] = {method, waiting};
+                }
                 Json out = Json::object();
                 out.set("request_id", alias_id);
                 out.set("pending", true);
@@ -713,12 +778,17 @@ caliper_net::Json RunControls::interpret(
             : src_->send_control(CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, &reason);
         if (!request) {
             if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
+            if (watch) watch->finish(false, reason);
+            if (watch && !src_->supports_full_occlusion())
+                return error(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
             const char* end = ImTextFindValidUtf8CodepointEnd(reason.data(), reason.data() + reason.size(),
                 reason.data() + std::min<std::size_t>(reason.size(), CALIPER_NET_TEXT_MAX));
             return error(caliper_codes::kInterpretRefused, reason.substr(0, static_cast<std::size_t>(end - reason.data())));
         }
         ControlReply pending;
         pending.request_id = request; pending.status = "queued";
+        pending.connection = interpretation_connection_;
+        pending.watch = watch;
         interpretations_[request] = {method, pending};
         if (method == "run.eval") eval_lanes_[eval_key].in_flight = request;
     }
@@ -737,7 +807,8 @@ caliper_net::Json RunControls::interpret(
     auto it = interpretations_.find(request);
     if (it == interpretations_.end() || it->second.first != method)
         return error(caliper_codes::kInterpretUnknownRequest, "No matching request is retained.");
-    const auto& reply = it->second.second;
+    auto& reply = it->second.second;
+    if (reply.status != CALIPER_NET_STATUS_QUEUED) reply.watch.reset();
     if (reply.status == "error") return error(reply.error_code, reply.error_message);
     Json out = Json::object();
     out.set("request_id",request); out.set("pending",reply.status == "queued"); out.set("result",reply.result);
@@ -745,10 +816,14 @@ caliper_net::Json RunControls::interpret(
 }
 
 void RunControls::on_reply(const ControlReply& r) {
+    if (r.connection && r.connection != interpretation_connection_) return;
     if (r.request_id == 0 && r.op == CALIPER_NET_OP_INTERPRET && r.status == CALIPER_NET_STATUS_ERROR) {
         for (auto& [id, entry] : interpretations_) {
             if (entry.second.status != CALIPER_NET_STATUS_QUEUED) continue;
+            if (const auto watch = entry.second.watch.lock()) watch->finish(false, r.error_message);
+            const auto protection = entry.second.watch;
             entry.second = r;
+            entry.second.watch = protection;
             entry.second.request_id = id;
             entry.second.op = CALIPER_NET_OP_INTERPRET;
         }
@@ -760,8 +835,12 @@ void RunControls::on_reply(const ControlReply& r) {
         auto it = interpretations_.find(r.request_id);
         if (it != interpretations_.end()) {
             if (it->second.second.status == CALIPER_NET_STATUS_QUEUED) {
+                const auto protection = it->second.second.watch;
                 it->second.second = r;
+                it->second.second.watch = protection;
                 if (r.status != CALIPER_NET_STATUS_QUEUED) {
+                    if (const auto watch = protection.lock())
+                        watch->finish(r.status == CALIPER_NET_STATUS_OK, r.error_message);
                     for (auto& [key, lane] : eval_lanes_) {
                         if (lane.in_flight != r.request_id) continue;
                         lane.in_flight = 0;
@@ -1267,9 +1346,8 @@ float DataViewPicker::draw(Source* src, uint64_t key, const std::string& view, u
     ImGui::PopID();
     ImGui::PopStyleVar();
     if (size > 0.0f) ImGui::PopFont();
-    const float h = ImGui::GetItemRectMax().y - y0 + gs.ItemSpacing.y;
-    ImGui::SetCursorScreenPos(ImVec2(x0, y0 + h));
-    return h;
+    // The last control already advances the cursor with the normal item spacing.
+    return ImGui::GetItemRectMax().y - y0 + gs.ItemSpacing.y;
 }
 
 // ---- linked selection ---------------------------------------------------------------------
@@ -1418,7 +1496,8 @@ std::string AttachmentRunLink::control_session() const {
     const auto& status = att_.status();
     const RunControls* rc = att_.controls();
     return status.session + "/" + std::to_string(status.start_unix_ms) + "/" + std::to_string(status.pid) +
-           "/" + std::to_string(rc ? rc->text_epoch() : 0);
+           "/" + std::to_string(rc ? rc->text_epoch() : 0) +
+           "/" + std::to_string(rc ? rc->control_connection() : 0);
 }
 
 }  // namespace caliper_live

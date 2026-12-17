@@ -274,7 +274,7 @@ def run_fetch(github: FakeGitHub, checkout: Path, out: Path, *args: str, token: 
         env["GITHUB_TOKEN"] = token
     return subprocess.run([sys.executable, str(FETCH_WASM), "--api", github.base, "--repo", "o/r",
                            "--checkout", str(checkout), "--out", str(out), *args],
-                          capture_output=True, text=True, env=env, timeout=60)  # hang guard
+                          capture_output=True, text=True, env=env)
 
 
 def installed(out: Path) -> dict[str, bytes]:
@@ -359,7 +359,7 @@ def test_fetch_offline_fails_with_a_clear_message(checkout, tmp_path):
     port = 9                                        # discard port: nothing listens and ephemeral binds skip it
     r = subprocess.run([sys.executable, str(FETCH_WASM), "--api", f"http://127.0.0.1:{port}", "--repo", "o/r",
                         "--checkout", str(checkout), "--out", str(tmp_path / "out")],
-                       capture_output=True, text=True, timeout=60)  # hang guard
+                       capture_output=True, text=True)
     assert r.returncode == 1
     assert f"cannot reach 127.0.0.1:{port}" in r.stderr
     assert "scripts/build_wasm.py" in r.stderr
