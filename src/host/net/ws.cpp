@@ -42,6 +42,7 @@ using pollfd_t = WSAPOLLFD;
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
 #  include <poll.h>
+#  include <sys/ioctl.h>
 #  include <sys/socket.h>
 #  include <unistd.h>
 using sock_t = int;
@@ -125,6 +126,20 @@ long long sock_recv(sock_t fd, uint8_t* p, size_t n) {
     return ::recv(fd, (char*)p, (int)n, 0);
 #else
     return ::recv(fd, p, n, 0);
+#endif
+}
+
+size_t sock_available(sock_t fd) {
+#ifdef _WIN32
+    u_long bytes = 0;
+    return ::ioctlsocket(fd, FIONREAD, &bytes) == 0 ? bytes : 0;
+#else
+    int bytes = 0;
+    int result;
+    do {
+        result = ::ioctl(fd, FIONREAD, &bytes);
+    } while (result < 0 && CNET_INTR(cnet_errno()));
+    return result == 0 && bytes > 0 ? static_cast<size_t>(bytes) : 0;
 #endif
 }
 
@@ -458,6 +473,13 @@ public:
         return std::min(deadline_ms_, stalled_write_deadline_ms_);
     }
     uint64_t last_input_ms() const { return last_input_ms_; }
+    std::shared_ptr<const InputReceipt> snapshot_input() {
+        if (phase_ != Phase::Open) return {};
+        auto receipt = std::make_shared<InputReceipt>();
+        receipt->remaining_ = sock_available(fd_);
+        input_receipt_ = receipt;
+        return receipt;
+    }
     size_t queued_bytes() const { return out_bytes_; }
     size_t queued_messages() const { return out_msgs_; }
     const HttpRequest& request() const { return req_; }
@@ -878,16 +900,21 @@ private:
     // Reads what the socket holds, at most Options::read_budget_bytes. A flush
     // that fails while a read runs (from a message's handler) does not read again.
     void read_some(std::vector<Event>& ev) {
+        auto receipt = input_receipt_.lock();
+        size_t budget = std::max<size_t>(1, opt_.read_budget_bytes);
+        if (receipt && receipt->pending()) budget = std::min(budget, receipt->remaining_);
+        else receipt.reset();
         reading_ = true;
-        read_loop(ev, std::max<size_t>(1, opt_.read_budget_bytes));
+        read_loop(ev, budget, receipt.get());
         reading_ = false;
     }
 
-    void read_loop(std::vector<Event>& ev, size_t budget) {
+    void read_loop(std::vector<Event>& ev, size_t budget, InputReceipt* receipt) {
         uint8_t buf[kReadChunk];
         while (budget > 0 && phase_ != Phase::Dead && phase_ != Phase::Decide && phase_ != Phase::Flush) {
             const long long r = sock_recv(fd_, buf, std::min(sizeof buf, budget));
             if (r == 0) {
+                if (receipt) receipt->remaining_ = 0;
                 // The peer ended the TCP connection.
                 if (close_received_ || close_sent_)
                     die(ev, close_code_ ? close_code_ : kCloseNoStatus, close_reason_);
@@ -898,12 +925,15 @@ private:
             if (r < 0) {
                 const int e = cnet_errno();
                 if (CNET_INTR(e)) continue;   // a signal came first: read again
+                if (receipt) receipt->remaining_ = 0;
                 if (CNET_WOULDBLOCK(e)) return;
                 die(ev, kCloseAbnormal, "recv: " + sock_error_text(e));
                 return;
             }
             last_input_ms_ = monotonic_ms();
-            budget -= std::min(budget, (size_t)r);
+            const size_t received = static_cast<size_t>(r);
+            budget -= received;
+            if (receipt) receipt->remaining_ -= received;
             switch (phase_) {
                 case Phase::ReadHead:
                 case Phase::AwaitUpgrade:
@@ -1307,6 +1337,7 @@ private:
     size_t out_msgs_ = 0;
 
     bool reading_ = false;   // inside read_some()
+    std::weak_ptr<InputReceipt> input_receipt_;
     bool http_output_ = false;
 
     // close
@@ -1542,6 +1573,11 @@ uint64_t Server::last_input_ms(ConnId c) const {
     return k ? k->last_input_ms() : 0;
 }
 
+std::shared_ptr<const InputReceipt> Server::snapshot_input(ConnId c) {
+    Conn* k = find(c);
+    return k ? k->snapshot_input() : nullptr;
+}
+
 bool Server::is_open(ConnId c) const {
     const Conn* k = find(c);
     return k && k->phase() == Conn::Phase::Open;
@@ -1699,5 +1735,9 @@ void Client::close(uint16_t code, const std::string& reason) {
 size_t Client::queued_bytes() const { return conn_ ? conn_->queued_bytes() : 0; }
 
 uint64_t Client::last_input_ms() const { return conn_ ? conn_->last_input_ms() : 0; }
+
+std::shared_ptr<const InputReceipt> Client::snapshot_input() {
+    return conn_ ? conn_->snapshot_input() : nullptr;
+}
 
 }  // namespace caliper_net

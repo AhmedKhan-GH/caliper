@@ -96,6 +96,16 @@ struct SendReceipt {
     }
 };
 
+// A fixed prefix of input that was readable when the owner checked a deadline.
+class InputReceipt {
+public:
+    bool pending() const { return remaining_ != 0; }
+
+private:
+    size_t remaining_ = 0;
+    friend class Conn;
+};
+
 // WebSocket close codes this layer sends or reports on its own (RFC 6455
 // section 7.4.1). 1005 and 1006 are only ever reported, never sent.
 enum : uint16_t {
@@ -260,6 +270,8 @@ public:
     size_t queued_messages(ConnId c) const;
     // CLOCK_MONOTONIC-like ms of the last byte received (protocol idle timers).
     uint64_t last_input_ms(ConnId c) const;
+    // The next polls read this prefix within the normal per-socket budget.
+    std::shared_ptr<const InputReceipt> snapshot_input(ConnId c);
     bool is_open(ConnId c) const;   // upgraded, not closing
     size_t connections() const { return conns_.size(); }
     std::vector<ConnId> connection_ids() const;
@@ -312,6 +324,7 @@ public:
     void close(uint16_t code = kCloseNormal, const std::string& reason = {});
     size_t queued_bytes() const;
     uint64_t last_input_ms() const;
+    std::shared_ptr<const InputReceipt> snapshot_input();
 
 private:
     Options opt_;

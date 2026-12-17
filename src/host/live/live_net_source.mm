@@ -1095,7 +1095,9 @@ private:
                 const auto sent = hello_sent->sent_ms();
                 if (sent && now - *sent >= CALIPER_NET_HANDSHAKE_TIMEOUT_MS)
                     client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, caliper_net::kPeerHandshakeTimeout);
-            } else if (heartbeat_.expired(now, CALIPER_NET_PONG_TIMEOUT_MS)) {
+            } else if (heartbeat_.expired_after_input(now, CALIPER_NET_PONG_TIMEOUT_MS, [&] {
+                           return client_->snapshot_input();
+                       })) {
                 client_->close(CALIPER_NET_CLOSE_IDLE_TIMEOUT, caliper_net::kPeerPongTimeout);
             } else if (heartbeat_.due(now, CALIPER_NET_PING_INTERVAL_MS)) {
                 heartbeat_.send_ping([&](SharedBytes frame, const auto& receipt) {

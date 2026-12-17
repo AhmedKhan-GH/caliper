@@ -1498,4 +1498,82 @@ TEST_CASE("net/ws: the read after a failed write takes no more than one poll's r
     // at most this many whole frames.
     CHECK(messages <= o.read_budget_bytes / (frames.size() / 16));
 }
+
+TEST_CASE("net/ws: the heartbeat deadline processes only the input ready at expiry") {
+    bool peer_replies = true;
+    SUBCASE("a matching PONG follows the first read batch") {}
+    SUBCASE("unrelated input continues after expiry") { peer_replies = false; }
+
+    auto pong_frame = [](uint32_t nonce) {
+        Bytes bytes;
+        REQUIRE(wire::encode(wire::Pong{nonce}, &bytes));
+        return server_frame(std::string(bytes.begin(), bytes.end()));
+    };
+    Options options;
+    options.read_budget_bytes = pong_frame(1).size();
+    Client client(options);
+    ResetPeer peer(client);
+    peer.open();
+
+    PeerHeartbeat heartbeat;
+    std::shared_ptr<SendReceipt> sent;
+    uint32_t nonce = 0;
+    heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
+        wire::Message decoded;
+        REQUIRE(wire::decode(frame->data(), frame->size(), &decoded).ok());
+        nonce = std::get<wire::Ping>(decoded).nonce;
+        sent = receipt;
+        return client.send(std::move(frame), receipt);
+    });
+    REQUIRE(sent);
+    client.poll(0);
+    REQUIRE(sent->sent_ms().has_value());
+    const uint64_t deadline = *sent->sent_ms() + CALIPER_NET_PONG_TIMEOUT_MS;
+    auto expired = [&] {
+        return heartbeat.expired_after_input(deadline, CALIPER_NET_PONG_TIMEOUT_MS, [&] {
+            return client.snapshot_input();
+        });
+    };
+
+    const auto wrong = pong_frame(nonce + 1);
+    const auto reply = pong_frame(peer_replies ? nonce : nonce + 1);
+    bool matched = false;
+    auto dispatch = [&] {
+        const auto events = client.poll(0);
+        REQUIRE(Pump::count(events, Type::Message) == 1);
+        REQUIRE(Pump::find(events, Type::Closed) == nullptr);
+        const auto& message = Pump::find(events, Type::Message)->data;
+        wire::Message decoded;
+        REQUIRE(wire::decode(message.data(), message.size(), &decoded).ok());
+        matched |= heartbeat.pong(std::get<wire::Pong>(decoded).nonce).has_value();
+    };
+    auto unread = [&] {
+        int bytes = 0;
+        REQUIRE(::ioctl(peer.cfd, FIONREAD, &bytes) == 0);
+        return static_cast<size_t>(bytes);
+    };
+    auto send_ready = [&](const std::string& frames) {
+        const size_t target = unread() + frames.size();
+        REQUIRE(::send(peer.sfd, frames.data(), frames.size(), 0) == static_cast<ssize_t>(frames.size()));
+        while (unread() < target) {
+            pollfd ready{peer.cfd, POLLIN, 0};
+            REQUIRE(::poll(&ready, 1, -1) == 1);
+            REQUIRE((ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0);
+            std::this_thread::yield();
+        }
+    };
+
+    send_ready(wrong + wrong + reply);
+    dispatch();
+    REQUIRE_FALSE(matched);
+    REQUIRE_FALSE(expired());
+    send_ready(wrong);
+    dispatch();
+    REQUIRE_FALSE(matched);
+    REQUIRE_FALSE(expired());
+    dispatch();
+    CHECK(matched == peer_replies);
+    CHECK(expired() == !peer_replies);
+    CHECK(unread() == wrong.size());
+}
 #endif

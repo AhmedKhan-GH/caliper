@@ -1431,7 +1431,9 @@ void NetSender::timer(Link& l, uint64_t now) {
             xclose(l, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, kPeerHandshakeTimeout);
         return;
     }
-    if (l.heartbeat.expired(now, pong_ms_)) {
+    if (l.heartbeat.expired_after_input(now, pong_ms_, [&] {
+            return l.upstream ? client_->snapshot_input() : server_->snapshot_input(l.id);
+        })) {
         xclose(l, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
     } else if (l.heartbeat.due(now, ping_ms_)) {
         l.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {

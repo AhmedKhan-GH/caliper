@@ -454,7 +454,9 @@ void Hub::Impl::tick() {
             continue;
         }
         if (p.role == Peer::Role::Retired || !server.is_open(p.conn)) continue;
-        if (p.heartbeat.expired(ms, opt.idle_timeout_ms)) {
+        if (p.heartbeat.expired_after_input(ms, opt.idle_timeout_ms, [&] {
+                return server.snapshot_input(p.conn);
+            })) {
             close(p.conn, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
         } else if (p.heartbeat.due(ms, opt.ping_interval_ms)) {
             p.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {

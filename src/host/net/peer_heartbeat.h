@@ -34,20 +34,32 @@ public:
         return sent && now >= *sent && now - *sent >= static_cast<uint64_t>(timeout_ms);
     }
 
+    template <class Snapshot>
+    bool expired_after_input(uint64_t now, int timeout_ms, Snapshot&& snapshot) {
+        if (!expired(now, timeout_ms)) return false;
+        // New input cannot extend the finite prefix that was ready at expiry.
+        if (!expiry_input_) expiry_input_ = snapshot();
+        return !expiry_input_ || !expiry_input_->pending();
+    }
+
     std::optional<std::chrono::steady_clock::time_point> pong(uint32_t nonce) {
         if (!ping_ || nonce != nonce_ || !ping_->sent_at) return std::nullopt;
         const auto sent = ping_->sent_at;
         interval_start_ms_ = *ping_->sent_ms();
-        ping_.reset();
+        discard_ping();
         return sent;
     }
 
-    void discard_ping() { ping_.reset(); }
+    void discard_ping() {
+        ping_.reset();
+        expiry_input_.reset();
+    }
 
 private:
     uint64_t interval_start_ms_ = 0;
     uint32_t nonce_ = 0;
     std::shared_ptr<SendReceipt> ping_;
+    std::shared_ptr<const InputReceipt> expiry_input_;
 };
 
 }  // namespace caliper_net
