@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1163,19 +1164,19 @@ bool capture_one(BlueprintOffscreen& canvas,
                  const std::string& out_path,
                  int width,
                  int height,
-                 int frames,
+                 std::optional<int> frames,
                  json* out_summary,
                  std::string* why) {
     std::vector<std::string> labels;
     std::vector<std::uint8_t> rgba;
-    const bool ok = canvas.render(
-        frames,
-        [&](const ImRect& area) {
-            labels.clear();
-            draw_scenario(scenario, area, spark, &labels);
-        },
-        &rgba,
-        why);
+    const auto draw = [&](const ImRect& area) {
+        labels.clear();
+        draw_scenario(scenario, area, spark, &labels);
+    };
+    // These stills draw synthetic state. The normal capture completes at
+    // pixel readback. An explicit frame option remains available for manual use.
+    const bool ok = frames ? canvas.render(*frames, draw, &rgba, why)
+                           : canvas.render_step(1.0f / 60.0f, {}, draw, &rgba, why);
     if (!ok) return false;
 
     const fs::path dest = fs::u8path(out_path);
@@ -1207,7 +1208,7 @@ int main(int argc, char** argv) {
     std::string all_dir;
     int width = 1280;
     int height = 800;
-    int frames = 4;
+    std::optional<int> frames;
 
     for (int i = 1; i < argc; i += 2) {
         const std::string arg = argv[i];
@@ -1229,7 +1230,7 @@ int main(int argc, char** argv) {
     if (width < 64 || height < 64 || width > 8192 || height > 8192) {
         return usage("--size must be from 64x64 to 8192x8192");
     }
-    if (frames < 1 || frames > 120) {
+    if (frames && (*frames < 1 || *frames > 120)) {
         return usage("--frames must be from 1 to 120");
     }
 
