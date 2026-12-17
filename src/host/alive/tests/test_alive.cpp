@@ -837,7 +837,8 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         const auto successor = rc.interpret("run.eval", params, 0);
         const auto* successor_id = successor.find("request_id");
         uint64_t alias = 0;
-        REQUIRE(successor_id && successor_id->get_u64(&alias));
+        REQUIRE(successor_id != nullptr);
+        REQUIRE(successor_id->get_u64(&alias));
         CHECK(rc.eval_in_flight_request("")->id == 42u);
         fake_src.refuse = true;
         reply.request_id = 42;
