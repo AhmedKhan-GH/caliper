@@ -114,7 +114,7 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
 // frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
 // then the stage. If the step itself has no room, omit the mark rather than show a partial step.
-void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
+bool draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
                           const caliper::LoadStage& stage, const BlueprintLook& L) {
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
     const float title_w = text_size(L.ui, L.ui_size, fit_text(L.ui, L.ui_size, title, header.GetWidth() - 2.0f * pad)).x;
@@ -139,7 +139,7 @@ void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::strin
             }
         }
     }
-    if (text.empty()) return;
+    if (text.empty()) return false;
     const ImVec2 ts = text_size(L.mono, L.mono_size, text);
     const float x = std::max(left, right - ts.x);
     const float y = header.Min.y + (header.GetHeight() - ts.y) * 0.5f;
@@ -149,6 +149,7 @@ void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::strin
                         sternbild::col::status_wait);
     text_at(dl, L.mono, L.mono_size, ImVec2(x, y), L.accent, text);
     dl->PopClipRect();
+    return true;
 }
 
 bool is_panel_error_state(PanelStateKind state) {
@@ -1663,6 +1664,25 @@ BlueprintPanelBands blueprint_panel_bands(const ImRect& rect, const BlueprintLoo
 }
 
 
+float draw_panel_title(ImDrawList* dl, const ImRect& strip, const BlueprintLook& L, const std::string& title,
+                       bool preview = false) {
+    const float s = L.text_scale, pad = std::round(8.0f * s);
+    const float tag_w = preview ? preview_tag_width(L) + std::round(12.0f * s) : 0.0f;
+    const float avail = strip.GetWidth() - 2.0f * pad - tag_w;
+    const std::string visible = fit_text(L.ui, L.ui_size, title, avail);
+    const ImVec2 ts = text_size(L.ui, L.ui_size, visible);
+    if (!visible.empty())
+        text_at(dl, L.ui, L.ui_size, ImVec2(strip.Min.x + pad, strip.Min.y + (strip.GetHeight() - ts.y) * 0.5f),
+                L.text, visible);
+    float end = strip.Min.x + pad + ts.x;
+    if (tag_w > 0.0f && avail > 0.0f) {
+        const float th = text_size(L.ui, L.small_size, "P").y;
+        preview_tag(dl, L, ImVec2(std::round(end + 12.0f * s), std::round(strip.Min.y + (strip.GetHeight() - th) * 0.5f)));
+        end += tag_w;
+    }
+    return end;
+}
+
 void draw_panel_header_info(ImDrawList* dl, const ImRect& rect, const BlueprintLook& L, std::string_view raw_info,
                             const std::optional<caliper_alive::PanelHeaderFreshness>& fresh) {
     const float hh = rect.GetHeight();
@@ -1718,7 +1738,54 @@ std::optional<std::int64_t> displayed_ui_step(const caliper_ui::UiPanelDrawOutpu
     return caliper_alive::PanelHeaderFreshness{text, {}, false};
 }
 
+#ifndef __EMSCRIPTEN__
+void draw_ui_panel_header(ImDrawList* dl, const ImRect& strip, const BlueprintLook& L, const std::string& title,
+                          std::string_view info, const caliper_ui::UiPanelDrawOutput* output,
+                          const std::optional<caliper_alive::PanelHeaderFreshness>& fresh) {
+    if (output && output->held_mark && !output->running) {
+        draw_blueprint_held_title(dl, strip, title, *output, L);
+        return;
+    }
+    dl->PushClipRect(strip.Min, strip.Max, true);
+    const float left = draw_panel_title(dl, strip, L, title) + 14.0f * L.text_scale;
+    const float right = strip.Max.x - std::round(8.0f * L.text_scale);
+    draw_panel_header_info(dl, ImRect(ImVec2(left, strip.Min.y), ImVec2(right, strip.Max.y)), L, info, fresh);
+    dl->PopClipRect();
+}
+#endif
+
 }  // namespace
+
+#ifndef __EMSCRIPTEN__
+void draw_blueprint_held_title(ImDrawList* dl, const ImRect& strip, const std::string& title,
+                               const caliper_ui::UiPanelDrawOutput& output, const BlueprintLook& L) {
+    // Reserve the full retained step before fitting the title. The stage can
+    // use only the room left by the title and the step.
+    const auto step = output.kept_last_good_frame ? output.shown_step : std::nullopt;
+    const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
+    dl->PushClipRect(strip.Min, strip.Max, true);
+    if (step) {
+        const std::string head = "Step " + std::to_string(*step);
+        const ImVec2 size = text_size(L.mono, L.mono_size, head);
+        const float title_width = strip.GetWidth() - size.x - 3.0f * pad - 2.0f * dot - std::round(14.0f * s);
+        const auto visible = fit_text(L.ui, L.ui_size, title, title_width);
+        if (title_width >= 0.0f && draw_held_title_mark(dl, strip, visible, step, output.held_stage, L)) {
+            draw_panel_title(dl, strip, L, visible);
+        } else if (size.x <= strip.GetWidth()) {
+            // Even the compact mark has no room. Use the strip for the full step alone.
+            const float x = std::max(strip.Min.x, strip.Max.x - pad - size.x);
+            const float y = strip.Min.y + (strip.GetHeight() - size.y) * 0.5f;
+            dl->AddText(font_or_current(L.mono), L.mono_size, ImVec2(x, y), L.accent, head.c_str());
+        } else {
+            draw_panel_title(dl, strip, L, title);
+        }
+    } else {
+        draw_panel_title(dl, strip, L, title);
+        draw_held_title_mark(dl, strip, title, {}, output.held_stage, L);
+    }
+    dl->PopClipRect();
+}
+#endif
 
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& L, BlueprintTextures& textures,
                                float band, const std::function<float(const BlueprintPanelFrame&)>& header_right) {
@@ -1748,48 +1815,32 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         dl->AddRectFilled(ImVec2(rect.Min.x, f.header.Max.y - 1.0f), ImVec2(rect.Max.x, f.header.Max.y),
                           view.preview ? L.accent : L.rule_faint);
     }
-    if (reserved) dl->PushClipRect(f.header_text.Min, f.header_text.Max, true);
-    const float tag_w = view.preview && hh > 0.0f ? preview_tag_width(L) + std::round(12.0f * s) : 0.0f;
-    const float avail = f.header_text.GetWidth() - 2.0f * pad - tag_w;
-    const std::string title = hh > 0.0f ? fit_text(L.ui, L.ui_size, view.data.title, avail) : std::string();
-    const ImVec2 ts = text_size(L.ui, L.ui_size, title);
-    if (!title.empty())
-        text_at(dl, L.ui, L.ui_size, ImVec2(rect.Min.x + pad, rect.Min.y + (hh - ts.y) * 0.5f), L.text, title);
-    float title_end = rect.Min.x + pad + ts.x;
-    if (tag_w > 0.0f && avail > 0.0f) {
-        const float th = text_size(L.ui, L.small_size, "P").y;
-        preview_tag(dl, L, ImVec2(std::round(title_end + 12.0f * s), std::round(rect.Min.y + (hh - th) * 0.5f)));
-        title_end += tag_w;
-    }
-    // The header's info, or the error that the panel shows over the last good
-    // data it keeps.
+    // A notice and a preview keep their normal title. Other native UI
+    // strips wait for the drawn output even when the early title would fill them.
     const PanelState& notice = view.data.notice.ready() ? view.command_notice : view.data.notice;
-    const bool held = !notice.ready();
-    f.header_has_notice = hh > 0.0f && view.data.state.ready() && held;
-    if (hh > 0.0f && view.data.state.ready()) {
-        const float left = title_end + 14.0f * s, right = f.header_text.Max.x - pad;
-        if (held) {
+    f.header_has_notice = hh > 0.0f && view.data.state.ready() && !notice.ready();
+    f.ui_header_deferred = hh > 0.0f && view.data.state.ready() && view.defer_ui_header &&
+                           !f.header_has_notice && !view.preview;
+    if (hh > 0.0f && !f.ui_header_deferred) {
+        if (reserved) dl->PushClipRect(f.header_text.Min, f.header_text.Max, true);
+        const float left = draw_panel_title(dl, f.header_text, L, view.data.title, view.preview) + 14.0f * s;
+        const float right = f.header_text.Max.x - pad;
+        if (f.header_has_notice) {
             const std::string line = notice.label + "  " + notice.detail;
-            const std::string info = fit_text(L.mono, L.mono_size, line, right - left);
-            f.notice = info;
-            if (!info.empty()) {
-                const ImVec2 is = text_size(L.mono, L.mono_size, info);
-                text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
-                        L.accent, info);
+            f.notice = fit_text(L.mono, L.mono_size, line, right - left);
+            if (!f.notice.empty()) {
+                const ImVec2 size = text_size(L.mono, L.mono_size, f.notice);
+                text_at(dl, L.mono, L.mono_size, ImVec2(right - size.x, rect.Min.y + (hh - size.y) * 0.5f),
+                        L.accent, f.notice);
             }
-        } else {
-            const ImRect info(ImVec2(left, rect.Min.y), ImVec2(right, f.header.Max.y));
-            if (view.defer_header_info) {
-                f.deferred_info = info;
-            } else {
-                const auto fresh = view.live_header && !view.held_sources && !view.preview
-                    ? caliper_alive::query_panel_header_freshness(view.data.id) : std::nullopt;
-                draw_panel_header_info(dl, info, L, view.data.info, fresh);
-            }
+        } else if (view.data.state.ready()) {
+            const auto fresh = view.live_header && !view.held_sources && !view.preview
+                ? caliper_alive::query_panel_header_freshness(view.data.id) : std::nullopt;
+            draw_panel_header_info(dl, ImRect(ImVec2(left, rect.Min.y), ImVec2(right, f.header.Max.y)),
+                                   L, view.data.info, fresh);
         }
+        if (reserved) dl->PopClipRect();
     }
-
-    if (reserved) dl->PopClipRect();
 
     // The band an overlay keeps free under the strip, then the content.
     f.band = bands.band;
@@ -4321,7 +4372,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 #ifndef __EMSCRIPTEN__
     struct DeferredUiInfo {
         ImDrawList* list;
-        ImRect area, strip, clip;
+        ImRect strip, clip;
         std::string panel, title, info;
         bool live;
     };
@@ -4783,7 +4834,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.instruments = &instruments;
             e.view.live_header = history_ && history_->frame_cursor().live && !blueprint_preview_;
 #ifndef __EMSCRIPTEN__
-            e.view.defer_header_info = ui_states_->live && e.view.data.primitive == blueprint::Primitive::ui;
+            e.view.defer_ui_header = e.view.data.primitive == blueprint::Primitive::ui;
 #endif
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown,
@@ -5012,7 +5063,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                        out_changed, out_cursor_changed);
                     ui_states_->outputs[panel_id] = std::move(out);
 #ifndef __EMSCRIPTEN__
-                    if (live) drawn_native_pieces.insert(panel_id);
+                    drawn_native_pieces.insert(panel_id);
 #endif
                     return true;
                 };
@@ -5047,18 +5098,25 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band, header_right_);
             ui_states_->drawn_notices[lp.id] = f.notice;
 #ifndef __EMSCRIPTEN__
-            if (f.deferred_info.GetWidth() > 0.0f) {
-                deferred_ui_info.push_back({ImGui::GetWindowDrawList(), f.deferred_info, f.header_text,
-                    ImGui::GetCurrentWindow()->ClipRect, lp.id, e.view.data.title, e.view.data.info,
-                    e.view.live_header && !e.view.preview});
+            if (f.ui_header_deferred) {
+                auto* list = ImGui::GetWindowDrawList();
+                if (ui_states_->live) {
+                    deferred_ui_info.push_back({list, f.header_text, ImGui::GetCurrentWindow()->ClipRect,
+                                                lp.id, e.view.data.title, e.view.data.info, e.view.live_header});
+                } else {
+                    const auto* output = drawn_native_pieces.count(lp.id) ? &ui_states_->outputs.at(lp.id) : nullptr;
+                    const auto fresh = e.view.live_header && !e.view.held_sources
+                        ? caliper_alive::query_panel_header_freshness(lp.id) : std::nullopt;
+                    draw_ui_panel_header(list, f.header_text, L, e.view.data.title, e.view.data.info, output, fresh);
+                }
             }
-#endif
-            // The held mark takes the strip's info place only while the strip shows no notice.
-            if (!e.view.defer_header_info && e.view.data.primitive == blueprint::Primitive::ui &&
-                f.header.GetHeight() > 0.0f && !f.header_has_notice)
+#else
+            // The browser's held mark keeps the existing immediate title path.
+            if (e.view.data.primitive == blueprint::Primitive::ui && f.header.GetHeight() > 0.0f && !f.header_has_notice)
                 if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && !uo->running)
                     draw_held_title_mark(ImGui::GetWindowDrawList(), f.header_text, e.view.data.title,
                                          displayed_ui_step(&*uo), uo->held_stage, L);
+#endif
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
@@ -5540,16 +5598,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const auto it = ui_states_->outputs.find(header.panel);
         const auto* output = drawn_native_pieces.count(header.panel) && it != ui_states_->outputs.end()
             ? &it->second : nullptr;
-        ImRect clip = header.clip;
-        clip.ClipWith(header.strip);
-        header.list->PushClipRect(clip.Min, clip.Max);
-        if (output && output->held_mark && !output->running) {
-            draw_held_title_mark(header.list, header.strip, header.title, displayed_ui_step(output),
-                                 output->held_stage, L);
-        } else {
-            const auto fresh = header.live ? displayed_ui_header(header.panel, output) : std::nullopt;
-            draw_panel_header_info(header.list, header.area, L, header.info, fresh);
-        }
+        header.list->PushClipRect(header.clip.Min, header.clip.Max);
+        const auto fresh = header.live ? displayed_ui_header(header.panel, output) : std::nullopt;
+        draw_ui_panel_header(header.list, header.strip, L, header.title, header.info, output, fresh);
         header.list->PopClipRect();
     }
 #endif

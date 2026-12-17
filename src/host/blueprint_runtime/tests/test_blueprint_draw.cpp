@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -439,7 +440,7 @@ TEST_CASE("blueprint panel title text leaves room for Remove panel") {
     view.data.info = "Evaluation";
     view.data.primitive = blueprint::Primitive::ui;
     view.ui = [](const ImRect&, const BlueprintLook&) { return true; };
-    view.defer_header_info = true;
+    view.defer_ui_header = true;
     const auto remove_left = [](const BlueprintPanelFrame& frame) {
         return frame.header.Max.x - frame.header.GetHeight();
     };
@@ -451,8 +452,7 @@ TEST_CASE("blueprint panel title text leaves room for Remove panel") {
         CHECK(open.header_text.Max.x == open.header.Max.x);
         CHECK(removable.header.Max.x == open.header.Max.x);
         CHECK(removable.header_text.Max.x == remove_left(removable));
-        CHECK(removable.deferred_info.GetWidth() > 0.0f);
-        CHECK(removable.deferred_info.Max.x < removable.header_text.Max.x);
+        CHECK(removable.ui_header_deferred);
         CHECK(removable.content.Max.x == open.content.Max.x);
         CHECK(removable.content.Min.y == open.content.Min.y);
     });
@@ -463,7 +463,7 @@ TEST_CASE("blueprint panel title text leaves room for Remove panel") {
         const auto frame = draw_blueprint_panel(view, compact, ui.look, *ui.textures, 0.0f, remove_left);
         CHECK(frame.header_text.GetWidth() == 0.0f);
         CHECK(frame.header_has_notice);
-        CHECK(frame.deferred_info.GetWidth() == 0.0f);
+        CHECK_FALSE(frame.ui_header_deferred);
     });
 
     BlueprintPanelFrame notice;
@@ -471,7 +471,7 @@ TEST_CASE("blueprint panel title text leaves room for Remove panel") {
         notice = draw_blueprint_panel(view, area, ui.look, *ui.textures, 0.0f, remove_left);
     });
     CHECK(notice.notice.find("Evaluation refused") != std::string::npos);
-    CHECK(notice.deferred_info.GetWidth() == 0.0f);
+    CHECK_FALSE(notice.ui_header_deferred);
     const ImRect button(ImVec2(remove_left(notice), notice.header.Min.y), notice.header.Max);
     CHECK(extract_text_in_rect(ImGui::GetDrawData(), button, ui.look).empty());
 
@@ -488,6 +488,63 @@ TEST_CASE("blueprint panel title text leaves room for Remove panel") {
         CHECK_FALSE(tab.header_has_notice);
     });
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("native held titles preserve the complete shown step in a compact strip") {
+    HeadlessDrawUi ui;
+    BlueprintPanelView view;
+    view.data.id = "evidence";
+    view.data.title = "Stroke Evidence With A Long Title";
+    view.data.primitive = blueprint::Primitive::ui;
+    view.defer_ui_header = true;
+    view.ui = [](const ImRect&, const BlueprintLook&) { return true; };
+
+    caliper_ui::UiPanelDrawOutput out;
+    out.held_mark = true;
+    out.kept_last_good_frame = true;
+    out.shown_step = 19;
+    out.held_stage = {caliper::LoadStageId::frame, "Previous"};
+
+    enum class Width { title_competes, step_only, step_cannot_fit };
+    auto draw = [&](Width width) {
+        BlueprintPanelFrame frame;
+        ui.frame([&](const ImRect& area) {
+            const auto& look = ui.look;
+            ImFont* mono = look.mono ? look.mono : ImGui::GetFont();
+            const float step_w = mono->CalcTextSizeA(look.mono_size, std::numeric_limits<float>::max(), 0.0f, "Step 19").x;
+            const float pad = std::round(8.0f * look.text_scale);
+            const float dot = std::round(3.0f * look.text_scale);
+            const float strip = blueprint_panel_strip_height(look, true, area.GetHeight());
+            float room = step_w + 4.0f * pad + 2.0f * dot + std::round(14.0f * look.text_scale);
+            if (width == Width::step_only) room = step_w + pad;
+            if (width == Width::step_cannot_fit) room = step_w - pad;
+            const ImRect compact(area.Min, ImVec2(area.Min.x + room + strip, area.Max.y));
+            frame = draw_blueprint_panel(view, compact, look, *ui.textures, 0.0f,
+                [](const BlueprintPanelFrame& panel) { return panel.header.Max.x - panel.header.GetHeight(); });
+            REQUIRE(frame.ui_header_deferred);
+            draw_blueprint_held_title(ImGui::GetWindowDrawList(), frame.header_text, view.data.title, out, look);
+        });
+        const auto* data = ImGui::GetDrawData();
+        const ImRect control(ImVec2(frame.header_text.Max.x, frame.header.Min.y), frame.header.Max);
+        CHECK(extract_text_in_rect(data, control, ui.look).empty());
+        return extract_text_in_rect(data, frame.header_text, ui.look);
+    };
+
+    const auto compact = draw(Width::title_competes);
+    CHECK(compact.find("Step 19") != std::string::npos);
+    CHECK(compact.find(view.data.title) == std::string::npos);
+    CHECK(compact.find("Previous") == std::string::npos);
+
+    CHECK(draw(Width::step_only).find("Step 19") != std::string::npos);
+    CHECK(draw(Width::step_cannot_fit).find("Step") == std::string::npos);
+
+    out.kept_last_good_frame = false;
+    CHECK(draw(Width::title_competes).find("Step") == std::string::npos);
+    out.kept_last_good_frame = true;
+    out.shown_step.reset();
+    CHECK(draw(Width::title_competes).find("Step") == std::string::npos);
+}
+#endif
 
 TEST_CASE("load progress uses the last duration and keeps measured fill during an unknown wait") {
     using caliper::LoadStageId;

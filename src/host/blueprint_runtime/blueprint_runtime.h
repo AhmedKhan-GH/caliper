@@ -171,7 +171,7 @@ struct BlueprintPanelFrame {
     bool preview = false;
     std::string notice;   // the notice that the strip showed, as drawn; empty when none
     ImRect header_text;   // title strip before any right-hand control
-    ImRect deferred_info; // right side of a native UI strip, drawn after the displayed frame is chosen
+    bool ui_header_deferred = false; // the native UI frame supplies its title's held state
     bool header_has_notice = false;
 };
 
@@ -272,7 +272,7 @@ struct BlueprintPanelView {
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position
     bool show_title = true;         // false for a tab, whose label carries it
     bool live_header = false;       // the displayed cursor permits a live stamp
-    bool defer_header_info = false; // the native UI frame supplies its own step
+    bool defer_ui_header = false;   // choose title text after drawing the native UI piece
     bool preview = false;           // drawn from a preview: the strip says so
     bool added = false;             // a panel the previewed blueprint adds: a dashed bronze frame
     BlueprintSelection* selection = nullptr;   // the runtime's selection, which a shift-drag sets
@@ -311,6 +311,11 @@ struct BlueprintPanelView {
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& look, BlueprintTextures& textures,
                                float band = 0.0f,
                                const std::function<float(const BlueprintPanelFrame&)>& header_right = {});
+
+#ifndef __EMSCRIPTEN__
+void draw_blueprint_held_title(ImDrawList* list, const ImRect& strip, const std::string& title,
+                               const caliper_ui::UiPanelDrawOutput& output, const BlueprintLook& look);
+#endif
 
 // The event of a pick or a selection (`type` "pick" or "select") in the
 // scene panel `panel_id`, which draws the live scene `scene`, from the scene
