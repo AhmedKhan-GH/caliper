@@ -382,6 +382,8 @@ const DirectApi* direct_api();
 // ---------------------------------------------------------------------------
 
 struct HostApi {
+    CUresult (*cuStreamCreate)(CUstream* stream, unsigned int flags) = nullptr;
+    CUresult (*cuStreamDestroy)(CUstream stream) = nullptr;
     bool ok = false;
     CUresult (*cuInit)(unsigned int flags) = nullptr;
     CUresult (*cuDeviceGet)(CUdevice* dev, int ordinal) = nullptr;

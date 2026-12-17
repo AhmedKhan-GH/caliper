@@ -1,10 +1,12 @@
 #pragma once
 
+#include "pages/load_progress.h"
 #include <caliper_builder/session/run_control.h>
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace caliper_live { class Attachment; }
 
@@ -24,10 +26,12 @@ struct RunReadout {
 };
 
 // All loading cards drawn for this page share the attached run's state.
-// Read it only if a card needs it, and at most once per frame.
+// Read it at most once per frame when the page shares the desktop run.
+// The current page can supply a replacement surface for its loading cards.
 class LoadingRun {
 public:
-    explicit LoadingRun(caliper_builder::RunControl* run) : run_(run), previous_(current_) { current_ = this; }
+    explicit LoadingRun(caliper_builder::RunControl* run, std::optional<LoadSurface> instead = {})
+        : run_(run), instead_(std::move(instead)), previous_(current_) { current_ = this; }
     LoadingRun(caliper_builder::RunControl* run, const caliper_live::Attachment& attachment,
                bool mnist_project, bool mnist_attachment, bool starting_demo = false);
     ~LoadingRun() { current_ = previous_; }
@@ -38,6 +42,8 @@ public:
         const auto* live = snapshot();
         return live ? live->state.c_str() : "";
     }
+
+    static const LoadSurface* instead() { return current_ && current_->instead_ ? &*current_->instead_ : nullptr; }
 
     static const caliper_builder::RunState* snapshot() {
         if (!current_ || !current_->run_) return nullptr;
@@ -65,6 +71,7 @@ private:
     }
 
     caliper_builder::RunControl* run_;
+    std::optional<LoadSurface> instead_;
     LoadingRun* previous_;
     std::optional<caliper_builder::RunState> state_;
     std::optional<RunReadout> readout_;

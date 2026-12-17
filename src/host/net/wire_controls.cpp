@@ -10,6 +10,25 @@
 
 namespace caliper_net {
 namespace wire {
+
+bool is_full_occlusion_request(const Json& interpretation) {
+    const auto* method = interpretation.find("method");
+    if (!method || !method->is_string() || method->as_string() != "run.eval") return false;
+    const auto* params = interpretation.find("params");
+    if (!params || !params->is_object()) return false;
+    const auto* reply = params->find("reply");
+    const auto* expand = params->find("expand");
+    return reply && reply->is_string() && reply->as_string() == "full" &&
+           expand && expand->has("occlude");
+}
+
+std::optional<uint32_t> control_request_id(const Frame& frame) {
+    if (frame.type != CALIPER_NET_MSG_CONTROL) return std::nullopt;
+    const auto* id = frame.meta.find("request_id");
+    if (!id || !detail::is_u32(*id) || detail::u32(*id) == 0) return std::nullopt;
+    return detail::u32(*id);
+}
+
 namespace detail {
 
 namespace {
@@ -208,8 +227,8 @@ bool evaluation_id_ok(const Json& value) {
     });
 }
 
-// The optional reply, tag, expand and key keys of run.eval: the scores reply of one batch, which an expansion
-// may build from a [1, C, H, W] input, and the key of its requester. `dims` is the validated input shape.
+// A scores reply may expand one image into a batch. An owned, explicit full reply
+// may use the occlusion expansion. `dims` is the validated input shape.
 bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     const Json* reply = params.find("reply");
     const bool scores = reply && reply->is_string() && reply->as_string() == "scores";
@@ -221,7 +240,8 @@ bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     if (eval_id && (!key || !evaluation_id_ok(*eval_id))) return false;
     const Json* parent_eval_id = params.find("parent_eval_id");
     if (parent_eval_id && (!eval_id || !scores || !evaluation_id_ok(*parent_eval_id))) return false;
-    if (!scores && (tag || expand || (key && !eval_id))) return false;
+    const bool full_occlusion = reply && !scores && eval_id && expand && expand->has("occlude");
+    if (!scores && !full_occlusion && (tag || expand || (key && !eval_id))) return false;
     if (tag && !int_in(*tag, 0, kEvalReplyTagMax)) return false;
     if (key && !eval_key_ok(*key)) return false;
     if (scores && !expand && uint64_t(dims.front()) > kEvalReplyRowsMax) return false;

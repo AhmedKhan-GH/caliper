@@ -11,9 +11,14 @@
 
 namespace caliper_live {
 
+#ifdef __linux__
+inline void* begin_viewer_activity(const char*) { return nullptr; }
+inline void end_viewer_activity(void*) {}
+#else
 // Begins the activity; returns its token (null where there is no App Nap).
 void* begin_viewer_activity(const char* reason);
 // Ends an activity begun above. Safe on null.
 void end_viewer_activity(void* token);
+#endif
 
 }  // namespace caliper_live

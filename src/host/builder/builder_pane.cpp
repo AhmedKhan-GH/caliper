@@ -201,7 +201,7 @@ bool BuilderPane::node_editor_enabled() const {
         return std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "TRUE") == 0 ||
                std::strcmp(v, "yes") == 0 || std::strcmp(v, "on") == 0;
     }
-    return false;
+    return true;
 }
 
 bool BuilderPane::graph_mode() const { return node_editor_enabled() && graph_mode_; }

@@ -233,6 +233,11 @@ struct BlueprintPage::Impl {
 
     std::unique_ptr<BlueprintTextures> textures = std::make_unique<BlueprintTextures>();
     std::unique_ptr<BlueprintRuntime> runtime;
+    // The session whose page.snapshot reads the runtime's refusals (Session::set_page_notices).
+    cb::Session* notices_session = nullptr;
+    ~Impl() {
+        if (notices_session && app && app->session() == notices_session) notices_session->set_page_notices(nullptr);
+    }
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
@@ -241,7 +246,8 @@ struct BlueprintPage::Impl {
     struct PieceCommand {
         std::string panel, name;
         std::uint64_t generation = 0;
-        std::future<cb::CommandResult> result;
+        std::shared_future<cb::CommandResult> result;
+        bool combined = false;
         std::string evaluation_lane;
         cb::CommandInvocation poll;
         stroke::Receipt receipt;
@@ -254,7 +260,11 @@ struct BlueprintPage::Impl {
                 continue;
             }
             const auto state = stroke::Controller::command_state(*runtime, it->poll, it->receipt, it->generation);
-            if (state == stroke::CommandState::retired) {
+            // A retired display cannot receive a notice. Its original
+            // request still needs the terminal poll on this attachment.
+            if (state == stroke::CommandState::retired && (!it->combined || !session.run_control() ||
+                session.run_control()->control_session() != it->poll.evaluation_attachment ||
+                session.history().run() != it->poll.evaluation_run)) {
                 it = piece_commands.erase(it);
                 continue;
             }
@@ -262,13 +272,14 @@ struct BlueprintPage::Impl {
                 ++it;
                 continue;
             }
-            const auto result = it->result.get();
+            const auto& result = it->result.get();
             if (!it->evaluation_lane.empty() && stroke::advance_evaluation(it->poll, it->receipt, result)) {
                 it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
                 ++it;
                 continue;
             }
-            if (state == stroke::CommandState::current)
+            // The combined watch owns its notice. The terminal poll still updates its receipt.
+            if (state == stroke::CommandState::current && !it->combined)
                 runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);
         }
@@ -739,6 +750,8 @@ struct BlueprintPage::Impl {
             runtime->clear_blueprint();
             has_blueprint = false;
         }
+        piece_commands.erase(std::remove_if(piece_commands.begin(), piece_commands.end(),
+            [](const auto& command) { return command.combined; }), piece_commands.end());
         bound = s;
         source = s ? std::make_unique<PageSource>(*s, app) : nullptr;
         runtime->set_source(source.get());
@@ -840,9 +853,7 @@ struct BlueprintPage::Impl {
             if (has_blueprint) runtime->clear_blueprint();
             load.select(app ? app->workspace() : "", open_id.value_or(""));
         }
-        live_sources = std::any_of(blueprint.sources.begin(), blueprint.sources.end(), [](const auto& source) {
-            return source.catalog && source.catalog->rfind("live:", 0) == 0;
-        });
+        live_sources = ProjectLoading::live_sources(blueprint);
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
             // Drop the old view before a new panel can reuse its last complete frame.
@@ -1074,6 +1085,18 @@ struct BlueprintPage::Impl {
             // a script is attached, so they are read at each frame.
             cb::Session* ses = app ? app->session() : nullptr;
             LoadingRun loading_run(ses ? ses->run_control() : nullptr);
+            // Caliper Web's copy of this page shows the panels' refusals as this page does (page.snapshot).
+            if (ses != notices_session) {
+                if (ses) {
+                    BlueprintRuntime* rt = runtime.get();
+                    ses->set_page_notices([rt] {
+                        std::map<std::string, cb::SnapshotNotice> out;
+                        for (auto& [panel, refusal] : rt->command_refusals()) out[panel] = {refusal.first, refusal.second};
+                        return out;
+                    });
+                }
+                notices_session = ses;
+            }
             if (ses) {
                 runtime->set_instruments(&ses->events(), ses->run_control());
                 runtime->set_instrument_state(&ses->values(), &ses->history());
@@ -1179,7 +1202,41 @@ struct BlueprintPage::Impl {
                                 }),
                                 piece_commands.end());
                         }
+                        auto* pen = runtime->stroke_controller();
+                        pending.combined = pending.receipt && pen && pen->bindings.combined;
+                        std::shared_ptr<cb::EvaluationWatch> watch;
+                        if (pending.combined) {
+                            pending.poll.evaluation_id = inv.evaluation_id;
+                            if (stroke::Controller::command_state(*runtime, pending.poll, pending.receipt,
+                                    pending.generation) != stroke::CommandState::current) continue;
+                            auto* sources = &ses->data_sources();
+                            auto route = cb::evaluation_route(sources, pending.evaluation_lane);
+                            if (route.supported && route.available) {
+                                watch = cb::watch_evaluation(sources, inv);
+                                if (!watch) {
+                                    // A lost slot or refusal can clear before this recheck.
+                                    // Never block on a replacement that is already usable.
+                                    const auto current = cb::evaluation_route(sources, pending.evaluation_lane);
+                                    if (!current.available) route = current;
+                                }
+                            }
+                            if (!watch) {
+                                pen->deferred(route);
+                                continue;
+                            }
+                        }
                         pending.result = ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                        if (watch) {
+                            // CommandQueue returns immediate refusal before enqueue.
+                            // A later refusal to poll must leave this same watch intact.
+                            if (pending.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+                                pending.result.get().error.code == caliper_codes::kCommandQueueFull) {
+                                watch->retire();
+                                pen->deferred(std::nullopt);
+                                continue;
+                            }
+                            pen->admitted(std::move(watch));
+                        }
                         piece_commands.push_back(std::move(pending));
                     }
                     note_piece_commands(*ses);
@@ -1509,7 +1566,12 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         !ImGui::GetIO().WantTextInput &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         im.new_instrument();
+    auto& display = *ImGui::GetCurrentContext();
+    if (im.widget_open() || im.command_open || ImGui::GetIO().WantTextInput ||
+        (prompt && prompt->waiting()) || clicked_command)
+        caliper_ui::UiPieceInput::reserve_escape(display);
     im.draw_blueprint();
+    if (caliper_ui::UiPieceInput::pen_cancelled(display)) escape = false;
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
@@ -1671,6 +1733,8 @@ bool BlueprintPage::scene_probe(const std::string& panel_id, ScenePanelProbe* pr
 }
 
 std::string BlueprintPage::scene_panel_at(float x, float y) const { return impl_->runtime->scene_panel_at(x, y); }
+
+const BlueprintRuntime* BlueprintPage::stroke_runtime() const { return impl_->runtime.get(); }
 
 std::string BlueprintPage::source_frame_json() const {
     nlohmann::json out = nlohmann::json::object();
@@ -1865,6 +1929,10 @@ void BlueprintPage::shutdown() {
     // since a command into the closed session crashed the app on quitting
     // with a prompt open; then it goes, before the runtime it is attached to.
     if (impl_->app) impl_->app->set_camera_seam(nullptr);   // camera.get and camera.set end with the page
+    // page.snapshot stops reading the runtime's refusals before the runtime goes.
+    if (impl_->notices_session && impl_->app && impl_->app->session() == impl_->notices_session)
+        impl_->notices_session->set_page_notices(nullptr);
+    impl_->notices_session = nullptr;
     if (impl_->widget) impl_->widget->surface().abandon();
     impl_->drop_widget();
     if (impl_->settings) impl_->settings->set_on_change(nullptr);
@@ -1933,6 +2001,7 @@ bool BlueprintPage::pick_scene(const std::string&, float, float) { return false;
 bool BlueprintPage::scene_ready(const std::string&) { return false; }
 bool BlueprintPage::scene_probe(const std::string&, ScenePanelProbe*) { return false; }
 std::string BlueprintPage::scene_panel_at(float, float) const { return {}; }
+const BlueprintRuntime* BlueprintPage::stroke_runtime() const { return nullptr; }
 std::string BlueprintPage::source_frame_json() const { return "{}"; }
 bool BlueprintPage::item_rect(const std::string&, float*) const { return false; }
 bool BlueprintPage::panel_rect(const std::string&, float*) const { return false; }

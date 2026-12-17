@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { installPanelPixelProbe, redactCredentials } from '../programmable_graphics/viewer_page.mjs';
 
 const arg = (k, d = '') => {
   const i = process.argv.indexOf(`--${k}`);
@@ -34,217 +35,219 @@ let page = null;
 
 try {
   page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-  page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
-  page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
+  page.on('console', (m) => consoleLines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
+  page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${redactCredentials(e.message)}`));
   page.on('request', (req) => {
     const u = req.url();
     if (req.method() === 'POST' && u.includes('/v0/commands/')) {
       const cmd = u.split('/v0/commands/')[1]?.split('?')[0] ?? '';
-      if (!['blueprint.get', 'panel.data', 'review.status', 'program.status'].includes(cmd)) {
+      if (!['blueprint.get', 'panel.data', 'review.status', 'program.status', 'page.snapshot'].includes(cmd)) {
         writeCommands.push(cmd);
       }
     }
   });
 
-  await page.addInitScript(() => {
-    const w = window;
-    w.__uiDemo = { armed: 0, frames: 0, uiNonBg: {} };
-    const origRaf = w.requestAnimationFrame.bind(w);
-    const probe = document.createElement('canvas');
-    const g = probe.getContext('2d', { willReadFrequently: true });
-    const countCanvas = (c) => {
-      if (!c || !c.width || !c.height) return 0;
-      probe.width = c.width;
-      probe.height = c.height;
-      g.clearRect(0, 0, c.width, c.height);
-      g.drawImage(c, 0, 0);
-      const d = g.getImageData(0, 0, c.width, c.height).data;
-      const b = [d[0], d[1], d[2]];
-      let n = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        if (Math.max(Math.abs(d[i] - b[0]), Math.abs(d[i + 1] - b[1]), Math.abs(d[i + 2] - b[2])) > 2) n++;
-      }
-      return n;
-    };
-    w.requestAnimationFrame = (cb) => origRaf((t) => {
-      cb(t);
-      if (w.__uiDemo.armed > 0) {
-        for (const [id, m] of w.caliperBlueprint?.uiPieces?.mounts?.entries?.() ?? []) {
-          const n = countCanvas(m.handle?.canvas);
-          w.__uiDemo.uiNonBg[id] = Math.max(w.__uiDemo.uiNonBg[id] ?? 0, n);
-        }
-      }
-    });
-    w.__uiDemo.measure = (frames) => new Promise((done) => {
-      w.__uiDemo.armed = 1;
-      w.__uiDemo.frames = 0;
-      const tick = () => {
-        w.__uiDemo.frames++;
-        if (w.__uiDemo.frames >= frames) {
-          w.__uiDemo.armed = 0;
-          done({ uiNonBg: w.__uiDemo.uiNonBg });
-        } else {
-          origRaf(tick);
-        }
-      };
-      origRaf(tick);
-    });
-  });
+  await page.addInitScript(installPanelPixelProbe, { rectKey: 'contentRect', tolerance: 2 });
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  // Wait for both UI pieces (mnist_ctrl and digit_samples) to mount, receive live tensors, and draw.
-  await page.waitForFunction(() => {
-    const s = window.caliperBlueprint?.debugState?.();
-    if (!s || s.notOpen) return false;
-    const ctrl = s.uiPieces?.mnist_ctrl;
-    const dig = s.uiPieces?.digit_samples;
-    if (!ctrl?.mounted || !ctrl?.stats || ctrl.stats.frames < 4 || ctrl.stats.errorCard) return false;
-    if (!dig?.mounted || !dig?.stats || dig.stats.frames < 4 || dig.stats.errorCard) return false;
-    const widgets = ctrl.stats.widgets ?? [];
-    const hasCm = widgets.some((w) => w.kind === 'plot' && w.label === 'Probe Confusion Matrix (512)');
-    const hasBars = widgets.some((w) => w.kind === 'plot' && w.label === 'Per-Class Probe Accuracy (%)');
-    const noLegacyPickBtn = !widgets.some((w) => w.label?.startsWith('Pick Digit '));
-    const hasDigitTiles = (dig.stats.widgets ?? []).some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
-    return hasCm && hasBars && noLegacyPickBtn && hasDigitTiles;
-  }, null, { timeout: 90000, polling: 150 });
+  // The pieces can publish on different draws. Check each published output.
+  await Promise.all(['mnist_ctrl', 'digit_samples'].map(async (panel) => {
+    const ready = await page.waitForFunction((panel) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const s = window.caliperBlueprint?.debugState?.();
+      if (s?.state && document.querySelector('#status')?.hidden) throw new Error(s.state);
+      const piece = s?.page.uiPieces?.[panel];
+      if (piece?.errorCard || piece?.stopped) throw new Error(`${panel}: ${piece.message || piece.state}`);
+      if (s?.notOpen || !piece?.published || piece.frames < 4 || !s.page.panels?.[panel]?.contentRect) return false;
+      const widgets = piece.widgets;
+      if (panel === 'digit_samples') return widgets.some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
+      return widgets.some((w) => w.kind === 'plot' && w.label === 'Probe Confusion Matrix (512)') &&
+        widgets.some((w) => w.kind === 'plot' && w.label === 'Per-Class Probe Accuracy (%)') &&
+        !widgets.some((w) => w.label?.startsWith('Pick Digit '));
+    }, panel, { timeout: 0 });
+    await ready.dispose();
+  }));
 
-  const widgetPt = async (panelId, label, fx, fy) => page.evaluate(({ pid, lbl, rx, ry }) => {
-    const s = window.caliperBlueprint.debugState();
-    const w = (s.uiPieces?.[pid]?.stats?.widgets ?? []).find((x) => x.label === lbl);
-    const c = window.caliperBlueprint.uiPieces.canvasOf(pid);
-    if (!w || !c) return null;
-    const r = c.getBoundingClientRect();
-    return {
-      x: r.left + w.rect[0] + w.rect[2] * rx,
-      y: r.top + w.rect[1] + w.rect[3] * ry,
-      rect: w.rect,
-    };
-  }, { pid: panelId, lbl: label, rx: fx, ry: fy });
+  const widgetPt = async (panelId, label, fx, fy) => {
+    const result = await page.waitForFunction(({ pid, lbl, rx, ry }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const piece = window.caliperBlueprint.debugState().page.uiPieces?.[pid];
+      if (piece?.errorCard || piece?.stopped) throw new Error(`${pid}: ${piece.message || piece.state}`);
+      const canvas = document.querySelector('#canvas');
+      if (!piece?.published || !canvas) return false;
+      const w = piece.widgets.find((widget) => widget.label === lbl);
+      if (!w) return { point: null };
+      const r = canvas.getBoundingClientRect();
+      return {
+        point: {
+          x: r.left + w.rect[0] + w.rect[2] * rx,
+          y: r.top + w.rect[1] + w.rect[3] * ry,
+          rect: w.rect,
+        },
+      };
+    }, { pid: panelId, lbl: label, rx: fx, ry: fy }, { timeout: 0 });
+    const { point } = await result.jsonValue();
+    await result.dispose();
+    return point;
+  };
+
+  const waitForGallery = async (entity, matrix) => {
+    const selection = await page.waitForFunction(({ entity, matrix }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const facts = window.caliperBlueprint?.debugState?.().page;
+      const pick = facts?.picks?.mnist_ctrl;
+      const state = facts?.states;
+      const gallery = facts?.uiPieces?.digit_samples;
+      const control = facts?.uiPieces?.mnist_ctrl;
+      if (control?.errorCard || control?.stopped || gallery?.errorCard || gallery?.stopped) {
+        throw new Error('A UI piece stopped or showed an error card');
+      }
+      if (pick?.entity !== entity || typeof pick.row !== 'number' || !gallery) return false;
+      if (matrix ? typeof pick.column !== 'number' || pick.column < 0 : pick.row < 5) return false;
+      if (state?.selected_true !== pick.row || state?.selected_pred !== (matrix ? pick.column : -1)) return false;
+      return { pick, frame: gallery.frames };
+    }, { entity, matrix }, { timeout: 0 });
+    const { pick, frame } = await selection.jsonValue();
+    await selection.dispose();
+    // The state is common to the page. Wait for the gallery to draw with the selection.
+    const published = await page.waitForFunction(({ frame, row, column, matrix }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const facts = window.caliperBlueprint?.debugState?.().page;
+      const gallery = facts?.uiPieces?.digit_samples;
+      if (gallery?.errorCard || gallery?.stopped) throw new Error(`digit_samples: ${gallery.message || gallery.state}`);
+      if (!gallery?.published || gallery.frames <= frame) return false;
+      if (facts.states?.selected_true !== row || facts.states?.selected_pred !== column) return false;
+      return !matrix || gallery.widgets.some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
+    }, { frame, row: pick.row, column: matrix ? pick.column : -1, matrix }, { timeout: 0 });
+    await published.dispose();
+    return pick;
+  };
+
+  const waitForControlDraw = async () => {
+    const before = await page.evaluate(() => window.caliperBlueprint.debugState().page.uiPieces?.mnist_ctrl?.frames ?? 0);
+    const drawn = await page.waitForFunction((before) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const control = window.caliperBlueprint.debugState().page.uiPieces?.mnist_ctrl;
+      if (control?.errorCard || control?.stopped) throw new Error(`mnist_ctrl: ${control.message || control.state}`);
+      return control?.published && control.frames > before;
+    }, before, { timeout: 0 });
+    await drawn.dispose();
+  };
+
+  const clickWidget = async ({ x, y }) => {
+    await page.mouse.move(x, y);
+    await waitForControlDraw();
+    await page.mouse.down();
+    await waitForControlDraw();
+    await page.mouse.up();
+  };
 
   // 1. Click a bar in "Per-Class Probe Accuracy (%)" (digit 7 sits near fx=0.79, fy=0.52).
   const barPt = await widgetPt('mnist_ctrl', 'Per-Class Probe Accuracy (%)', 0.79, 0.52);
   if (!barPt) throw new Error('Per-Class Probe Accuracy (%) plot not found in mnist_ctrl widgets');
-  await page.mouse.move(barPt.x, barPt.y);
-  await page.waitForTimeout(80);
-  await page.mouse.click(barPt.x, barPt.y, { delay: 35 });
+  await clickWidget(barPt);
 
-  await page.waitForFunction(() => {
-    const s = window.caliperBlueprint?.debugState?.();
-    const pick = s?.uiPieces?.mnist_ctrl?.pick;
-    const sv = s?.uiPieces?.digit_samples?.stats?.stateValues;
-    return (
-      pick?.entity === 'class_accuracy' &&
-      typeof pick.row === 'number' &&
-      pick.row >= 5 &&
-      sv?.selected_true === pick.row &&
-      sv?.selected_pred === -1
-    );
-  }, null, { timeout: 30000, polling: 100 });
-
-  const afterBarState = await page.evaluate(() => window.caliperBlueprint.debugState());
-  const barPick = afterBarState.uiPieces?.mnist_ctrl?.pick ?? null;
+  const barPick = await waitForGallery('class_accuracy', false);
 
   // 2. Click a diagonal cell in "Probe Confusion Matrix (512)" (around cell (4, 4) near fx=0.55, fy=0.47).
   const cmPt = await widgetPt('mnist_ctrl', 'Probe Confusion Matrix (512)', 0.55, 0.47);
   if (!cmPt) throw new Error('Probe Confusion Matrix (512) plot not found in mnist_ctrl widgets');
-  await page.mouse.move(cmPt.x, cmPt.y);
-  await page.waitForTimeout(80);
-  await page.mouse.click(cmPt.x, cmPt.y, { delay: 35 });
+  await clickWidget(cmPt);
 
-  await page.waitForFunction(() => {
-    const s = window.caliperBlueprint?.debugState?.();
-    const pick = s?.uiPieces?.mnist_ctrl?.pick;
-    const dig = s?.uiPieces?.digit_samples?.stats;
-    const sv = dig?.stateValues;
-    const tiles = (dig?.widgets ?? []).filter((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
-    return (
-      pick?.entity === 'confusion_matrix' &&
-      typeof pick.row === 'number' &&
-      typeof pick.column === 'number' &&
-      pick.column >= 0 &&
-      sv?.selected_true === pick.row &&
-      sv?.selected_pred === pick.column &&
-      tiles.length >= 1
-    );
-  }, null, { timeout: 30000, polling: 100 });
+  await waitForGallery('confusion_matrix', true);
 
   // Also click Pause in viewer mode to prove cmd.run stays suppressed, then return pointer to hover a matrix cell!
   const pausePt = await widgetPt('mnist_ctrl', 'Pause', 0.5, 0.5);
   if (pausePt) {
-    await page.mouse.click(pausePt.x, pausePt.y, { delay: 35 });
+    await clickWidget(pausePt);
+    await waitForControlDraw();
   }
   const hoverPt = await widgetPt('mnist_ctrl', 'Probe Confusion Matrix (512)', 0.64, 0.56);
   if (hoverPt) {
     await page.mouse.move(hoverPt.x, hoverPt.y);
-    await page.waitForTimeout(120);
+    await waitForControlDraw();
   }
 
-  const counts = await page.evaluate(() => window.__uiDemo.measure(8));
-  const afterState = await page.evaluate(() => window.caliperBlueprint.debugState());
+  const uiNonBg = await page.evaluate(() => window.__panelPixels.measure(8, ['mnist_ctrl', 'digit_samples']));
+  const { ctrl, dig, pick, states } = await page.evaluate(async (capture) => {
+    let ctrl, gallery;
+    const before = window.caliperBlueprint.debugState().page.uiPieces ?? {};
+    while (!ctrl || !gallery) {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const error = await window.__panelPixels.afterDraw((canvas, panels) => {
+        const facts = window.caliperBlueprint.debugState().page;
+        const currentCtrl = facts.uiPieces?.mnist_ctrl;
+        const dig = facts.uiPieces?.digit_samples;
+        if (currentCtrl?.errorCard || currentCtrl?.stopped || dig?.errorCard || dig?.stopped) {
+          return 'A UI piece stopped or showed an error card';
+        }
+        if (panels?.mnist_ctrl?.contentRect && currentCtrl?.published && currentCtrl.frames > (before.mnist_ctrl?.frames ?? 0)) {
+          ctrl = currentCtrl;
+        }
+        if (!panels?.digit_samples?.contentRect || !dig?.published || dig.frames <= (before.digit_samples?.frames ?? 0) || gallery) return;
+        gallery = { dig, pick: facts.picks?.mnist_ctrl ?? null, states: facts.states ?? null };
+        if (!capture) return;
+
+        // Copy the same rendered frame that supplied the gallery diagnostics.
+        const r = canvas.getBoundingClientRect();
+        const mirror = document.createElement('canvas');
+        mirror.width = canvas.width;
+        mirror.height = canvas.height;
+        mirror.id = 'shot-mirror';
+        Object.assign(mirror.style, {
+          position: 'fixed',
+          left: `${r.left}px`,
+          top: `${r.top}px`,
+          width: `${r.width}px`,
+          height: `${r.height}px`,
+          pointerEvents: 'none',
+          zIndex: '5',
+        });
+        try {
+          mirror.getContext('2d').drawImage(canvas, 0, 0);
+          document.body.appendChild(mirror);
+        } catch (error) {
+          return String(error);
+        }
+      });
+      if (error) throw new Error(error);
+    }
+    return { ctrl, ...gallery };
+  }, Boolean(shot));
 
   if (shot) {
     fs.mkdirSync(path.dirname(shot), { recursive: true });
-    await page.evaluate(() => new Promise((resolve) => {
-      requestAnimationFrame(() => {
-        const mirrors = [];
-        const addMirror = (c) => {
-          if (!c || !c.width || !c.height) return;
-          const r = c.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return;
-          const m = document.createElement('canvas');
-          m.width = c.width;
-          m.height = c.height;
-          m.setAttribute('data-shot-mirror', '1');
-          Object.assign(m.style, {
-            position: 'fixed',
-            left: `${r.left}px`,
-            top: `${r.top}px`,
-            width: `${r.width}px`,
-            height: `${r.height}px`,
-            pointerEvents: 'none',
-            zIndex: '5',
-          });
-          const g = m.getContext('2d');
-          g.drawImage(c, 0, 0);
-          document.body.appendChild(m);
-          mirrors.push(m);
-        };
-        for (const m of window.caliperBlueprint?.programs?.mounts?.values?.() ?? []) addMirror(m.handle?.canvas);
-        for (const m of window.caliperBlueprint?.uiPieces?.mounts?.values?.() ?? []) addMirror(m.handle?.canvas);
-        resolve(mirrors.length);
-      });
-    }));
     await page.screenshot({ path: shot, fullPage: false });
     await page.evaluate(() => {
-      for (const el of document.querySelectorAll('[data-shot-mirror="1"]')) el.remove();
+      document.querySelector('#shot-mirror')?.remove();
     });
   }
 
-  const digWidgets = afterState.uiPieces?.digit_samples?.stats?.widgets ?? [];
   out.afterBarPick = barPick;
-  out.afterCellPick = afterState.uiPieces?.mnist_ctrl?.pick ?? null;
-  out.digitSamplesStates = afterState.uiPieces?.digit_samples?.stats?.stateValues ?? null;
-  out.digitTileCount = digWidgets.filter((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_')).length;
-  out.commandsQueued = afterState.uiPieces?.mnist_ctrl?.stats?.commandsQueued ?? 0;
+  out.afterCellPick = pick;
+  out.digitSamplesStates = states;
+  out.digitTileCount = (dig?.widgets ?? []).filter((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_')).length;
+  out.commandsQueued = ctrl?.commandsQueued ?? 0;
   out.ctrlStats = {
-    frames: afterState.uiPieces?.mnist_ctrl?.stats?.frames ?? 0,
-    plotPointsDrawn: afterState.uiPieces?.mnist_ctrl?.stats?.plotPointsDrawn ?? 0,
-    widgetsDrawn: afterState.uiPieces?.mnist_ctrl?.stats?.widgetsDrawn ?? 0,
-    errorCard: afterState.uiPieces?.mnist_ctrl?.stats?.errorCard ?? false,
+    frames: ctrl?.frames ?? 0,
+    plotPointsDrawn: ctrl?.plotPointsDrawn ?? 0,
+    widgetsDrawn: ctrl?.widgetsDrawn ?? 0,
+    errorCard: ctrl?.errorCard ?? false,
   };
   out.digitStats = {
-    frames: afterState.uiPieces?.digit_samples?.stats?.frames ?? 0,
-    widgetsDrawn: afterState.uiPieces?.digit_samples?.stats?.widgetsDrawn ?? 0,
-    errorCard: afterState.uiPieces?.digit_samples?.stats?.errorCard ?? false,
+    frames: dig?.frames ?? 0,
+    widgetsDrawn: dig?.widgetsDrawn ?? 0,
+    errorCard: dig?.errorCard ?? false,
   };
-  out.counts = counts;
+  out.counts = { uiNonBg };
   out.writeCommands = writeCommands;
   out.shot = shot;
   out.console = consoleLines.slice(-20);
 } catch (e) {
-  out.error = String(e);
-  out.state = await page?.evaluate(() => window.caliperBlueprint?.debugState?.() ?? null).catch((x) => String(x));
+  out.error = redactCredentials(String(e));
+  out.state = await page?.evaluate(() => window.caliperBlueprint?.debugState() ?? null)
+    .catch((x) => redactCredentials(String(x)));
   out.writeCommands = writeCommands;
   out.console = consoleLines.slice(-25);
 } finally {

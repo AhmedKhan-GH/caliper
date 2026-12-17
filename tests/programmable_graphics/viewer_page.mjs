@@ -1,107 +1,253 @@
-// The browser's side of tests/programmable_graphics/viewer_driver.py: opens the real blueprint page of the
-// hidden app in headless Chromium and prints one JSON line of what the page drew.
-//
-//   node viewer_page.mjs --web <repo>/web --url <viewer link> --project webgpu|swiftshader --mode programs|not-open
-//
-// Mode programs: waits until every program of the page's scene panels reports "running" in the module
-// (or stops), then, for 10 frames, counts in each module canvas the pixels that differ from the
-// canvas's own background, in the same task as the module's frame: each animation callback is
-// followed, in its task, by a copy of every module canvas into a 2D canvas, and the largest count of
-// each panel is kept (a WebGPU canvas keeps its texture only until the end of the task that drew it).
-// Mode not-open: waits for the page's banner and its panels' states. Waits on published state only.
+// Browser verifier for viewer_driver.py. The app serves the instrument page in Chromium.
+// In programs mode, verify the scene programs' draw state and compare the drawn panels with their backgrounds.
+// In not-open mode, read the banner and the state of every panel.
+// In session mode, read both states in the same tab. The driver sends the link
+// and then the instrument change signal on standard input.
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
 
-const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
-const web = arg('web'), url = arg('url'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
-const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
-const flags = {
-  webgpu: ['--enable-unsafe-webgpu', '--use-angle=metal'],
-  swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader'],
-}[project];
-const browser = await chromium.launch({ headless: true, args: flags });
-const out = { project, mode };
-let page = null;
-const lines = [];
-try {
-  page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  page.on('console', (m) => lines.push(`[${m.type()}] ${m.text()}`));
-  page.on('pageerror', (e) => lines.push(`[pageerror] ${e.message}`));
-  await page.addInitScript(() => {
-    const w = window;
-    w.__viewer = { armed: 0, counts: {}, frames: 0 };
-    const original = w.requestAnimationFrame.bind(w);
-    const probe = document.createElement('canvas');
-    const g = probe.getContext('2d', { willReadFrequently: true });
-    const count = () => {
-      const v = w.__viewer;
-      for (const m of w.caliperBlueprint?.programs?.mounts?.values() ?? []) {
-        const c = m.handle?.canvas;
-        if (!c || !c.width || !c.height) continue;
-        probe.width = c.width;
-        probe.height = c.height;
-        g.clearRect(0, 0, c.width, c.height);
-        g.drawImage(c, 0, 0);
-        const d = g.getImageData(0, 0, c.width, c.height).data;
-        // The background: the colour of the top-left pixel, where no program of these pieces draws.
-        // Allow +-1 rgba8unorm quantization across drawImage colour-space conversion on the flat clear.
-        const b = [d[0], d[1], d[2]];
-        let n = 0;
-        for (let i = 0; i < d.length; i += 4)
-          if (Math.max(Math.abs(d[i] - b[0]), Math.abs(d[i + 1] - b[1]), Math.abs(d[i + 2] - b[2])) > 1) n++;
-        v.counts[m.panel] = Math.max(v.counts[m.panel] ?? 0, n);
+export function redactCredentials(text) {
+  return text.replace(/([?&]token=)[^&#\s"'<>]+/gi, '$1[redacted]')
+    .replace(/\bBearer\s+[\w-]+/gi, 'Bearer [redacted]');
+}
+
+// The WebGPU canvas keeps its texture only through the task that draws it.
+// Copy the panel content after the module's frame callback in that task.
+export function installPanelPixelProbe({ rectKey, tolerance }) {
+  const raf = window.requestAnimationFrame.bind(window);
+  const probe = document.createElement('canvas');
+  const context = probe.getContext('2d', { willReadFrequently: true });
+  let sample;
+  let lastFrame;
+
+  window.requestAnimationFrame = (callback) => raf((t) => {
+    callback(t);
+    if (!sample) return;
+    const facts = window.caliperBlueprint?.debugState().page;
+    const canvas = document.querySelector('#canvas');
+    if (!canvas?.width || !canvas.height || !facts || facts.frames === lastFrame) return;
+    lastFrame = facts.frames;
+    sample(canvas, facts.panels);
+  });
+
+  const nextFrames = (count, read) => new Promise((resolve) => {
+    lastFrame = window.caliperBlueprint.debugState().page.frames;
+    sample = (canvas, panels) => {
+      const result = read(canvas, panels);
+      if (count === undefined || --count === 0) {
+        sample = null;
+        resolve(result);
       }
     };
-    w.requestAnimationFrame = (cb) => original((t) => {
-      cb(t);
-      if (w.__viewer.armed > 0) count();
-    });
-    // The frames of the count: each one ends with a callback registered after the others.
-    w.__viewer.run = (frames) => new Promise((done) => {
-      w.__viewer.armed = 1;
-      const tick = () => {
-        w.__viewer.frames++;
-        if (w.__viewer.frames >= frames) {
-          w.__viewer.armed = 0;
-          done(w.__viewer.counts);
-        } else original(tick);
-      };
-      original(tick);
-    });
   });
-  await page.goto(url);
-  if (mode === 'programs') {
-    await page.waitForFunction(() => {
-      const s = window.caliperBlueprint?.debugState();
-      const mounts = s ? Object.values(s.programs) : [];
-      return mounts.length > 0 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
-        m.programs.every((p) => (p.module === 'running' && p.frames >= 1) || p.module === 'stopped' || p.module === 'refused')));
-    }, null, { timeout: 120000, polling: 200 }); // hang guard
-    out.counts = await page.evaluate(() => window.__viewer.run(10));
-    const s = await page.evaluate(() => window.caliperBlueprint.debugState());
-    out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
-      mounted: m.mounted, failed: m.failed, programs: m.programs.map((p) => ({ id: p.id, state: p.state, module: p.module, code: p.code, frames: p.frames })),
-    }]));
-  } else {
-    await page.waitForFunction(() => {
-      const s = window.caliperBlueprint?.debugState();
-      return s && s.notOpen && s.panels.length > 0 && s.panels.every((p) => p.state !== null);
-    }, null, { timeout: 60000, polling: 200 }); // hang guard
-    const s = await page.evaluate(() => window.caliperBlueprint.debugState());
-    out.banner = s.banner;
-    out.panels = s.panels.map((p) => ({ id: p.id, state: p.state }));
-  }
-  out.console = lines.slice(-20);
-} catch (e) {
-  out.error = String(e);
-  // What the page shows when the wait ends without its state: its panels, programs and requests.
-  out.state = await page?.evaluate(() => {
-    const s = window.caliperBlueprint?.debugState();
-    return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests, programs: s.programs,
-      panels: s.panels.map((p) => [p.id, p.drawn, p.state]) } : null;
-  }).catch((x) => String(x));
-  out.console = lines.slice(-20);
-} finally {
-  await browser.close();
+
+  window.__panelPixels = {
+    measure: (frames, ids) => {
+      const counts = {};
+      return nextFrames(frames, (canvas, panels) => {
+        const bounds = canvas.getBoundingClientRect();
+        const sx = canvas.width / bounds.width;
+        const sy = canvas.height / bounds.height;
+        for (const id of ids) {
+          const rect = panels?.[id]?.[rectKey];
+          if (!rect) continue;
+          const x = Math.max(0, Math.ceil(rect.x * sx));
+          const y = Math.max(0, Math.ceil(rect.y * sy));
+          const w = Math.min(canvas.width, Math.floor((rect.x + rect.w) * sx)) - x;
+          const h = Math.min(canvas.height, Math.floor((rect.y + rect.h) * sy)) - y;
+          if (w <= 0 || h <= 0) continue;
+          probe.width = w;
+          probe.height = h;
+          context.drawImage(canvas, x, y, w, h, 0, 0, w, h);
+          const data = context.getImageData(0, 0, w, h).data;
+          // The top-left pixel gives the background color of the panel content.
+          // Allow for RGBA8 quantization during drawImage color conversion.
+          let pixels = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            const delta = Math.max(Math.abs(data[i] - data[0]), Math.abs(data[i + 1] - data[1]),
+              Math.abs(data[i + 2] - data[2]));
+            if (delta > tolerance) pixels++;
+          }
+          counts[id] = Math.max(counts[id] ?? 0, pixels);
+        }
+        return counts;
+      });
+    },
+    afterDraw: (read) => nextFrames(undefined, read),
+  };
 }
-console.log(JSON.stringify(out));
+
+// Record the adapter that creates the page module's WebGPU device.
+function installAdapterProbe() {
+  if (!globalThis.GPUAdapter) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    const { vendor, architecture, device: id, description, isFallbackAdapter } = this.info;
+    window.__viewerAdapter = { vendor, architecture, device: id, description, isFallbackAdapter };
+    return device;
+  };
+}
+
+async function readLinuxAdapter(page, project) {
+  const adapter = await page.evaluate(() => window.__viewerAdapter ?? null);
+  const hardware = project === 'webgpu';
+  const matches = hardware
+    ? adapter?.vendor === 'nvidia' && adapter.isFallbackAdapter === false
+    : adapter?.isFallbackAdapter === true && /swiftshader/i.test(adapter.architecture);
+  if (!matches) {
+    const expected = hardware ? 'a hardware NVIDIA adapter' : 'the SwiftShader adapter';
+    throw new Error(`Expected ${expected}, got ${JSON.stringify(adapter)}`);
+  }
+  return adapter;
+}
+
+async function readPrograms(page, out) {
+  await page.waitForFunction(() => {
+    const programs = window.caliperBlueprint?.debugState().page.programs ?? [];
+    return programs.length >= 2 && programs.every((p) => (p.draw?.state === 'running' && p.frames >= 1) ||
+      p.draw?.state === 'stopped' || p.draw?.state === 'refused' || p.state === 'refused');
+  }, null, { timeout: 0 });
+  out.programs = await page.evaluate(() => window.caliperBlueprint.debugState().page.programs.map((p) => ({
+    id: p.id, panel: p.panel, state: p.state, module: p.draw?.state, code: p.code, frames: p.frames,
+  })));
+  // A refused or stopped program ends the wait. The driver reports its state without another draw.
+  if (out.programs.every((p) => p.module === 'running')) {
+    out.counts = await page.evaluate(() => window.__panelPixels.measure(undefined, ['digits', 'matrix']));
+  }
+}
+
+async function readNotOpen(page, out) {
+  await page.waitForFunction(() => {
+    const s = window.caliperBlueprint?.debugState();
+    const panels = Object.values(s?.page.panels ?? {});
+    return s?.notOpen && panels.length > 0 && panels.every((p) => p.state != null);
+  }, null, { timeout: 0 });
+  const s = await page.evaluate(() => window.caliperBlueprint.debugState());
+  if (Object.values(s.page.panels).some((p) => p.sceneRect != null) ||
+      s.page.programs.some((p) => p.draw?.state === 'running')) {
+    throw new Error('An offline dashboard still holds live scene output');
+  }
+  out.banner = s.banner;
+  out.panels = Object.entries(s.page.panels).map(([id, p]) => ({ id, state: p.state }));
+}
+
+function watchSession(page) {
+  const exchangeStatus = [];
+  const writeCommands = new Set();
+  let snapshots = 0;
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'POST' || !path.startsWith('/v0/commands/')) return;
+    const command = path.slice('/v0/commands/'.length);
+    if (command !== 'page.snapshot') writeCommands.add(command);
+  });
+  page.on('response', (response) => {
+    const request = response.request();
+    if (request.method() !== 'POST') return;
+    const path = new URL(response.url()).pathname;
+    if (path === '/v0/session') exchangeStatus.push(response.status());
+    if (path === '/v0/commands/page.snapshot' && response.status() === 200 &&
+        request.headers()['x-caliper-origin'] === 'ui') snapshots++;
+  });
+  return async (instrument, openInApp) => {
+    const facts = await page.evaluate(() => {
+      const s = window.caliperBlueprint.debugState();
+      return {
+        linkRemoved: !new URLSearchParams(location.search).has('token'),
+        connected: s.status === 'connected' && s.answer === 'ok',
+        instrument: s.instrument,
+        openInApp: s.openInApp,
+      };
+    });
+    if (exchangeStatus.length !== 1 || exchangeStatus[0] !== 200 || !facts.linkRemoved || !snapshots) {
+      throw new Error('Open in Browser did not exchange the launch code for a live browser session');
+    }
+    if (!facts.connected || facts.instrument !== instrument || facts.openInApp !== openInApp) {
+      throw new Error('The browser session did not stay connected to the requested instrument');
+    }
+    if (writeCommands.size) throw new Error('The read-only browser session sent another command');
+    return { ...facts, exchangeStatus: exchangeStatus[0], snapshots };
+  };
+}
+
+function waitForStoppedPage(page) {
+  return page.waitForFunction(() => {
+    const notice = document.querySelector('#notice');
+    // A visible notice with its status hidden means the page stopped reading snapshots.
+    if (notice && !notice.hidden && document.querySelector('#status')?.hidden) {
+      throw new Error(`The instrument page reported ${document.querySelector('#heading')?.textContent}`);
+    }
+  }, null, { timeout: 0 });
+}
+
+async function main() {
+  const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
+  const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
+  const session = process.argv.includes('--session');
+  const linux = process.platform === 'linux';
+  const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
+  const flags = {
+    webgpu: linux
+      ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=vulkan', '--disable-vulkan-surface']
+      : ['--enable-unsafe-webgpu', '--use-angle=metal'],
+    swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader',
+      ...(linux ? ['--use-webgpu-adapter=swiftshader'] : [])],
+  }[project];
+  const input = arg('url') ? null : createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const messages = input?.[Symbol.asyncIterator]();
+  const emit = (result) => console.log(JSON.stringify(result));
+  const out = { project, mode };
+  let browser = null;
+  let page = null;
+  let result = out;
+  const lines = [];
+  try {
+    const url = arg('url') ?? (await messages.next()).value;
+    if (!url) throw new Error('The driver did not send the instrument link');
+    const instrument = new URL(url).searchParams.get('instrument');
+    browser = await chromium.launch({ headless: true, args: flags, timeout: 0 });
+    page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const verifySession = session ? watchSession(page) : null;
+    page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
+    page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
+    await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
+    if (linux && mode !== 'not-open') await page.addInitScript(installAdapterProbe);
+    const stopped = waitForStoppedPage(page);
+    const verify = (operation) => Promise.race([operation, stopped]);
+    const response = await verify(page.goto(url, { timeout: 0 }));
+    if (!response?.ok()) throw new Error('The browser could not load the instrument page');
+    if (mode === 'not-open') {
+      await verify(readNotOpen(page, out));
+    } else {
+      await verify(readPrograms(page, out));
+      if (linux) out.adapter = await verify(readLinuxAdapter(page, project));
+      if (verifySession) out.session = await verify(verifySession(instrument, true));
+      if (mode === 'session') {
+        emit({ ...out, console: lines.slice(-20) });
+        result = { project, mode: 'not-open' };
+        if ((await verify(messages.next())).value !== 'not-open') return;
+        await verify(readNotOpen(page, result));
+        result.session = await verify(verifySession(instrument, false));
+        if (result.session.snapshots <= out.session.snapshots) {
+          throw new Error('The open browser session did not read another snapshot');
+        }
+      }
+    }
+  } catch (e) {
+    result.error = redactCredentials(String(e));
+    result.state = await page?.evaluate(() => {
+      const s = window.caliperBlueprint?.debugState();
+      return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests,
+        programs: s.page.programs, panels: s.page.panels } : null;
+    }).catch((x) => redactCredentials(String(x)));
+  } finally {
+    input?.close();
+    await browser?.close();
+  }
+  emit({ ...result, console: lines.slice(-20) });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

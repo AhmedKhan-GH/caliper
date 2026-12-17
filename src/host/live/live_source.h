@@ -131,6 +131,41 @@ struct ControlAccess {
     bool allowed = false;
     std::string why;
 };
+// Shared bound for interpretation results, watches and terminal reservations.
+inline constexpr std::size_t kMaxInterpretations = 64;
+
+// The receiver needs no builder, VM or renderer on its thread. The active
+// registration stays with the exact command through deferred dispatch.
+inline bool full_occlusion(const caliper_net::Json& params) {
+    const auto* reply = params.find("reply");
+    return reply && reply->as_string() == "full" && params.has("expand");
+}
+
+inline constexpr const char* kUnsupportedOcclusion =
+    "This model cannot show live stroke evidence. Your drawing is still here.";
+
+struct EvaluationControl {
+    virtual ~EvaluationControl() = default;
+    virtual bool active() const = 0;
+    virtual bool can_issue(uint64_t connection) const = 0;
+    // Commit only a nonblocking handoff to the socket queue. Retirement
+    // and this last check must be ordered against each other.
+    virtual bool issue(uint64_t connection, uint32_t request, const std::function<bool()>& send) = 0;
+    virtual void finish(bool success, const std::string& message) = 0;
+};
+
+struct EvaluationEvent {
+    enum Kind { Connection, Pending, Open, Refused, Broken, Removed, Packet } kind;
+    uint64_t connection = 0;
+    std::string name;
+    uint64_t view = 0;
+    uint32_t sub = 0;
+    bool supported = false;
+    uint64_t seq = 0;
+    const caliper_net::wire::Section* data = nullptr;   // borrowed during Packet
+    const Snapshot* snapshot = nullptr;                // null for a lost packet
+};
+
 // One CONTROL_REPLY, with the request id that send_control returned.
 struct ControlReply {
     uint32_t request_id = 0;
@@ -140,6 +175,9 @@ struct ControlReply {
     std::string message;                      // run with ok: the action's result text
     std::string error_code, error_message;    // status error
     uint64_t controls_version = 0;            // Controls::version when it arrived
+    uint64_t connection = 0;
+    bool reserved = false;                  // first terminal of a watched command
+    std::weak_ptr<EvaluationControl> watch{}; // protects the command result until poll or retirement
 };
 // The current selection of one item space (SELECTION), with its details.
 struct LinkedSelection {
@@ -197,9 +235,15 @@ struct Retention {
     std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t, std::uint64_t,
                        const std::vector<float>&,
                        const std::vector<std::int64_t>&)> series;
+    // False for a packet whose evaluation cannot be identified.
+    std::function<bool(const EvaluationEvent&)> evaluation;
+    std::function<std::shared_ptr<EvaluationControl>(const std::string&, const std::string&)> evaluation_control;
     std::function<void(const ReceivedResource&)> resource;
     void close() {
         std::lock_guard<std::mutex> lock(mutex);
+        if (evaluation) evaluation({EvaluationEvent::Connection, 0, {}});
+        evaluation = {};
+        evaluation_control = {};
         session = {};
         snapshot = {};
         series = {};
@@ -288,6 +332,11 @@ public:
     virtual bool controls(Controls* out) { (void)out; return false; }
     virtual ControlAccess control_access() { return {false, "this stream takes no controls"}; }
     virtual bool supports_interpretation() { return false; }
+    virtual uint64_t control_connection() const { return 0; }
+    virtual bool supports_full_occlusion() { return false; }
+    virtual std::shared_ptr<EvaluationControl> evaluation_control(const std::string&, const std::string&) {
+        return {};
+    }
     // Sends CONTROL `op` (pause, resume, step, set, run) for parameter or action
     // `name` with `value` (set) or `count` (step). Returns the request id its
     // CONTROL_REPLY will carry, 0 with *err when it was not sent.

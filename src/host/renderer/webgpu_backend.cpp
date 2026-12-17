@@ -470,9 +470,9 @@ bool WebGpuBackend::on_create_texture(uint32_t slot, const TextureDesc& d, std::
     return true;
 }
 
-void WebGpuBackend::on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool) {
+bool WebGpuBackend::on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool, std::string* error) {
     Tex* t = at(textures_, slot);
-    if (!t || !t->texture) return;
+    if (!t || !t->texture) { *error = "Missing WebGPU texture"; return false; }
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = t->texture;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -481,6 +481,7 @@ void WebGpuBackend::on_write_texture(uint32_t slot, const void* data, uint32_t r
     const WGPUExtent3D size{t->w, t->h, 1};
     const size_t bytes = size_t(row_pitch) * (t->h - 1) + size_t(t->w) * texel_bytes(t->format);
     wgpuQueueWriteTexture(queue_, &dst, data, bytes, &layout, &size);
+    return true;
 }
 
 bool WebGpuBackend::on_create_sampler(uint32_t slot, const SamplerDesc& d, std::string* error) {

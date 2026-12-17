@@ -1,5 +1,5 @@
 // caliper_dashboard_parity_app: the app's side of the pixel comparison of a whole dashboard
-// between the app and the browser's blueprint page (web/test/draw_parity_dashboard.spec.ts).
+// between the app and the browser's blueprint page (web/test/session_page_parity.spec.ts).
 //
 //   caliper_dashboard_parity_app <fixture> <pieces> <out> [--size WxH]
 //
@@ -14,16 +14,29 @@
 // with the recorded resources in a step history. No script runs and nothing trains.
 //
 // It draws frames until every program's draw half has drawn the recorded step, then two more,
-// and writes <out>/app/dashboard.rgba (RGBA8, top row first), dashboard.png and report.json
+// and writes <out>/app/dashboard.rgba (RGBA8, top row first), dashboard.png, snapshot.json (what it drew from,
+// as page.snapshot answers the browser's instrument page) and report.json
 // (the size, the step, the frames drawn, the layout's rectangles, the tab strips, each
 // program's status item, whose draw object holds the draw counts of its last encode, thus of the
 // picture read back, and each scene panel's rectangle and the labels it drew with their boxes).
 // The browser draws the same answers, served as panel.data, at the same size.
+//
+// The tool draws as the app's blueprint page draws an open instrument: through ProjectLoading::draw_instrument()
+// with LoadingRun over the run, so that the page's loading surfaces are in the pictures. Two more pictures show
+// them with the run paused (the run's status strip, and the run's state on a panel and on the whole instrument):
+//   - paused.rgba: the recording, with the run paused and the panel class_scores without data, as the live app
+//     answers while the run is paused before that source's window holds a step;
+//   - paused_cover.rgba: the run paused before any panel has data, which covers the whole instrument.
+// Each has its page.snapshot answer (snapshot_paused.json, snapshot_paused_cover.json) and its facts in report.json
+// ("paused" and "paused_cover": the layout, whether the instrument is covered, and the run status shown).
 // Without a Metal device it writes <out>/skipped.txt and exits 77, which ctest counts as
 // skipped. Exit 1 on anything else that fails.
 #include "blueprint_runtime/blueprint_layout.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "pages/loading_run.h"
+#include "pages/project_loading.h"
+#include "caliper_codes.gen.h"
 #include <caliper_builder/session/program_host.h>
 
 #include "export_service.h"
@@ -32,6 +45,8 @@
 #include "gfx/shaders/generated/programs_metal.h"
 
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/page_snapshot.h>
+#include <caliper_builder/session/piece_commands.h>   // workspace_snapshot_piece
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -43,6 +58,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -172,6 +188,74 @@ private:
     bool mismatched_ = false;
 };
 
+// The run of the paused pictures: a script attached and paused at the recorded step, as the live app's run
+// control gives it after run.pause.
+class PausedRun final : public caliper_builder::RunControl {
+public:
+    explicit PausedRun(std::int64_t step) : step_(step) {}
+    caliper_builder::RunState state() override {
+        caliper_builder::RunState s;
+        s.attached = true;
+        s.script = "train.py";
+        s.control = true;
+        s.state = "paused";
+        s.step = step_;
+        return s;
+    }
+    caliper_builder::Error set_param(const std::string&, const nlohmann::json&) override { return {}; }
+    caliper_builder::Error run_action(const std::string&) override { return {}; }
+    caliper_builder::Error pause(caliper_builder::RunPauseOp, std::int64_t) override { return {}; }
+
+private:
+    std::int64_t step_;
+};
+
+// Each source that a panel's bindings name, in the given state.
+std::vector<caliper::BoundSource> bound_sources(const blueprint::Panel& p, caliper::SourceState state) {
+    std::vector<caliper::BoundSource> out;
+    for (const auto& [slot, value] : p.bind)
+        for (const std::string& b : value.bindings) {
+            caliper::BoundSource bs;
+            bs.source = source_of(b);
+            bs.slot = slot;
+            bs.state = state;
+            out.push_back(std::move(bs));
+        }
+    return out;
+}
+
+// The recording with one series panel without data, as the app resolves it while a paused run's source keeps
+// no step in its window yet; or, with `pending` set, every panel waiting for its sources.
+class PausedSource final : public caliper_host::BlueprintPanelSource {
+public:
+    PausedSource(FixtureSource& recorded, std::string empty_panel, std::int64_t step, bool pending)
+        : recorded_(recorded), empty_(std::move(empty_panel)), step_(step), pending_(pending) {}
+    PanelData resolve(const blueprint::Blueprint& s, std::string_view panel_id) override {
+        const blueprint::Panel* p = s.find_panel(std::string(panel_id));
+        if (!p || (!pending_ && panel_id != empty_)) return recorded_.resolve(s, panel_id);
+        PanelData d;
+        d.panel = std::string(panel_id);
+        d.primitive = p->primitive;
+        if (pending_) {
+            d.sources = bound_sources(*p, caliper::SourceState::pending);
+            return d;
+        }
+        d.sources = bound_sources(*p, caliper::SourceState::unavailable);
+        const std::string source = d.sources.empty() ? std::string() : d.sources.front().source;
+        d.error = caliper_builder::Error(caliper_codes::kResolveUnavailable,
+                                         "The source " + source + " keeps no step in the window yet (up to step " +
+                                             std::to_string(step_) + ").",
+                                         "source " + source);
+        return d;
+    }
+
+private:
+    FixtureSource& recorded_;
+    std::string empty_;
+    std::int64_t step_;
+    bool pending_;
+};
+
 caliper_host::BlueprintRuntime::SceneLayer canvas_layer(caliper_host::BlueprintOffscreen* c) {
     return [c](std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
                const caliper_gfx::ProgramDesc** programs, std::string* why) {
@@ -275,12 +359,28 @@ int main(int argc, char** argv) {
     if (!c->native_device()) return skip(out, "no Metal device (the canvas has no device)");
 
     FixtureSource source(answers);
-    caliper_host::BlueprintRuntime rt(c->textures());
+    const std::string wss = ws.string();
+    caliper_host::set_program_workspace([wss] { return wss; });
+    // One page draw as the app's blueprint page draws the open instrument: LoadingRun over the run, the run's
+    // status while the blueprint reads a live source, and the loading surfaces of ProjectLoading.
+    auto page_draw = [&](caliper_host::BlueprintRuntime& r, caliper_host::ProjectLoading& load,
+                         caliper_builder::RunControl* run) {
+        return [&r, &load, run, &s, &c](const ImRect& area) {
+            caliper_host::LoadingRun loading_run(run);
+            std::optional<caliper_host::LoadSurface> status;
+            if (run && caliper_host::ProjectLoading::live_sources(s)) {
+                const caliper_builder::RunState st = run->state();
+                status = load.run_status(st.state, st.attached);
+            }
+            load.draw_instrument(r, area, c->look(), status, caliper_host::LoadFacts{true, {}});
+        };
+    };
+    auto rtp = std::make_unique<caliper_host::BlueprintRuntime>(c->textures());
+    caliper_host::BlueprintRuntime& rt = *rtp;
+    caliper_host::ProjectLoading load;
     rt.set_scene_layer(canvas_layer(c.get()));
     rt.set_source(&source);
     rt.set_instrument_state(&values, &history);
-    const std::string wss = ws.string();
-    caliper_host::set_program_workspace([wss] { return wss; });
     rt.set_blueprint(s);
 
     // Frames until every program's draw half drew the recorded step, then two more.
@@ -293,7 +393,7 @@ int main(int argc, char** argv) {
     };
     int frames = 0;
     for (; frames < 240 && drawn() < programs; ++frames)
-        if (!c->render(1, [&](const ImRect& area) { rt.draw(area, c->look()); }, &px, &why)) {
+        if (!c->render(1, page_draw(rt, load, nullptr), &px, &why)) {
             std::fprintf(stderr, "render: %s\n", why.c_str());
             return 1;
         }
@@ -303,7 +403,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "the programs did not draw step %lld in %d frames: %s\n", (long long)step, frames, st.dump().c_str());
         return 1;
     }
-    if (!c->render(2, [&](const ImRect& area) { rt.draw(area, c->look()); }, &px, &why)) {
+    if (!c->render(2, page_draw(rt, load, nullptr), &px, &why)) {
         std::fprintf(stderr, "render: %s\n", why.c_str());
         return 1;
     }
@@ -331,17 +431,114 @@ int main(int argc, char** argv) {
             list.push_back({{"text", l.text}, {"x0", l.x0}, {"y0", l.y0}, {"x1", l.x1}, {"y1", l.y1}});
         labels[p.id] = std::move(list);
     }
-    const json report = {{"width", W}, {"height", H}, {"step", step}, {"frames", frames}, {"layout", layout},
-                         {"tabs", tabs}, {"programs", progs}, {"scenes", scenes}, {"labels", labels}};
-    const std::string rtext = report.dump(1);
+    json report = {{"width", W}, {"height", H}, {"step", step}, {"frames", frames}, {"layout", layout},
+                   {"tabs", tabs}, {"programs", progs}, {"scenes", scenes}, {"labels", labels}};
+    // What the runtime drew from, as page.snapshot gives it to the browser's instrument page, whose copy of
+    // the runtime draws it in web/test/session_page_parity.spec.ts: the blueprint with its workspace
+    // piece, every panel's data from the panel source, the states, the cursor and the kept steps, each
+    // resource's version at the cursor, and the run with what the loading surfaces read.
+    auto snapshot_of = [&](caliper_host::BlueprintPanelSource& src, caliper_builder::StepHistory& h,
+                           caliper_builder::RunControl* run) {
+        caliper_builder::PageSnapshot snap;
+        snap.instrument = "mnist_parity";
+        snap.open_in_app = true;
+        snap.blueprint_version = "fixture";
+        snap.frame_version = "fixture";
+        snap.blueprint_text = blueprint::to_snapshot_text(s);
+        for (const blueprint::Program& p : s.programs)
+            if (p.piece && p.piece->from == blueprint::PieceFrom::workspace)
+                snap.pieces.push_back(caliper_builder::workspace_snapshot_piece(ws.string(), p.piece->name, p.piece->version));
+        caliper_builder::PageFrame frame;
+        for (const blueprint::Panel& p : s.panels) frame.panels.push_back(std::make_shared<const PanelData>(src.resolve(s, p.id)));
+        for (const blueprint::StateVar& sv : s.states) {
+            blueprint::Reference ref;
+            ref.kind = blueprint::Reference::Kind::state;
+            ref.target = sv.id;
+            frame.states[sv.id] = values.value(ref);
+        }
+        frame.run = h.run();
+        frame.cursor = h.cursor();
+        frame.kept_steps = h.kept_steps();
+        for (caliper_builder::KeptResource& kr : h.kept_resources()) {
+            caliper_builder::SnapshotResource r;
+            r.at = h.resource_at(kr.key, std::numeric_limits<std::int64_t>::max());
+            r.kept = std::move(kr);
+            frame.resources.push_back(std::move(r));
+        }
+        if (run) {
+            frame.run_state = run->state();
+            frame.load_state = frame.run_state->state;
+        }
+        snap.frame = std::move(frame);
+        return json{{"id", "fixture"}, {"ok", true}, {"result", caliper_builder::page_snapshot_json(snap)}}.dump();
+    };
+    const std::string stext = snapshot_of(source, history, nullptr);
     std::string png;
     if (!write_file(out / "app" / "dashboard.rgba", px.data(), px.size()) ||
-        !write_file(out / "app" / "report.json", rtext.data(), rtext.size()) ||
+        !write_file(out / "app" / "snapshot.json", stext.data(), stext.size()) ||
         !caliper_host::export_encode_png(px.data(), std::uint32_t(W), std::uint32_t(H), &png) ||
         !write_file(out / "app" / "dashboard.png", png.data(), png.size())) {
         std::fprintf(stderr, "could not write into %s\n", (out / "app").string().c_str());
         return 1;
     }
     std::printf("dashboard drawn: %dx%d, %d frames, programs at step %lld\n", W, H, frames, (long long)step);
+
+    // The paused pictures (see the top), each with a fresh runtime and a fresh load.
+    rtp.reset();
+    PausedRun paused(step);
+    caliper_builder::StepHistory empty;
+    empty.configure(s);
+    for (const bool pending : {false, true}) {
+        const std::string name = pending ? "paused_cover" : "paused";
+        values.reset(s);
+        PausedSource psrc(source, "class_scores", step, pending);
+        caliper_builder::StepHistory& h = pending ? empty : history;
+        caliper_host::BlueprintRuntime r(c->textures());
+        caliper_host::ProjectLoading l;
+        r.set_scene_layer(canvas_layer(c.get()));
+        r.set_source(&psrc);
+        r.set_instruments(nullptr, &paused);
+        r.set_instrument_state(&values, &h);
+        r.set_blueprint(s);
+        // Frames until every program drew the recorded step (with no data at all: until the instrument is
+        // covered), then two more.
+        auto ready = [&] { return pending ? r.page_covered() : drawn() >= programs; };
+        int n = 0;
+        for (; n < 240 && !ready(); ++n)
+            if (!c->render(1, page_draw(r, l, &paused), &px, &why)) {
+                std::fprintf(stderr, "render: %s\n", why.c_str());
+                return 1;
+            }
+        if (!ready() || !c->render(2, page_draw(r, l, &paused), &px, &why)) {
+            std::fprintf(stderr, "%s: %s\n", name.c_str(), ready() ? why.c_str() : "not drawn in 240 frames");
+            return 1;
+        }
+        n += 2;
+        if (r.page_covered() != pending) {
+            std::fprintf(stderr, "%s: the instrument is %s\n", name.c_str(), pending ? "not covered" : "covered");
+            return 1;
+        }
+        json lay = json::array();
+        for (const auto& p : r.layout().panels)
+            lay.push_back({{"id", p.id}, {"path", p.path}, {"tab", p.tab}, {"control", p.control},
+                           {"rect", {{"x", p.rect.x}, {"y", p.rect.y}, {"w", p.rect.w}, {"h", p.rect.h}}}});
+        const auto status = caliper_host::ProjectLoading{}.run_status(paused.state().state, true);
+        report[name] = {{"frames", n}, {"layout", lay}, {"covered", r.page_covered()},
+                        {"status", status ? json(status->title + "  " + status->detail) : json()}};
+        const std::string ptext = snapshot_of(psrc, h, &paused);
+        if (!write_file(out / "app" / (name + ".rgba"), px.data(), px.size()) ||
+            !write_file(out / "app" / ("snapshot_" + name + ".json"), ptext.data(), ptext.size()) ||
+            !caliper_host::export_encode_png(px.data(), std::uint32_t(W), std::uint32_t(H), &png) ||
+            !write_file(out / "app" / (name + ".png"), png.data(), png.size())) {
+            std::fprintf(stderr, "could not write into %s\n", (out / "app").string().c_str());
+            return 1;
+        }
+        std::printf("%s drawn: %d frames, %s\n", name.c_str(), n, pending ? "covered" : "not covered");
+    }
+    const std::string rtext = report.dump(1);
+    if (!write_file(out / "app" / "report.json", rtext.data(), rtext.size())) {
+        std::fprintf(stderr, "could not write into %s\n", (out / "app").string().c_str());
+        return 1;
+    }
     return 0;
 }

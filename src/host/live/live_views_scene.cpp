@@ -25,6 +25,8 @@
 #elif defined(__APPLE__)
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
+#elif defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+#include "gfx/shaders/generated/programs_vulkan.h"
 #endif
 
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <optional>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace caliper_live_views {
 
@@ -108,6 +111,14 @@ bool open_layer(CaliperCore* core, const char* what, std::unique_ptr<caliper_gfx
         }
     }
     *notice = std::string(what) + " need the Metal renderer";
+#elif defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    (void)owned;
+    if (caliper_gfx::Backend* b = r ? r->gfx() : nullptr; b && std::strcmp(b->caps().backend, "vulkan") == 0) {
+        *out = b;
+        *programs = caliper_gfx::shaders::kVulkanPrograms;
+        return true;
+    }
+    *notice = std::string(what) + " need the graphics layer's Vulkan backend, which has not started";
 #else
     (void)r;
     (void)owned;

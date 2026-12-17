@@ -198,7 +198,7 @@ CaliperCore* caliper_core_create(const CaliperCoreDesc* desc) {
 #endif
             break;
         case CALIPER_RENDERER_VULKAN:
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && defined(CALIPER_HAVE_VULKAN))
             core->renderer = make_vulkan_renderer();
 #endif
             break;

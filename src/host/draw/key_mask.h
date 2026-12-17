@@ -41,6 +41,8 @@ public:
     ~KeyMasks();
     Space* ensure(const std::string& name, std::uint32_t capacity);
     const std::map<std::string, Space>& spaces() const { return spaces_; }
+    // A suspended frame can still change its private GPU mask before it publishes.
+    const std::map<std::string, Space>& published_spaces() const { return frame_active_ ? saved_spaces_ : spaces_; }
     std::shared_ptr<const caliper_pick::MaskSnapshot> snapshot(const std::string& name);
     void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq,
                 bool mirror_hover = true, bool mirror_selection = true);

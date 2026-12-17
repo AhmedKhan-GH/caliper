@@ -2,7 +2,9 @@
 // textures, the drawing of each primitive and the runtime that lays a blueprint
 // out and keeps its panels' data.
 #include "blueprint_runtime/blueprint_runtime.h"
+#ifndef __EMSCRIPTEN__
 #include "blueprint_runtime/stroke_evidence.h"
+#endif
 #include "audio/audio_gate.h"
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
@@ -17,14 +19,10 @@
 #include "scene/label_layout.h"   // fit_with_ellipsis
 #include "draw/draw_host.h"
 #include "pages/load_frame.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
-
-#if defined(__APPLE__)
-#include "gfx/metal_backend.h"
-#include "gfx/shaders/generated/programs_metal.h"
-#endif
 
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -608,7 +606,13 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
     rd.width = rv.width;
     rd.height = rv.height;
     rd.fields.reserve(kr.fields.size());
-    for (const caliper_builder::ResourceField& rf : kr.fields) rd.fields.push_back(rf.name);
+    rd.field_components.reserve(kr.fields.size());
+    for (const caliper_builder::ResourceField& rf : kr.fields) {
+        rd.fields.push_back(rf.name);
+        const ResourceFieldShape shape = resource_field_shape(rf.type);
+        const std::uint64_t end = std::uint64_t(rf.offset) + std::uint64_t(shape.components) * 4;
+        rd.field_components.push_back(end <= rv.stride ? shape.components : 0);
+    }
 
     rd.values = nlohmann::json::array();
     if (!rv.bytes || rv.stride == 0) return rd;
@@ -631,11 +635,10 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
                 for (std::uint32_t w = 0; w + 4 <= stride; w += 4)
                     read_resource_scalar(bytes.data() + at + w, 'f', elem);
             } else {
-                for (const caliper_builder::ResourceField& rf : kr.fields) {
+                for (std::size_t field = 0; field < kr.fields.size(); ++field) {
+                    const caliper_builder::ResourceField& rf = kr.fields[field];
                     const ResourceFieldShape shape = resource_field_shape(rf.type);
-                    const std::uint64_t end = std::uint64_t(rf.offset) + std::uint64_t(shape.components) * 4;
-                    if (shape.components == 0 || end > stride) continue;
-                    for (std::uint32_t c = 0; c < shape.components; ++c)
+                    for (std::uint32_t c = 0; c < rd.field_components[field]; ++c)
                         read_resource_scalar(bytes.data() + at + rf.offset + 4 * c, shape.kind, elem);
                 }
             }
@@ -786,6 +789,24 @@ nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder:
         if (f == "step") return cur.step;
     }
     return values ? values->value(r) : r.fallback;
+}
+
+caliper_draw::DrawHost::Evaluate draw_param_values(const caliper_builder::ValueStore* values,
+                                                 const caliper_builder::StepHistorySource* history) {
+    if (!values) return {};
+#ifdef __EMSCRIPTEN__
+    return [values, history](const blueprint::Reference& ref) -> nlohmann::json {
+        if (history && ref.kind == blueprint::Reference::Kind::state && ref.target == blueprint::kCursorState) {
+            // Cursor bindings select the same frame as caliper_view and the resources.
+            if (!ref.field || *ref.field == "step") return history->frame_cursor().step;
+            if (*ref.field == "live") return history->frame_cursor().live;
+        }
+        return values->value(ref);
+    };
+#else
+    (void)history;
+    return [values](const blueprint::Reference& ref) { return values->value(ref); };
+#endif
 }
 
 caliper_ui::UiRawDType map_builder_dtype(caliper_builder::DType dt) {
@@ -1013,7 +1034,15 @@ caliper_ui::UiFrameInput build_ui_frame_input(
             it == input.resources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
             it == input.resources.end() ? std::nullopt : std::optional<std::int64_t>(it->second.step)});
     }
-    if (const auto gate = caliper::source_gate(input.bound_sources); gate.step) input.step = gate.step;
+    std::optional<std::int64_t> held_step;
+#ifdef __EMSCRIPTEN__
+    // A newer evaluation reply stays ready at a held cursor but supplies no draw step.
+    if (!input.cursor.live) {
+        held_step = input.cursor.step;
+        input.step = held_step;
+    }
+#endif
+    if (const auto gate = caliper::source_gate(input.bound_sources, held_step); gate.step) input.step = gate.step;
     for (const auto& [slot, raw] : ui_data.raw_sources)
         input.source_revision ^= raw.serial + 0x9e3779b97f4a7c15ull + (input.source_revision << 6) + (input.source_revision >> 2);
     input.series = ui_data.series;
@@ -1700,7 +1729,11 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         panel_run_stage = to_panel_run_stage(*view.progress);
     ViewLoading::PanelScope panel_scope(panel_run_stage ? &*panel_run_stage : nullptr);
 
-    if (view.data.state.kind == PanelStateKind::waiting) {
+    if (const auto* surface = state == PanelStateKind::offline ? LoadingRun::instead() : nullptr) {
+        caliper_ui::draw_load_surface(f.content.Min, f.content.Max, *surface, to_ui_look(L));
+        return f;
+    }
+    if (state == PanelStateKind::waiting) {
         const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
         return f;
@@ -1939,7 +1972,7 @@ std::string current_program_workspace() {
 // The cursor of the step history for the programs, before a panel draws them.
 void give_program_cursor(ProgramHost& p, const caliper_builder::StepHistorySource* history) {
     if (!history) return;
-    const caliper_builder::CursorState c = history->cursor();
+    const caliper_builder::CursorState c = history->frame_cursor();
     if (c.step != p.last_step && !c.live) ++p.moves;
     p.last_step = c.step;
     p.host.set_cursor({c.step, c.latest, c.live, p.moves});
@@ -2655,6 +2688,65 @@ struct BlueprintRuntime::UiPanelStates {
     // The run state of this frame: the words of run.state, or none when no script is attached.
     std::optional<std::string> run_state;
     bool live = false;
+#ifdef __EMSCRIPTEN__
+    // A scene can borrow this address from scene.begin until scene.finish on a later tick.
+    struct SliceFeed final : caliper_draw::DrawFeed {
+        explicit SliceFeed(caliper_draw::DrawFeed& feed) : live(feed) {}
+        caliper_draw::DrawFeed& live;
+        std::shared_ptr<caliper_draw::DrawFeed> pinned;
+
+        caliper_draw::DrawFeed& current() const { return pinned ? *pinned : live; }
+        std::uint64_t revision() const override { return current().revision(); }
+        std::vector<caliper_draw::PanelProgram> programs() const override { return current().programs(); }
+        std::vector<caliper::BoundSource> sources() const override { return current().sources(); }
+        caliper_draw::DrawChecks checks() const override { return current().checks(); }
+        std::shared_ptr<caliper_draw::DrawFeed> snapshot() const override {
+            return pinned ? pinned : live.snapshot();
+        }
+        void frame(caliper_draw::DrawRuntime& runtime, caliper_draw::FrameInputs* inputs) override {
+            current().frame(runtime, inputs);
+        }
+        void status(const caliper_draw::DrawRuntime& runtime) override {
+            if (!pinned || revision() == live.revision()) live.status(runtime);
+        }
+    };
+
+    struct SliceFeeds {
+        bool pinned = false;
+        std::map<std::string, std::unique_ptr<SliceFeed>> feeds;
+        std::map<std::string, std::vector<caliper::BoundSource>> borrowed_sources;
+
+        SliceFeed* feed(const std::string& id, caliper_draw::DrawHost& host) {
+            auto& view = feeds[id];
+            if (!view) {
+                view = std::make_unique<SliceFeed>(*host.feed(id));
+                if (pinned) view->pinned = std::make_shared<caliper_draw::RetainedDrawFeed>();
+            }
+            return view.get();
+        }
+
+        void pin(const blueprint::Blueprint& shown, caliper_draw::DrawHost& host,
+                 BlueprintPanelSource* source) {
+            if (pinned) return;
+            for (const auto& panel : shown.panels) {
+                if (panel.primitive != blueprint::Primitive::scene) continue;
+                feed(panel.id, host);
+                if (source) borrowed_sources.emplace(panel.id, source->resolve(shown, panel.id).sources);
+            }
+            for (auto& entry : feeds) entry.second->pinned = entry.second->live.snapshot();
+            pinned = true;
+        }
+
+        void unpin() {
+            if (!pinned) return;
+            for (auto& entry : feeds) entry.second->pinned.reset();
+            borrowed_sources.clear();
+            pinned = false;
+        }
+    };
+    caliper_live_views::UiSceneHost::PanelSceneResolver resolve_borrowed_scene;
+    std::map<std::string, SliceFeeds> slice_feeds;
+#endif
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_live_views::UiSceneHost>> piece_scenes;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
@@ -2668,11 +2760,14 @@ struct BlueprintRuntime::UiPanelStates {
     std::vector<UiPanelPickWrite> pending_picks;
     std::vector<caliper_ui::UiCursorWrite> pending_cursor_writes;
     std::vector<UiPanelCommand> pending_commands;
+#ifndef __EMSCRIPTEN__
     std::optional<stroke::Controller> stroke;
     bool checked_stroke = false;
     std::string stroke_attachment;
+#endif
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
-    std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
+    using CommandRefusal = std::pair<std::string, caliper_builder::Error>;
+    std::map<std::string, CommandRefusal> command_refusals;  // by panel id (note_command_result)
     std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
     std::string command_notice_run;                      // the run they were refused in
     std::string last_interacted_ui_panel;
@@ -2741,21 +2836,64 @@ struct BlueprintRuntime::UiPanelStates {
     caliper_live_views::UiSceneHost& provider(const std::string& panel) {
         if (!live) return scene_host;
         auto& scene = piece_scenes[panel];
-        if (!scene) scene = scene_host.make_piece_host();
+        if (!scene) {
+            scene = scene_host.make_piece_host();
+#ifdef __EMSCRIPTEN__
+            auto& feeds = slice_feeds[panel];
+            scene->set_draw_feed_resolver([this, &feeds](const std::string& id) {
+                return feeds.feed(id, active_program_host().host);
+            });
+            scene->set_panel_scene_resolver([this, &feeds](const std::string& id) {
+                auto borrowed = resolve_borrowed_scene(id);
+                borrowed.feed = feeds.feed(id, active_program_host().host);
+                if (feeds.pinned) {
+                    const auto it = feeds.borrowed_sources.find(id);
+                    borrowed.sources = it == feeds.borrowed_sources.end()
+                        ? std::vector<caliper::BoundSource>{} : it->second;
+                }
+                return borrowed;
+            });
+#endif
+        }
         return *scene;
+    }
+
+#ifndef __EMSCRIPTEN__
+    const stroke::Controller* combined_stroke() const {
+        return stroke && stroke->bindings.combined ? &*stroke : nullptr;
+    }
+#endif
+
+    std::optional<CommandRefusal> command_refusal(const std::string& panel) const {
+        const auto saved = command_refusals.find(panel);
+#ifndef __EMSCRIPTEN__
+        if (const auto* pen = combined_stroke(); pen && panel == pen->bindings.pad) {
+            // The watch owns run.eval until a new edit or route recovery clears its problem.
+            if (!pen->problem().empty())
+                return CommandRefusal{"run.eval", {caliper_codes::kProgramResourcesUnavailable, pen->problem(), panel}};
+            if (saved != command_refusals.end() && saved->second.first == "run.eval") return std::nullopt;
+        }
+#endif
+        if (saved == command_refusals.end()) return std::nullopt;
+        return saved->second;
     }
 
     void retire_live() {
         if (!live) return;
+#ifndef __EMSCRIPTEN__
         if (stroke) {
-            command_notices.erase(stroke->bindings.pad);
-            command_notices.erase(stroke->bindings.evidence);
+            command_refusals.erase(stroke->bindings.pad);
+            command_refusals.erase(stroke->bindings.evidence);
         }
         stroke.reset();
         checked_stroke = false;
+#endif
         // Revoke renderer loans before any source, evaluator or view goes away.
         hosts.clear();
         piece_scenes.clear();
+#ifdef __EMSCRIPTEN__
+        slice_feeds.clear();
+#endif
         outputs.clear();
         last_hovered.clear();
         key_spaces.clear_stale_implicit_hovers([](const auto&) { return false; });
@@ -2781,13 +2919,17 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures, bool live_pieces
     ui_states_->scene_host.set_draw_feed_resolver([this](const std::string& panel_id) {
         return ui_states_->active_program_host().host.feed(panel_id);
     });
-    ui_states_->scene_host.set_panel_scene_resolver(
+    auto resolve_borrowed_scene =
         [this](const std::string& scene_panel_id) -> caliper_live_views::UiSceneHost::BorrowedScene {
             auto* view = scene_view_of(scene_panel_id);
             const auto& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
             const auto data = source_ ? source_->resolve(shown, scene_panel_id) : caliper_builder::PanelData{};
             return {view, ui_states_->active_program_host().host.feed(scene_panel_id), data.sources};
-        });
+        };
+#ifdef __EMSCRIPTEN__
+    ui_states_->resolve_borrowed_scene = resolve_borrowed_scene;
+#endif
+    ui_states_->scene_host.set_panel_scene_resolver(std::move(resolve_borrowed_scene));
     ui_states_->scene_host.set_live_scene_resolver(
         [this](const std::string& live_name) -> caliper_live_views::SceneView* {
             CaliperCore* core = core_ ? core_() : nullptr;
@@ -2883,14 +3025,22 @@ std::uint64_t BlueprintRuntime::picks_version() const {
     return ui_states_ ? ui_states_->key_spaces.global_version : 0;
 }
 
-std::map<std::string, BlueprintRuntime::PickMaskStatus> BlueprintRuntime::pick_mask_status() const {
+std::map<std::string, BlueprintRuntime::PickMaskStatus> BlueprintRuntime::pick_mask_status(std::string_view panel_id) const {
     std::map<std::string, PickMaskStatus> out;
 #if defined(CALIPER_HAVE_DRAW)
-    if (ui_states_)
-        if (const auto* masks = ui_states_->scene_host.key_masks())
-            for (const auto& [name, mask] : masks->spaces())
-                out[name] = {mask.version, mask.snapshot->version, mask.snapshot->count,
-                             mask.convergence_frames, mask.readback_us, mask.region_gpu_ms};
+    if (!ui_states_) return out;
+    const auto* host = &ui_states_->scene_host;
+    if (ui_states_->live && !panel_id.empty()) {
+        const auto piece = ui_states_->piece_scenes.find(std::string(panel_id));
+        if (piece == ui_states_->piece_scenes.end()) return out;
+        host = piece->second.get();
+    }
+    if (const auto* masks = host->key_masks())
+        for (const auto& [name, mask] : masks->published_spaces())
+            out[name] = {mask.version, mask.snapshot->version, mask.snapshot->count,
+                         mask.convergence_frames, mask.readback_us, mask.region_gpu_ms, mask.selection_version};
+#else
+    (void)panel_id;
 #endif
     return out;
 }
@@ -2949,16 +3099,16 @@ void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values,
     values_ = values;
     if (history_ != history) {
         bound_evaluations_.values.clear();
+#ifndef __EMSCRIPTEN__
         if (ui_states_->stroke) ui_states_->retire_live();
+#endif
     }
     history_ = history;
     ProgramHost& ph = ui_states_->active_program_host();
     if ((values || history) && !ui_states_->isolated_host) ph.state_owner = this;
     // The programs' params follow their references, and their resources come from the history.
     caliper_draw::DrawHost& programs = ph.host;
-    programs.set_evaluate(values ? caliper_draw::DrawHost::Evaluate(
-                                       [values](const blueprint::Reference& r) { return values->value(r); })
-                                 : nullptr);
+    programs.set_evaluate(draw_param_values(values, history));
     programs.set_resources(
         history ? caliper_draw::DrawHost::Resources(
                       [history, held = std::make_shared<std::shared_ptr<const std::vector<std::uint8_t>>>()](
@@ -3317,7 +3467,7 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->pending_cursor_writes.clear();
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
-    ui_states_->command_notices.clear();
+    ui_states_->command_refusals.clear();
     ui_states_->drawn_notices.clear();
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
@@ -3466,6 +3616,24 @@ void BlueprintRuntime::sync_scope() {
     phases_.clear();
     page_open_ = false;
     scope_ = now;
+}
+
+void BlueprintRuntime::reset_data_scope() {
+    ++instrument_;
+    sync_scope();
+    // The piece hosts return their borrowed views before the owned views release GPU resources.
+    ui_states_->scene_host.reset();
+    scenes_->entities.clear();
+    scenes_->by_panel.clear();
+    ui_states_->last_draw_links = {};
+
+    ProgramHost& programs = ui_states_->active_program_host();
+    programs.host.reconcile(blueprint::Blueprint{});
+    if (blueprint_) programs.host.reconcile(*blueprint_);
+    programs.seen_picks.clear();
+    programs.picked.clear();
+    programs.host.set_selection({});
+    set_instrument_state(values_, history_);
 }
 
 void BlueprintRuntime::note_panel(const std::string& panel_id, PanelAnswer answer) {
@@ -3659,6 +3827,22 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
 
 std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
 
+#ifndef __EMSCRIPTEN__
+stroke::Controller* BlueprintRuntime::stroke_controller() {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const stroke::Controller* BlueprintRuntime::stroke_controller() const {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const caliper_ui::UiFrameInput* BlueprintRuntime::stroke_frame(const std::string& id) const {
+    const auto* pen = stroke_controller();
+    const auto* host = ui_panel_host(id);
+    if (!pen || !host || !pen->bindings.programs.count(id)) return nullptr;
+    return caliper_ui::UiLivePanel::linked_frame(*host, ImGui::GetFrameCount());
+}
+
 const stroke::Controller* BlueprintRuntime::stroke_owner(const caliper_builder::CommandInvocation& poll) const {
     // The page checks receipts before draw() retires a changed run or attachment.
     if (!ui_states_->stroke || !blueprint_ || blueprint_->evaluation_owner != poll.evaluation_owner ||
@@ -3667,19 +3851,35 @@ const stroke::Controller* BlueprintRuntime::stroke_owner(const caliper_builder::
         (run_ ? run_->control_session() : std::string{}) != poll.evaluation_attachment) return nullptr;
     return &*ui_states_->stroke;
 }
+#endif
 
 void BlueprintRuntime::note_command_result(const std::string& panel_id, const std::string& command,
                                            const caliper_builder::CommandResult& result, std::uint64_t generation) {
     if (generation != ui_states_->blueprint_gen) return;
     if (result.ok) {
-        ui_states_->command_notices.erase(panel_id);
+        ui_states_->command_refusals.erase(panel_id);
         return;
     }
     if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
-    ui_states_->command_notices[panel_id] = PanelState{
-        PanelStateKind::error, command + " was refused",
-        result.error.message.empty() ? result.error.code : result.error.message};
+    ui_states_->command_refusals[panel_id] = {command, result.error};
     ui_states_->command_notice_run = history_ ? history_->run() : std::string();
+}
+
+std::map<std::string, std::pair<std::string, caliper_builder::Error>> BlueprintRuntime::command_refusals() const {
+    auto refusals = ui_states_->command_refusals;
+    // A snapshot can precede the draw that retires a changed run or attachment.
+    if (!refusals.empty() && history_ && history_->run() != ui_states_->command_notice_run) refusals.clear();
+#ifndef __EMSCRIPTEN__
+    if (const auto* pen = ui_states_->combined_stroke()) {
+        const auto& panel = pen->bindings.pad;
+        const auto attachment = run_ ? run_->control_session() : std::string{};
+        const bool current = scope_ && *scope_ == current_scope() && ui_states_->stroke_attachment == attachment;
+        auto refusal = current ? ui_states_->command_refusal(panel) : std::nullopt;
+        if (refusal) refusals[panel] = std::move(*refusal);
+        else refusals.erase(panel);
+    }
+#endif
+    return refusals;
 }
 
 std::vector<BlueprintRuntime::ForeignPieceApproval> BlueprintRuntime::take_foreign_piece_approvals() {
@@ -3871,8 +4071,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
-    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
-        ui_states_->command_notices.clear();
+    if (!ui_states_->command_refusals.empty() && history_ && history_->run() != ui_states_->command_notice_run) {
+        ui_states_->command_refusals.clear();
+    }
     ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
@@ -3934,8 +4135,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         tick_transport(instruments, ImGui::GetIO().DeltaTime);
     }
     give_program_cursor(ui_states_->active_program_host(), history_);
-    const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
+    const auto root = layout_override_ ? *layout_override_ : caliper_builder::effective_layout(shown);
     if (!root) {
+        if (layout_override_) layout_ = {};
         open_page();   // no data panel draws
         dl->AddRectFilled(area.Min, area.Max, L.ground);
         if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.title.value_or("")}, area, L);
@@ -3983,6 +4185,18 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+#ifdef __EMSCRIPTEN__
+    const std::size_t browser_panels = ui_states_->live ? std::count_if(layout_.panels.begin(), layout_.panels.end(),
+        [&](const BlueprintLayoutPanel& lp) {
+            if (!is_ui_panel(lp) || lp.rect.w < 1.0f || lp.rect.h < 1.0f) return false;
+            const auto host = ui_states_->hosts.find(lp.id);
+            if (host != ui_states_->hosts.end() && host->second && host->second->stopped()) return false;
+            return std::any_of(shown.programs.begin(), shown.programs.end(), [&](const blueprint::Program& program) {
+                return program.piece && program.panel == lp.id;
+            });
+        }) : 0;
+#endif
+
     auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
         auto is_live = [&](const std::string& binding) -> bool {
             const std::string src_id = binding.substr(0, binding.find('.'));
@@ -4001,6 +4215,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+#ifndef __EMSCRIPTEN__
     if (ui_states_->stroke && (blueprint_preview_ || !previews_.empty() ||
         ui_states_->stroke_attachment != (run_ ? run_->control_session() : std::string{})))
         ui_states_->retire_live();
@@ -4021,6 +4236,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     stroke::Controller::Placements placements;
     stroke::Controller* pen = nullptr;
     bool pad_last = false;
+#endif
 
     caliper_ui::UiLiveFrameBudget live_display_budget;
     std::map<std::string, float> reserved_bands;
@@ -4063,7 +4279,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return nullptr;
     };
     auto make_panel_ui_frame_input = [&](const std::string& panel_id, const blueprint::Program& prog,
-                                         const ResolvedUiProgram& resolved, const ImRect& content, bool panel_preview,
+                                         const ResolvedUiProgram& resolved, const ImRect& content, bool viewer_only,
                                          const PreparedUi& ui_data, bool title_strip) {
         std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
         std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
@@ -4072,7 +4288,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const auto* hovered = resolve_panel_legacy_hover(panel_id, prior_implicit_hovers);
         auto input = build_ui_frame_input(
             shown, panel_id, prog, resolved, content, ui_states_->frame_counter,
-            /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
+            viewer_only, values_, history_, ui_data, hovered,
             &read_key_spaces, ui_states_->key_spaces.global_version,
             ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
             &prior_implicit_hovers);
@@ -4080,18 +4296,27 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         input.run_state = ui_states_->run_state;
         input.run = displayed_run;
         input.held_mark_in_chrome = title_strip;
+#ifdef __EMSCRIPTEN__
+        input.snapshot_pending = ui_states_->live && source_ && source_->frame_held();
+        input.browser_panels = browser_panels;
+        if (ui_states_->live && browser_audio_.read) input.audio = browser_audio_.read(panel_id);
+#else
         // Both kick and draw must see the same pinned pair, including on first load.
         if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)
             pen->prepare(input, false, values_);
+#endif
         return input;
     };
     auto apply_panel_output = [&](const std::string& panel_id, const std::string& program_id,
-                                  const PreparedUi& ui_data, const caliper_ui::UiFrameInput& input,
-                                  caliper_ui::UiPanelDrawOutput& out, bool* out_changed, bool* out_cursor_changed) {
+                                  [[maybe_unused]] const PreparedUi& ui_data, const caliper_ui::UiFrameInput& input,
+                                  caliper_ui::UiPanelDrawOutput& out, bool panel_preview,
+                                  bool* out_changed, bool* out_cursor_changed) {
         const bool live = ui_states_->live;
         const bool accepted = out.error.ok() && (!live || out.published);
         if (live && out.published) {
+#ifndef __EMSCRIPTEN__
             ui_states_->provider(panel_id).merge_key_masks(&ui_states_->key_spaces.snapshots);
+#endif
             const auto& host = ui_states_->hosts.at(panel_id);
             if (caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) != &host->piece_input()) {
                 // A held answer cannot put back a hover that the display already retired.
@@ -4101,7 +4326,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 out.hover_pick.reset();
             }
         }
-        if (!input.viewer_only && accepted) {
+        if (!panel_preview && accepted) {
             if (values_ != nullptr) {
                 if (apply_ui_state_writes(&shown, out.state_writes, values_, events_) && out_changed)
                     *out_changed = true;
@@ -4157,6 +4382,23 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
             }
             if (caliper_audio::enabled() && !out.audio_actions.empty()) {
+#ifdef __EMSCRIPTEN__
+                if (live && browser_audio_.submit && !out.error_card && !out.partial_frame) {
+                    const auto step = browser_audio_.submit(panel_id, out.audio_actions);
+                    if (step && history_) {
+                        auto cursor = history_->cursor();
+                        if (cursor.live || cursor.playing) {
+                            cursor.live = cursor.playing = false;
+                            cursor.step = *step;
+                            const auto after = history_->set_cursor(cursor);
+                            if (values_) values_->set_cursor(after);
+                            give_program_cursor(ui_states_->active_program_host(), history_);
+                            if (out_changed) *out_changed = true;
+                            if (out_cursor_changed) *out_cursor_changed = true;
+                        }
+                    }
+                }
+#else
                 auto resolve_audio_slot = [&](const std::string& requested) -> std::string {
                     if (!requested.empty()) return requested;
                     if (ui_states_->audio_sync.loaded.has_value() &&
@@ -4229,13 +4471,19 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         audio_engine_.seek(act.seconds);
                     }
                 }
+#endif
             }
         }
         // A scan can request evaluation before it publishes its completed frame.
         if (!input.viewer_only && out.error.ok()) {
-            for (const auto& cmd : out.commands)
-                if (cmd.name != "stroke.edit")
-                    ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, program_id, cmd});
+            for (const auto& cmd : out.commands) {
+#ifndef __EMSCRIPTEN__
+                if (cmd.name == "stroke.edit") continue;
+                if (cmd.name == "run.eval" && pen && pen->bindings.combined && pen->bindings.programs.count(panel_id))
+                    continue;
+#endif
+                ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, program_id, cmd});
+            }
         }
         if (accepted) {
             if (out.hover_pick.has_value())
@@ -4299,10 +4547,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         e.view.added = added;
         e.view.selection = &selection_;
         e.view.progress.reset();
+#ifndef __EMSCRIPTEN__
         const bool linked = pen && pen->bindings.programs.count(lp.id);
         // Evaluation slots are supplied below from a single complete selection.
         // The only independent input, the filter inset, is optional here.
         if (linked) e.view.data.state = {};
+#endif
         const UiPanelStates::SceneReviewEntry* scene_review = nullptr;
         if ((e.view.data.primitive == blueprint::Primitive::scene ||
              e.view.data.primitive == blueprint::Primitive::ui) &&
@@ -4402,10 +4652,13 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, pen, linked, &placements, &pad_last, &apply_panel_output,
+                e.view.ui = [this, &shown,
+#ifndef __EMSCRIPTEN__
+                             pen, linked, &placements, &pad_last,
+#endif
                              panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed, &live_display_budget,
-                             &ui_panel_cache_key, &make_panel_ui_frame_input](
+                             &ui_panel_cache_key, &make_panel_ui_frame_input, &apply_panel_output](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
@@ -4413,6 +4666,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     if (!prog) {
                         ui_states_->hosts.erase(panel_id);
                         ui_states_->piece_scenes.erase(panel_id);
+#ifdef __EMSCRIPTEN__
+                        ui_states_->slice_feeds.erase(panel_id);
+#endif
                         ui_states_->outputs.erase(panel_id);
                         ui_states_->cache.erase(panel_id);
                         return false;
@@ -4425,6 +4681,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     }
                     std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
                     const bool live = ui_states_->live;
+                    bool viewer_only = panel_preview;
+#ifdef __EMSCRIPTEN__
+                    viewer_only = viewer_only || live;
+#endif
                     if (!live && !ce.resolved.foreign_review && ce.resolved.refusal.ok() && !ViewLoading::prepare_piece(!host))
                         return true;
                     using Panel = caliper_ui::UiPanelHost;
@@ -4432,11 +4692,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     auto& provider = ui_states_->provider(panel_id);
                     const float fb_scale =
                         ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+#ifdef __EMSCRIPTEN__
+                    if (!host->frame_suspended())
+#endif
                     provider.set_pixel_scale(fb_scale);
                     host->set_scene_provider(&provider);
                     if (ce.resolved.foreign_review.has_value()) {
                         caliper_ui::UiForeignReviewInfo info = *ce.resolved.foreign_review;
-                        info.allow_approve = !panel_preview;
+                        info.allow_approve = !viewer_only;
                         host->set_foreign_review(std::move(info));
                     } else if (!ce.resolved.refusal.ok()) {
                         host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
@@ -4445,8 +4708,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
+#ifdef __EMSCRIPTEN__
+                    // A GPU copy can finish between slices. Collect it for the next draw
+                    // before the script reads its input, never after it publishes.
+                    if (live && !host->stopped() && !host->frame_suspended())
+                        provider.merge_key_masks(&ui_states_->key_spaces.snapshots);
+#endif
                     auto input = make_panel_ui_frame_input(
-                        panel_id, *prog, ce.resolved, content, panel_preview, ui_data, title_strip);
+                        panel_id, *prog, ce.resolved, content, viewer_only, ui_data, title_strip);
 
                     if (caliper_audio::enabled()) {
                         if (!panel_preview &&
@@ -4488,12 +4757,27 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     if (!live) provider.set_key_spaces(&input.key_spaces);
                     std::unique_ptr<caliper_builder::ValueStore> preview_values;
                     std::unique_ptr<caliper_builder::StepHistorySource> preview_history;
+                    ProgramHost& ph = ui_states_->active_program_host();
+                    struct PreviewHooks {
+                        caliper_live_views::UiSceneHost* provider;
+                        caliper_draw::DrawHost& host;
+                        caliper_draw::DrawHost::Evaluate evaluate;
+                        void clear() {
+                            if (!provider) return;
+                            provider->set_pre_render_writes_ex_hook(nullptr);
+                            provider->set_pre_render_writes_hook(nullptr);
+                            provider->set_before_draw_hook(nullptr);
+                            host.set_evaluate(std::move(evaluate));
+                            provider = nullptr;
+                        }
+                        ~PreviewHooks() { clear(); }
+                    } preview_hooks{&provider, ph.host, draw_param_values(values_, history_)};
                     provider.set_before_draw_hook([this, panel_id, &preview_values, &preview_history]() {
                         ProgramHost& ph = ui_states_->active_program_host();
                         give_program_cursor(ph, preview_history ? preview_history.get() : history_);
                         sync_program_pick(ph, panel_id, preview_values ? preview_values.get() : values_);
                     });
-                    if (!input.viewer_only) {
+                    if (!panel_preview) {
                         provider.set_pre_render_writes_ex_hook(
                             [this, &shown, panel_id, &preview_values, &preview_history,
                              stamped_sources = caliper::source_gate(input.bound_sources).step.has_value()](
@@ -4513,9 +4797,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         preview_spaces.apply_pick_write(panel_id, pw, &cleared_panels);
                                         apply_ui_pick_write(ph, panel_id, pw, preview_values.get(), nullptr, cleared_panels, &shown);
                                     }
-                                    ph.host.set_evaluate([values = preview_values.get()](const blueprint::Reference& r) {
-                                        return values->value(r);
-                                    });
+                                    ph.host.set_evaluate(draw_param_values(preview_values.get(), preview_history.get()));
                                 }
                                 // Stamped UI data belongs to the input cursor. Commit its cursor write
                                 // after this whole frame, or the scene would advance before the labels.
@@ -4529,6 +4811,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 
                     give_program_cursor(ui_states_->active_program_host(), history_);
                     caliper_ui::UiPanelDrawOutput out;
+#ifndef __EMSCRIPTEN__
                     if (linked && pen->bindings.programs.at(panel_id) == prog->id) {
                         auto& place = placements[panel_id];
                         place.current = pen->current;
@@ -4551,17 +4834,28 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         out = caliper_ui::UiLivePanel::draw_linked(*host, content.Min, content.Max,
                                                                   input, to_ui_look(look), place, &live_display_budget);
                         if (!out.error.ok()) pen->fail(panel_id);
-                    } else {
+                    } else
+#endif
+                    {
                         out = host->draw(content.Min, content.Max, input, to_ui_look(look), false,
                                          live ? &live_display_budget : nullptr);
                     }
+#ifdef __EMSCRIPTEN__
+                    if (live) {
+                        auto& feeds = ui_states_->slice_feeds.at(panel_id);
+                        if (host->frame_suspended()) {
+                            if (!feeds.pinned) {
+                                for (const auto& panel : shown.panels)
+                                    sync_program_pick(ph, panel.id, preview_values ? preview_values.get() : values_);
+                                feeds.pin(shown, ph.host, source_);
+                            }
+                        } else {
+                            feeds.unpin();
+                        }
+                    }
+#endif
                     if (!live) provider.set_key_spaces(nullptr);
-                    provider.set_pre_render_writes_ex_hook(nullptr);
-                    provider.set_pre_render_writes_hook(nullptr);
-                    provider.set_before_draw_hook(nullptr);
-                    ProgramHost& ph = ui_states_->active_program_host();
-                    ph.host.set_evaluate(values_ ? caliper_draw::DrawHost::Evaluate(
-                        [values = values_](const blueprint::Reference& r) { return values->value(r); }) : nullptr);
+                    preview_hooks.clear();
                     give_program_cursor(ph, history_);
                     if (preview_values) {
                         for (const auto& panel : shown.panels) sync_program_pick(ph, panel.id, values_);
@@ -4574,12 +4868,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                     ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
                             }
                         }
-                        if (out.foreign_approved && !panel_preview && !ce.resolved.piece_hash_hex.empty()) {
+                        if (out.foreign_approved && !viewer_only && !ce.resolved.piece_hash_hex.empty()) {
                             ui_states_->pending_foreign_approvals.push_back(
                                 ForeignPieceApproval{blueprint::program_target(*prog), ce.resolved.piece_hash_hex});
                         }
                     }
-                    apply_panel_output(panel_id, prog->id, ui_data, input, out,
+                    apply_panel_output(panel_id, prog->id, ui_data, input, out, panel_preview,
                                        out_changed, out_cursor_changed);
                     ui_states_->outputs[panel_id] = std::move(out);
                     return true;
@@ -4606,8 +4900,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             // The panel's draw reports its answer to the stored state: a wait without a frame, a kept
             // frame while newer data is pending, or else a complete frame or an explicit state.
             const ViewLoading::Reports reported = ViewLoading::reports();
-            const auto refused = ui_states_->command_notices.find(lp.id);
-            e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
+            e.view.command_notice = {};
+            if (const auto refusal = ui_states_->command_refusal(lp.id)) {
+                const auto& [command, error] = *refusal;
+                e.view.command_notice = {PanelStateKind::error, command + " was refused",
+                                         error.message.empty() ? error.code : error.message};
+            }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             ui_states_->drawn_notices[lp.id] = f.notice;
             // The held mark takes the strip's info place only while the strip shows no notice.
@@ -4626,6 +4924,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             if (scene_review && !ui_already_reviewing && f.content.GetWidth() >= 8.0f && f.content.GetHeight() >= 8.0f) {
                 caliper_ui::UiForeignReviewInfo info = scene_review->info;
                 info.allow_approve = !e.view.preview;
+#ifdef __EMSCRIPTEN__
+                if (ui_states_->live) info.allow_approve = false;
+#endif
                 std::vector<caliper_ui::UiWidgetRect> review_widgets;
                 const bool approved = caliper_ui::draw_ui_foreign_review_card(
                     f.content.Min, f.content.Max, info, to_ui_look(L), &review_widgets);
@@ -4635,14 +4936,16 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                             ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
                     }
                 }
-                if (approved && !e.view.preview && !scene_review->sha256.empty()) {
+                if (approved && info.allow_approve && !scene_review->sha256.empty()) {
                     ui_states_->pending_foreign_approvals.push_back(
                         ForeignPieceApproval{scene_review->target, scene_review->sha256});
                 }
             }
             const ViewLoading::Reports now = ViewLoading::reports();
+#ifndef __EMSCRIPTEN__
             const auto placement = placements.find(lp.id);
             if (placement == placements.end() || !placement->second.active())
+#endif
                 note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
                                   now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
@@ -4763,6 +5066,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
     }
 
+#ifndef __EMSCRIPTEN__
     if (ui_states_->stroke) {
         pen = &*ui_states_->stroke;
         const auto stopped = [&](const auto& id) {
@@ -4776,6 +5080,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 if (host && pen->bindings.programs.count(id)) caliper_ui::UiLivePanel::cancel_actions(*host);
         }
     }
+#endif
 
     std::vector<std::size_t> ui_indices;
     for (std::size_t i = 0; i < layout_.panels.size(); ++i) {
@@ -4783,20 +5088,28 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     }
     const auto panel_has_queued_action = [&](std::size_t idx) {
         const auto* host = ui_panel_host(layout_.panels[idx].id);
-        return host && !host->busy() && host->piece_input().has_queued_action_batch();
+        if (!host) return false;
+#ifdef __EMSCRIPTEN__
+        if (host->frame_suspended()) return false;
+#else
+        if (host->busy()) return false;
+#endif
+        return host->piece_input().has_queued_action_batch();
     };
+#ifndef __EMSCRIPTEN__
     const auto panel_has_ready_or_queued = [&](std::size_t idx) {
         const auto* host = ui_panel_host(layout_.panels[idx].id);
         return host &&
                (host->has_ready_live_frame() || (!host->busy() && host->piece_input().has_queued_action_batch()));
     };
+#endif
     const bool mouse_moved = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f;
 
     // Prioritize whichever UI panel owns the active drag, popup, wheel, keyboard input,
     // hovered pointer, or idle queued action batch so bidirectional UI-to-UI state/pick/cursor
     // links always propagate on the same frame.
     std::string priority_ui_panel;
-    bool priority_has_active_input = false;
+    [[maybe_unused]] bool priority_has_active_input = false;
     if (holding_ui_panel) {
         priority_ui_panel = ui_states_->last_interacted_ui_panel;
         priority_has_active_input = !priority_ui_panel.empty();
@@ -4849,6 +5162,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             }
         }
     }
+#ifndef __EMSCRIPTEN__
     const bool has_priority_input = !priority_ui_panel.empty() && priority_has_active_input;
     const bool defer_first_kick = has_priority_input || host_pending_ui_input;
     if (ui_states_->live && ui_indices.size() > 1) {
@@ -4874,6 +5188,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
         pad_last = layout_.panels[ui_indices.back()].id == pad;
     }
+#endif
 
     // Clear any stale implicit hover owned by a UI panel that no longer holds the pointer
     // (or active drag) so hover-leave reaches every sibling panel on the exact same frame.
@@ -4898,6 +5213,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_hovered.erase(owner);
         ui_states_->last_draw_links.ui_writers.push_back(owner);
     }
+#ifndef __EMSCRIPTEN__
     // Pre-dispatch idle live UI panels so multiple workers overlap on the same display frame
     // while sharing one kQualityFrameMs display-frame wait budget.
     const auto kick_live_ui_panels = [&](std::size_t from) {
@@ -4951,7 +5267,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             provider.set_pixel_scale(fb_scale);
             host_it->second->set_scene_provider(&provider);
             auto input = make_panel_ui_frame_input(
-                lp.id, *prog, resolved, content, /*panel_preview=*/false, e.view.data.ui, title_strip);
+                lp.id, *prog, resolved, content, /*viewer_only=*/false, e.view.data.ui, title_strip);
             host_it->second->kick_live(content.Min, content.Max, input, ui_look);
         }
     };
@@ -4967,12 +5283,15 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         kick_live_ui_panels(0);
         kicked_siblings = true;
     }
+#endif
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
+#ifndef __EMSCRIPTEN__
         if (!kicked_siblings && (!defer_first_kick || k > 0) && !has_ready_live_from(k)) {
             kick_live_ui_panels(k);
             kicked_siblings = true;
         }
+#endif
         bool panel_changed = false;
         bool panel_cursor_changed = false;
         const std::string& pid = layout_.panels[ui_indices[k]].id;
@@ -4988,11 +5307,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 pending_cursor_changed = false;
             }
         }
+#ifndef __EMSCRIPTEN__
         if (!kicked_siblings && k + 1 < ui_indices.size() && !has_ready_live_from(k + 1)) {
             kick_live_ui_panels(k + 1);
             kicked_siblings = true;
         }
+#endif
     }
+#ifndef __EMSCRIPTEN__
     if (pen) {
         // Intake closes after every visible child has had its normal service
         // pass. No replay, hit data or ordinary write changes before the vote.
@@ -5006,7 +5328,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             pen->invalidated = true;
             pen->writes.clear();
         }
-        pen->stage(placements);
+        pen->stage(placements, instruments.sources);
         auto apply = [&](const auto& writes) {
             if (values_) needs_update |= apply_ui_state_writes(&shown, writes, values_, events_);
             else for (const auto& write : writes) ui_states_->pending_writes.push_back(write);
@@ -5034,7 +5356,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                            out.kept_last_good_frame ? PanelAnswer::held : PanelAnswer::waiting);
             if (!out.published) continue;
             bool changed = false;
-            apply_panel_output(id, program, entries_.at(id).view.data.ui, now, out, &changed, &pending_cursor_changed);
+            apply_panel_output(id, program, entries_.at(id).view.data.ui, now, out, /*panel_preview=*/false,
+                               &changed, &pending_cursor_changed);
             if (changed) {
                 ui_states_->last_draw_links.ui_writers.push_back(id);
                 needs_update = true;
@@ -5059,6 +5382,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             apply(status);
         }
     }
+#endif
     if (needs_update) {
         mark_non_ui_stale(pending_cursor_changed);
         update_only(&layout_);
@@ -5110,8 +5434,7 @@ struct OffscreenUiSession::Impl {
          const PreparedUi& data,
          caliper_builder::ValueStore* vals,
          caliper_builder::StepHistorySource* hist,
-         void* native_device,
-         void* native_queue,
+         const BlueprintRuntime::SceneLayer& open_scene_layer,
          std::string workspace_override)
         : blueprint(bp), panel_id(std::move(pid)), ui_data(data), values(vals), history(hist) {
         const std::string workspace = workspace_override.empty() ? current_program_workspace() : workspace_override;
@@ -5172,20 +5495,14 @@ struct OffscreenUiSession::Impl {
         }
         draw_host->reconcile(blueprint);
 
-#if defined(__APPLE__)
-        if (native_device && native_queue) {
-            gfx = caliper_gfx::make_metal_backend(native_device, native_queue);
-            if (gfx) {
-                scene_host.set_backend(gfx.get(), caliper_gfx::shaders::kMetalPrograms);
-                scene_host.set_draw_feed_resolver([this](const std::string& pid_req) {
-                    return draw_host ? draw_host->feed(pid_req) : nullptr;
-                });
-            }
+        caliper_gfx::Backend* backend = nullptr;
+        const caliper_gfx::ProgramDesc* programs = nullptr;
+        if (open_scene_layer && open_scene_layer(&gfx, &backend, &programs, nullptr)) {
+            scene_host.set_backend(backend, programs);
+            scene_host.set_draw_feed_resolver([this](const std::string& pid_req) {
+                return draw_host ? draw_host->feed(pid_req) : nullptr;
+            });
         }
-#else
-        (void)native_device;
-        (void)native_queue;
-#endif
 
         ui_host.set_scene_provider(&scene_host);
         if (resolved.foreign_review.has_value()) {
@@ -5214,10 +5531,9 @@ OffscreenUiSession::OffscreenUiSession(
     const PreparedUi& ui_data,
     caliper_builder::ValueStore* values,
     caliper_builder::StepHistorySource* history,
-    void* native_device,
-    void* native_queue,
+    const BlueprintRuntime::SceneLayer& open_scene_layer,
     std::string workspace)
-    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, native_device, native_queue,
+    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, open_scene_layer,
                                    std::move(workspace))) {}
 
 OffscreenUiSession::~OffscreenUiSession() = default;

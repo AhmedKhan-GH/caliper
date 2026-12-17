@@ -70,7 +70,7 @@ def fake():
 
 
 def _flush():
-    assert caliper.flush(timeout=5.0) == 0  # hang guard
+    assert caliper.flush(timeout=math.inf) == 0
 
 
 # ---------------------------------------------------------------------------

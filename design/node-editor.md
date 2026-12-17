@@ -1,6 +1,6 @@
 # Node Editor
 
-This proposal specifies Milestone M19, a node graph editor in Caliper App for Version 4 blueprints (`caliper_blueprint = 4`). It complements the Builder Canvas (`docs/builder/builder-pane.md`) and Side Chat (`docs/agents/side-chat.md`) and edits the same open blueprint. The feature stays off by default so Beta behavior does not change.
+This proposal specifies Milestone M19, a node graph editor in Caliper App for Version 4 blueprints (`caliper_blueprint = 4`). It complements the Builder Canvas (`docs/builder/builder-pane.md`) and Side Chat (`docs/agents/side-chat.md`) and edits the same open blueprint.
 
 ## Purpose and Production Reference
 
@@ -40,16 +40,15 @@ Each `BuilderPane::Draw` owns one `ImNodesContext*` and one `ImNodesEditorContex
 
 ## Feature Gate and Access
 
-The Node Editor stays off by default via `CALIPER_NODE_EDITOR` (bool, default `0`). When unset or `0`, `BuilderPane` runs its unchanged Canvas path and shortcuts, and `test_builder_shot` (40 commands, 6 PNGs) stays pixel-identical. The entry `[entries.CALIPER_NODE_EDITOR]` goes in `registry/env.toml` right after `CALIPER_DEMO_CATALOG`, disjoint from PR `#381` through PR `#386`. The command `python3 scripts/registry.py --write env` updates `src/host/env_gen.h` (`caliper_env::kNodeEditor`), `python/caliper/_env_gen.py`, `web/src/env.gen.ts`, and `docs/reference/folders-and-environment.md`. For tests, `BuilderPane::Options` also accepts `std::optional<bool> node_editor`.
+In the Beta, `CALIPER_NODE_EDITOR` defaults to `1`. Set it to `0` to restrict Build mode to the Canvas view. The option `BuilderPane::Options::node_editor` takes precedence over the environment variable.
 
-To open the Node Editor in Caliper App:
+The registry entry is `entries.CALIPER_NODE_EDITOR` in `registry/env.toml`. The command `python3 scripts/registry.py --write env` updates the environment constants and the generated reference.
 
-1. Start Caliper App with `CALIPER_NODE_EDITOR=1`.
-2. Open any blueprint instrument.
-3. Press `⌘B` (`Ctrl+B` off macOS) to enter Build mode.
-4. Click **Graph** above the canvas, or press `⌘G` (`Ctrl+G` off macOS), to switch between **Canvas** and **Graph**.
+1. Open any blueprint instrument.
+2. Click **Build** to enter Build mode.
+3. Click **Graph** above the canvas. Click **Canvas** to switch back.
 
-Host edits stay clear of PR `#397` hunks in `page_bar()`. In `src/host/builder/builder_pane.h`, M19 adds `graph_mode()`, `set_graph_mode()`, and `node_editor_enabled()` beside `text_open()`, plus private `draw_graph()` beside `draw_body()`. In `src/host/builder/builder_pane_draw.cpp`, M19 edits only `keys()` and `draw_body()`. The function `keys()` handles `⌘G` and graph delete keys. The function `draw_body()` draws the **Canvas** and **Graph** strip inside `L.canvas` and calls `draw_graph()`.
+Host edits stay clear of PR `#397` hunks in `page_bar()`. In `src/host/builder/builder_pane.h`, M19 adds `graph_mode()`, `set_graph_mode()`, and `node_editor_enabled()` beside `text_open()`, plus private `draw_graph()` beside `draw_body()`. In `src/host/builder/builder_pane_draw.cpp`, M19 edits only `keys()` and `draw_body()`. The function `keys()` handles the graph delete keys. The function `draw_body()` draws the **Canvas** and **Graph** strip inside `L.canvas` and calls `draw_graph()`.
 
 ## Blueprint Nodes and Edges
 
@@ -126,7 +125,7 @@ When a person rewires a live instrument such as MNIST, `Session` applies the edi
 
 ## Build Plan
 
-M19 ships in four pull requests. Each keeps `CALIPER_NODE_EDITOR=0` by default, passes one independent review, and merges through the merge queue.
+The original M19 rollout plan kept the Node Editor off by default. The plan specified four pull requests and required an independent review and a merge queue entry for each.
 
 | Step | Scope | Key Files | Verification Suites |
 |---|---|---|---|

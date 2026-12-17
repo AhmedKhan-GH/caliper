@@ -1020,12 +1020,14 @@ TEST_CASE("net/hub 3.2: PROGRAM and PROGRAM_STATE are forwarded with the viewers
     auto a2 = scene_viewer(w, h, kProgramCaps);
 
     a->send(program_remove(7));
+    REQUIRE(w.until([&] { return p->programs.size() == 1; }));
+    const uint32_t up_a = p->programs[0].request_id;
     a2->send(program_remove(7));   // the same id from another viewer must not collide
     REQUIRE(w.until([&] { return p->programs.size() == 2; }));
     CHECK(p->programs[0].op == CALIPER_NET_PROGRAM_REMOVE);
     CHECK(p->programs[0].request_id != 0);
     CHECK(p->programs[0].request_id != p->programs[1].request_id);
-    const uint32_t up_a = p->programs[0].request_id, up_a2 = p->programs[1].request_id;
+    const uint32_t up_a2 = p->programs[1].request_id;
 
     // The answer goes to the viewer that asked, under its own id, and to no one else.
     p->send(program_state(up_a2));
@@ -1036,9 +1038,14 @@ TEST_CASE("net/hub 3.2: PROGRAM and PROGRAM_STATE are forwarded with the viewers
     CHECK(a->last<wire::ProgramState>()->request_id.value_or(0) == 7);
     p->send(program_state(up_a));   // the route is gone: dropped
     p->send(program_state(std::nullopt));
-    REQUIRE(w.until([&] { return a->all<wire::ProgramState>().size() == 2; }));
+    REQUIRE(w.until([&] {
+        return a->all<wire::ProgramState>().size() >= 2 && a2->all<wire::ProgramState>().size() >= 2;
+    }));
+    CHECK(a->all<wire::ProgramState>().size() == 2);
     CHECK(!a->all<wire::ProgramState>()[1]->request_id.has_value());
     CHECK(a2->all<wire::ProgramState>().size() == 2);
+    CHECK(!a2->all<wire::ProgramState>()[1]->request_id.has_value());
+    sync(w, *b);   // Both deliveries prove the hub handled the broadcast before this PONG.
     CHECK(b->all<wire::ProgramState>().empty());
     CHECK(h.hub->stats().programs_forwarded == 2);
 
@@ -1608,14 +1615,15 @@ TEST_CASE("net/hub 3.2: compact CONTROLS after a held off-frame sends empty poin
     CHECK(got->interventions.find("points")->size() == 0);
 }
 
-TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale pending CONTROLS and delivers points") {
+TEST_CASE("net/hub 3.2: same-session re-attach sends no stale CONTROLS after its VIEWS and delivers points") {
     const std::vector<std::string> caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS,
                                            CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_RESOURCES};
     Runner h(size_t(4) << 20, true, 32 * 1024);
     World32 w;
     auto p = iv_heat_producer(w, h, caps);
     // Connect v before obs so v's ConnId is smaller and hub updates v before obs on every broadcast.
-    // Give v a 512-byte read budget so a single poll() flushes ATTACH without draining the backpressured queue.
+    // Give v a 512-byte read budget so that one poll() writes the ATTACH and reads little. That read
+    // can still let v's socket take the hub's send queue before the hub handles the ATTACH.
     caliper_net::Options vopt;
     vopt.read_budget_bytes = 512;
     auto v = std::make_unique<Client>(vopt);
@@ -1707,7 +1715,8 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     }
     REQUIRE(pending_queued);
 
-    // Queue a rate-limited snapshot on v, then send same-session ATTACH while v stays backpressured.
+    // Queue a rate-limited snapshot on v, then send a same-session ATTACH while a compact CONTROLS
+    // waits for v.
     p->snapshot(3.0f);
     REQUIRE(w.until([&] { return obs->all<wire::Snapshot>().size() == 3; }));
     const size_t views_before = v->all<wire::Views>().size();
@@ -1716,9 +1725,12 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     v->send(reattach);
     v->poll();   // flush ATTACH to the hub while reading at most 512 bytes
     REQUIRE(w.until([&] { return h.hub->stats().controls_held == 1; }));
-    CHECK(h.hub->stats().queued_bytes > 0);
+    // The read in v's poll can let the socket take the hub's send queue before the hub handles the
+    // ATTACH, and thread scheduling decides this order. The hub can then send the pending CONTROLS
+    // before the re-attach. Thus the checks below look only at the CONTROLS after the re-attach
+    // VIEWS, and this test does not check the order of a held VIEWS and the CONTROLS behind it.
 
-    // Resume reading on v so its send queue drains and flush_meta delivers the re-attach VIEWS.
+    // Resume reading on v so that its send queue drains and the re-attach VIEWS arrives.
     REQUIRE(w.until([&] {
         drain_v();
         return v->all<wire::Views>().size() == views_before + 1 && h.hub->stats().queued_bytes == 0;

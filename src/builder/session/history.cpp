@@ -23,10 +23,10 @@
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
-#include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
 #include "retained_evaluation.h"
+#include "../../../include/caliper/live_net.h"
 
 #include <algorithm>
 #include <cmath>
@@ -418,6 +418,20 @@ struct StepHistory::Impl {
         std::map<std::int64_t, ResourceVersion> versions;
         std::uint64_t bytes = 0;
         std::size_t committed() const { return versions.size() - (provisional && !versions.empty() ? 1 : 0); }
+        KeptResource summary(const std::string& key) const {
+            KeptResource kept;
+            kept.key = key;
+            if (!versions.empty()) {
+                kept.first = versions.begin()->first;
+                kept.last = versions.rbegin()->first;
+            }
+            kept.versions = static_cast<std::int64_t>(versions.size());
+            kept.keep = keep;
+            kept.stride = stride;
+            kept.bytes = bytes;
+            kept.fields = fields;
+            return kept;
+        }
     };
 
     mutable std::mutex mutex;
@@ -553,10 +567,11 @@ struct StepHistory::Impl {
         return nullptr;
     }
 
-    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step) const {
+    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step, bool combined = false) const {
         const auto it = rings.find(lane.catalog);
-        return lane.depth && it != rings.end() && it->second.values.count(step) &&
-               step >= first_of(it->second, lane.depth)->first;
+        const auto depth = combined ? lane.combined_depth() : lane.depth;
+        return depth && it != rings.end() && it->second.values.count(step) &&
+               step >= first_of(it->second, depth)->first;
     }
 
     // Same-step replacement keeps a pair eligible. Losing either step or
@@ -568,7 +583,8 @@ struct StepHistory::Impl {
             before += ring.displaced;
             ring.displaced = 0;
         }
-        for (auto& [id, scores] : rings) {
+        for (auto& entry : rings) {
+            auto& scores = entry.second;
             if (!scores.accepted) continue;
             auto& list = *scores.accepted;
             auto parent = rings.find(list.full.catalog);
@@ -579,6 +595,7 @@ struct StepHistory::Impl {
             auto& full = parent->second;
             const auto full_bytes = full.step_bytes, scores_bytes = scores.step_bytes;
             const auto first_full = first_of(full, list.full.depth);
+            const auto first_combined = first_of(full, list.full.combined_depth());
             const auto first_scores = first_of(scores, list.scores.depth);
             // Several scores can share one displaced parent. Charge each
             // allocation once to its own step in the mixed-shape budget.
@@ -587,14 +604,15 @@ struct StepHistory::Impl {
             auto expired = [&](const AcceptedEvaluations::Record& pair) {
                 const auto a = full.values.find(pair.full_step);
                 const auto b = scores.values.find(pair.scores_step);
-                if (a == full.values.end() || b == scores.values.end() ||
-                    a->first < first_full->first || b->first < first_scores->first) return true;
+                const auto first = pair.combined() ? first_combined : first_full;
+                if (a == full.values.end() || a->first < first->first) return true;
+                if (!pair.combined() && (b == scores.values.end() || b->first < first_scores->first)) return true;
                 if (a->second.data() != pair.full.data() && counted.insert(pair.full.data()).second) {
                     full.displaced += pair.full.nbytes();
                     parents[a->first] += pair.full.nbytes();
                     full.step_bytes = std::max(full.step_bytes, a->second.nbytes() + parents[a->first]);
                 }
-                if (b->second.data() != pair.scores.data()) {
+                if (!pair.combined() && b->second.data() != pair.scores.data()) {
                     scores.displaced += pair.scores.nbytes();
                     scores.step_bytes = std::max(scores.step_bytes, b->second.nbytes() + pair.scores.nbytes());
                 }
@@ -849,21 +867,6 @@ struct StepHistory::Impl {
         }
     }
 
-    // The kept step nearest `step`, the older one on a tie. below < step <
-    // *hi, so each distance is positive and fits an unsigned 64-bit value,
-    // which the unsigned subtraction gives exactly for any two stamps.
-    std::int64_t nearest(std::int64_t step) const {
-        const std::vector<std::int64_t> all = steps_locked();
-        if (all.empty()) return step;
-        const auto hi = std::lower_bound(all.begin(), all.end(), step);
-        if (hi == all.end()) return all.back();
-        if (*hi == step || hi == all.begin()) return *hi;
-        const std::int64_t below = *(hi - 1);
-        const std::uint64_t down = static_cast<std::uint64_t>(step) - static_cast<std::uint64_t>(below);
-        const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(step);
-        return down <= up ? below : *hi;
-    }
-
     // Clears the kept steps of every source and makes the cursor live, for a
     // new attachment or a new epoch.
     void reset() {
@@ -982,7 +985,7 @@ const AcceptedEvaluations::Record* AcceptedEvaluations::at(std::int64_t cursor) 
 
 void AcceptedEvaluations::replace(Record record) {
     auto previous = std::find_if(records.begin(), records.end(),
-        [&](const Record& r) { return r.scores_step == record.scores_step; });
+        [&](const Record& r) { return r.combined() == record.combined() && r.scores_step == record.scores_step; });
     if (previous != records.end()) {
         if (previous->scores_id == record.scores_id) return;
         records.erase(previous);
@@ -990,7 +993,7 @@ void AcceptedEvaluations::replace(Record record) {
     records.push_back(std::move(record));
 }
 
-bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run) {
+bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run, const Live& current) {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source || !full.depth || !scores.depth || full.catalog == scores.catalog ||
         !is_owned_evaluation_catalog(full.catalog) || !is_owned_evaluation_catalog(scores.catalog)) return false;
@@ -999,34 +1002,72 @@ bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& r
     if (h.run != run) return false;
     auto* ring = h.raw_ring(scores.catalog);
     if (!ring || !ring->raw_view) return false;
-    if (ring->accepted) return ring->accepted->full.catalog == full.catalog;
-    ring->accepted = AcceptedEvaluations{full, scores, std::move(records)};
+    if (ring->accepted) {
+        if (ring->accepted->full.catalog != full.catalog) return false;
+        ring->accepted->live = current;
+        return true;
+    }
+    ring->accepted = AcceptedEvaluations{full, scores, std::move(records), current};
     h.update_pairs();
     return true;
 }
 
-void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record) const {
+void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record,
+                                 const Live& current, bool stamped) const {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source) return;
     auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
-    if (h.run != run || !h.retains(full, record.full_step) || !h.retains(scores, record.scores_step)) return;
-    auto& list = h.rings.at(scores.catalog).accepted;
+    const auto ring = h.rings.find(scores.catalog);
+    if (h.run != run || ring == h.rings.end()) return;
+    auto& list = ring->second.accepted;
     if (!list || list->full.catalog != full.catalog) return;
+    list->live = current;
+    if (!stamped || record.full_step < 0) return;
+    if (record.combined()) {
+        // The receiver leaves this frame with the watch. Commit the raw
+        // step and its validated roles together, before the budget check.
+        // A same-step replacement then costs just one packed allocation.
+        auto* raw = h.raw_ring(full.catalog);
+        if (!raw || !raw->raw_view) return;
+        const auto step = record.full_step;
+        auto& frame = raw->values[step];
+        raw->bytes -= frame.nbytes();
+        frame = record.full;
+        raw->bytes += frame.nbytes();
+        raw->kind = CALIPER_NET_KIND_HEATMAP;
+        raw->shape = frame.shape();
+        raw->dtype = frame.dtype();
+        const bool resized = !raw->depth || frame.nbytes() > raw->step_bytes;
+        list->replace(std::move(record));
+        if (!resized) h.trim(*raw);
+        if (resized || h.prune_pairs() || (h.pending_bytes && h.bytes() > h.budget_bytes)) h.apply_budget();
+        h.fit_inactive();
+        auto& newest = h.newest[full.catalog];
+        newest = std::max(newest, step);
+        h.cursor.latest = std::max(h.cursor.latest, step);
+        h.bounds();
+        return;
+    }
+    if (!h.retains(list->full, record.full_step) || !h.retains(list->scores, record.scores_step)) return;
     list->replace(std::move(record));
     h.update_pairs();
 }
 
 std::optional<AcceptedEvaluations::Selection> AcceptedEvaluations::select(
-    const StepHistorySource& history, const std::string& catalog, std::int64_t cursor) {
+    const StepHistorySource& history, const std::string& catalog, std::optional<std::int64_t> cursor) {
     const auto* source = dynamic_cast<const StepHistory*>(&history);
     if (!source) return {};
     const auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
     const auto* list = h.accepted_for(catalog);
     if (!list) return {};
+    if (!cursor) {
+        if (auto current = list->live.lock()) return *current;
+        return {};
+    }
     Selection selected{list->full.catalog, list->scores.catalog, {}};
-    if (const auto* record = list->at(cursor)) selected.pair = *record;
+    if (const auto* record = list->at(*cursor)) selected.pair = *record;
     return selected;
 }
 
@@ -1201,7 +1242,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
             for (const auto& [source, plan] : impl_->evaluation_sources) {
                 if (plan.catalog != lane->catalog) continue;
                 const auto limit = static_cast<std::size_t>(plan.requested);
-                depth = depth ? std::min(depth, limit) : limit;
+                if (plan.evaluation_role == "single.occlusion") lane->occlusion_depth = limit;
+                else depth = depth ? std::min(depth, limit) : limit;
             }
             if (depth) lane->depth = depth;
         }
@@ -1752,19 +1794,19 @@ std::vector<ResourceVersion> StepHistory::resource_versions(const std::string& k
 std::vector<KeptResource> StepHistory::kept_resources() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptResource> out;
-    for (const auto& [key, r] : impl_->resources) {
-        KeptResource k;
-        k.key = key;
-        if (!r.versions.empty()) {
-            k.first = r.versions.begin()->first;
-            k.last = r.versions.rbegin()->first;
-        }
-        k.versions = (std::int64_t)r.versions.size();
-        k.keep = r.keep;
-        k.stride = r.stride;
-        k.bytes = r.bytes;
-        k.fields = r.fields;
-        out.push_back(std::move(k));
+    for (const auto& [key, ring] : impl_->resources) out.push_back(ring.summary(key));
+    return out;
+}
+
+std::vector<std::pair<KeptResource, ResourceVersion>> StepHistory::resources_at(
+    const std::map<std::string, std::string>& pins, std::int64_t step) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<std::pair<KeptResource, ResourceVersion>> out;
+    for (const auto& [key, ring] : impl_->resources) {
+        const auto pin = pins.find(ring.program);
+        if (pin == pins.end() || pin->second != ring.pin) continue;
+        const auto version = ring.versions.upper_bound(step);
+        if (version != ring.versions.begin()) out.emplace_back(ring.summary(key), std::prev(version)->second);
     }
     return out;
 }
@@ -1885,10 +1927,45 @@ CursorState StepHistory::cursor() const {
 CursorState StepHistory::set_cursor(const CursorState& wanted) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
+    const auto kept = wanted.live ? std::vector<std::int64_t>{} : impl_->steps_locked();
+    cursor_set(kept, wanted, &impl_->cursor, &impl_->play);
+    impl_->bounds();
+    return impl_->cursor;
+}
+
+CursorState StepHistory::step_cursor(std::int64_t count) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
+    const std::vector<std::int64_t> all = impl_->steps_locked();
+    if (all.empty() || count == 0) return impl_->cursor;
+    cursor_step(all, count, &impl_->cursor, &impl_->play);
+    impl_->bounds();
+    return impl_->cursor;
+}
+
+void StepHistory::tick(double seconds) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
+    cursor_tick(seconds, &impl_->cursor, &impl_->play);
+}
+
+std::int64_t nearest_kept_step(const std::vector<std::int64_t>& all, std::int64_t step) {
+    if (all.empty()) return step;
+    const auto hi = std::lower_bound(all.begin(), all.end(), step);
+    if (hi == all.end()) return all.back();
+    if (*hi == step || hi == all.begin()) return *hi;
+    // The two distances fit in unsigned 64-bit values for any two stamps.
+    const std::int64_t below = *(hi - 1);
+    const std::uint64_t down = static_cast<std::uint64_t>(step) - static_cast<std::uint64_t>(below);
+    const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(step);
+    return down <= up ? below : *hi;
+}
+
+void cursor_set(const std::vector<std::int64_t>& kept, const CursorState& wanted, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
     // Steps a second, 0.1 to 1,000, as at open (design/instrument-interface.md, the transport's `speed`).
     c.speed = std::clamp(std::isfinite(wanted.speed) ? wanted.speed : c.speed, 0.1, 1000.0);
-    impl_->play = 0;
+    *play = 0;
     if (wanted.live) {
         c.live = true;
         c.playing = false;
@@ -1896,18 +1973,13 @@ CursorState StepHistory::set_cursor(const CursorState& wanted) {
     } else {
         c.live = false;
         c.playing = wanted.playing;
-        c.step = impl_->nearest(wanted.step);
+        c.step = nearest_kept_step(kept, wanted.step);
     }
-    impl_->bounds();
-    return c;
 }
 
-CursorState StepHistory::step_cursor(std::int64_t count) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
-    const std::vector<std::int64_t> all = impl_->steps_locked();
-    if (all.empty() || count == 0) return c;
+void cursor_step(const std::vector<std::int64_t>& all, std::int64_t count, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
+    if (all.empty() || count == 0) return;
     const std::int64_t n = (std::int64_t)all.size();
     std::int64_t target = 0;
     if (count < 0) {
@@ -1920,26 +1992,22 @@ CursorState StepHistory::step_cursor(std::int64_t count) {
     target = std::clamp<std::int64_t>(target, 0, n - 1);
     c.live = false;
     c.playing = false;
-    impl_->play = 0;
+    *play = 0;
     c.step = all[(std::size_t)target];
-    impl_->bounds();
-    return c;
 }
 
-void StepHistory::tick(double seconds) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
+void cursor_tick(double seconds, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
     if (!c.playing || c.live || !(seconds > 0)) return;
-    impl_->play += seconds * c.speed;
-    const double whole = std::floor(impl_->play);
+    *play += seconds * c.speed;
+    const double whole = std::floor(*play);
     if (whole < 1) return;
-    impl_->play -= whole;
+    *play -= whole;
     const double next = (double)c.step + whole;
     if (next >= (double)c.latest) {
         c.live = true;
         c.playing = false;
-        impl_->play = 0;
+        *play = 0;
         c.step = c.latest;
         return;
     }

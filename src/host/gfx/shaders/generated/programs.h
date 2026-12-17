@@ -20,8 +20,9 @@ enum class ProgramId : uint32_t {
     colormap_texture = 1,
     fill_texture = 2,
     key_mask = 3,
+    region_mask = 4,
 };
-inline constexpr uint32_t kProgramCount = 4;
+inline constexpr uint32_t kProgramCount = 5;
 
 // Naga's MSL gives every entry that uses a Storage or StorageReadWrite binding one more
 // argument: a buffer at this Metal index holding one u32 per such binding of the program,
@@ -80,6 +81,15 @@ inline constexpr BindingDesc kKeyMaskBindings[] = {
     {0, 3, BindingType::Storage, uint8_t(kStageCompute), false, 4, Format::RGBA8Unorm, 2},  // keys
 };
 
+// ---- region_mask
+inline constexpr EntryDesc kRegionMaskEntries[] = {
+    {"caliper_region_mask", kStageCompute, {64, 1, 1}},
+};
+inline constexpr BindingDesc kRegionMaskBindings[] = {
+    {0, 6, BindingType::StorageReadWrite, uint8_t(kStageCompute), false, 4, Format::RGBA8Unorm, 0},  // mask
+    {3, 3, BindingType::Storage, uint8_t(kStageCompute), false, 4, Format::RGBA8Unorm, 1},  // region_keys
+};
+
 // The descriptions by program id, with no sources, for code that needs no backend.
 struct ProgramDescription {
     const char* name; const EntryDesc* entries; uint8_t entry_count;
@@ -94,6 +104,7 @@ inline constexpr ProgramDescription kProgramDescriptions[kProgramCount] = {
     {"colormap_texture", kColormapTextureEntries, 1, kColormapTextureBindings, 4, nullptr, 0, nullptr, 0, nullptr, 0, false, true},
     {"fill_texture", kFillTextureEntries, 1, kFillTextureBindings, 3, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
     {"key_mask", kKeyMaskEntries, 1, kKeyMaskBindings, 4, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
+    {"region_mask", kRegionMaskEntries, 1, kRegionMaskBindings, 2, nullptr, 0, nullptr, 0, nullptr, 0, false, false},
 };
 
 }  // namespace caliper_gfx::shaders
