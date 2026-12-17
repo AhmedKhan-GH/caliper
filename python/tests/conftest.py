@@ -5,12 +5,12 @@ import os
 
 os.environ["CALIPER_TEST_UI_CLOCK"] = "1"
 
+import caliper
 import numpy as np
 import pytest
 import torch
-
-import caliper
 from caliper._env_gen import CALIPER_DATA_DIR, CALIPER_TEST_RUN
+from mps_hold import mps_hold  # noqa: F401  (session fixture)
 
 
 def mps_available() -> bool:

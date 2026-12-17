@@ -1035,9 +1035,33 @@ int l_sources_resource(lua_State* state) {
 
     lua_createtable(state, static_cast<int>(nvals), 0);
     for (std::size_t i = 0; i < nvals; ++i) {
-        if (!found_nan && json_contains_nonfinite(entry.values[i]))
+        const auto& row = entry.values[i];
+        if (!found_nan && json_contains_nonfinite(row))
             found_nan = true;
-        push_json_value(state, entry.values[i]);
+        push_json_value(state, row);
+        if (row.is_array() && entry.field_components.size() == nfields) {
+            // Named fields and positional values refer to the same packed row.
+            std::size_t column = 0;
+            for (std::size_t field = 0; field < nfields; ++field) {
+                const std::size_t components = entry.field_components[field];
+                if (components > row.size() - column) break;
+                const std::size_t first = column;
+                column += components;
+                const std::string& name = entry.fields[field];
+                if (components == 0 || name.empty()) continue;
+                if (components == 1) {
+                    lua_rawgeti(state, -1, static_cast<int>(first + 1));
+                } else {
+                    lua_createtable(state, static_cast<int>(components), 0);
+                    for (std::size_t j = 0; j < components; ++j) {
+                        lua_rawgeti(state, -2, static_cast<int>(first + j + 1));
+                        lua_rawseti(state, -2, static_cast<int>(j + 1));
+                    }
+                    lua_setreadonly(state, -1, 1);
+                }
+                lua_setfield(state, -2, name.c_str());
+            }
+        }
         if (lua_istable(state, -1))
             lua_setreadonly(state, -1, 1);
         lua_rawseti(state, -2, static_cast<int>(i) + 1);
@@ -3891,6 +3915,7 @@ void UiVm::Impl::close() {
     staged_canvas_hits.clear();
     anim.clear();
     gestures.reset();
+    pen_epoch = 0;
     table_depth = 0;
     tab_bar_depth = 0;
     tab_item_depth = 0;
@@ -4765,7 +4790,18 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
 }
 
 #ifdef __EMSCRIPTEN__
-void UiVm::slice_until(double deadline_ms) { impl_->deadline_ms = deadline_ms; }
+void UiVm::slice_until(double deadline_ms, double late_slice_ms) {
+    impl_->deadline_ms = deadline_ms;
+    impl_->late_slice_ms = late_slice_ms;
+}
+
+void UiVm::begin_browser_slice() {
+    if (impl_->late_slice_ms <= 0) return;
+    // Module load and draw share the same deadline, even if both start on this tick.
+    const double now = emscripten_get_now();
+    if (now >= impl_->deadline_ms) impl_->deadline_ms = now + impl_->late_slice_ms;
+    impl_->late_slice_ms = 0;
+}
 
 bool UiVm::suspended() const {
     return impl_->T && lua_status(impl_->T) == LUA_BREAK;
@@ -4775,6 +4811,7 @@ bool UiVm::resume_module() {
     auto* thread = impl_->T; // The registry reference covers the module and every draw.
     impl_->resume_instruction = suspended();
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+    begin_browser_slice();
     int rc = lua_resume(thread, nullptr, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
     if (rc == LUA_BREAK) return false;
@@ -4840,6 +4877,17 @@ void UiVm::begin_frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->canvas_transform_depth = 0;
     impl_->reset_path_recording();
     impl_->staged_canvas_hits.clear();
+    // A cursor move or a failed pen draw retires the private drag. The
+    // first input in the new scope can itself be another press.
+    if (input.props.contains("stroke")) {
+        const auto& pen = input.props.at("stroke");
+        if (pen.contains("gesture") && pen.contains("square") &&
+            pen.contains("epoch") && pen.at("epoch").is_number_integer()) {
+            const auto epoch = pen.at("epoch").get<std::uint64_t>();
+            if (impl_->pen_epoch != epoch) impl_->gestures.cancel_active_capture();
+            impl_->pen_epoch = epoch;
+        }
+    }
     impl_->gestures.begin_frame();
     impl_->table_depth = 0;
     impl_->tab_bar_depth = 0;
@@ -4979,6 +5027,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         if (rc == LUA_OK && !impl_->memory.exceeded) {
             impl_->resume_instruction = resume;
             lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+            begin_browser_slice();
             rc = lua_resume(impl_->T, nullptr, resume ? 0 : 1);
             lua_callbacks(impl_->L)->interrupt = nullptr;
             if (rc == LUA_BREAK) {

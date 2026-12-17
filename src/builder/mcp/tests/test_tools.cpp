@@ -3,6 +3,7 @@
 #include <caliper_builder/mcp/tools.h>
 
 #include "../codec.h"
+#include "../../commands/tests/agent_exposure.h"
 #include "schema_sample.h"
 
 #include <caliper_builder/commands/command_table.h>
@@ -50,11 +51,15 @@ json error_of(const json& tool_result) {
 }  // namespace
 
 TEST_CASE("every command of the table that agents may run becomes one valid tool") {
-    // The person's own commands (agents false) are left out, unreported.
+    // The agent's tool list follows the exposure contract.
     std::vector<CommandDescriptor> table;
-    for (const auto& d : command_table())
-        if (d.agents) table.push_back(d);
-    REQUIRE(table.size() == command_table().size() - 7);   // not undo, redo, the card decision and chat.*
+    for (const auto& d : command_table()) {
+        CAPTURE(d.name);
+        const bool allowed = !exposure_test::excluded_from_agents(d.name);
+        CHECK(d.agents == allowed);
+        if (allowed) table.push_back(d);
+    }
+    REQUIRE(table.size() == exposure_test::agent_commands().size());
     ToolTableBuild b = build_tool_table(command_table(), "built-in");
     REQUIRE(b.error.ok());
     REQUIRE(b.table);
@@ -208,18 +213,18 @@ TEST_CASE("the person's commands, undo and redo, are no tools for an agent") {
 
 TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone") {
     const json body = command_table_to_json();
+    const std::size_t agent_command_count = exposure_test::agent_commands().size();
     ToolTableBuild ok = parse_app_command_table(body);
     REQUIRE(ok.error.ok());
     CHECK(ok.table->source == "app");
-    const std::size_t agents_may = command_table().size() - 7;  // not history.undo, history.redo, approval.decide, chat.*
-    CHECK(ok.table->commands.size() == agents_may);
+    CHECK(exposure_test::listed_names(ok.table->tools) == exposure_test::agent_tools());
     CHECK(ok.dropped.empty());
     // The same table from the app and built in has the same fingerprint.
     CHECK(ok.table->fingerprint == build_tool_table(command_table(), "built-in").table->fingerprint);
     json shown = body;
     json kept = json::array();
     for (const auto& c : body["commands"])
-        if (c["agents"] == true) kept.push_back(c);
+        if (!exposure_test::excluded_from_agents(c["name"].get<std::string>())) kept.push_back(c);
     shown["commands"] = kept;
     CHECK(ok.table->to_json() == shown);
     // An app that predates the flag: every command it sends is an agent's.
@@ -233,7 +238,7 @@ TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone
     ToolTableBuild fallback = parse_app_command_table(no_brief);
     REQUIRE(fallback.error.ok());
     CHECK(fallback.dropped.empty());
-    CHECK(fallback.table->commands.size() == agents_may);
+    CHECK(fallback.table->commands.size() == agent_command_count);
     for (const auto& d : fallback.table->commands) {
         CAPTURE(d.name);
         CHECK_FALSE(d.brief.empty());
@@ -268,7 +273,7 @@ TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone
     ToolTableBuild part = parse_app_command_table(mixed);
     REQUIRE(part.error.ok());
     CHECK(part.dropped.size() == 4);
-    CHECK(part.table->commands.size() == agents_may - 2);
+    CHECK(part.table->commands.size() == agent_command_count - 2);
     CHECK(part.table->find_command(command_table()[0].name) == nullptr);
     CHECK(part.table->find_command(command_table()[2].name) != nullptr);
 }

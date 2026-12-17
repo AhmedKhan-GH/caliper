@@ -7,6 +7,9 @@ while a loop calls caliper.step() on another thread or on this one.
 Needs numpy and pytest only (anywidget for the panel widget's tests):
 
     PYTHONPATH=python .venv/bin/python -m pytest --noconftest python/tests/test_controls.py
+
+The tests have no time limit. With --noconftest, pytest also skips the root conftest.py, and a
+test that waits for more than 60 seconds does not print the shared notice with thread stacks.
 """
 from __future__ import annotations
 
@@ -99,8 +102,23 @@ def ctl(monkeypatch):
 def fast(monkeypatch):
     monkeypatch.setattr(C, "RELEASE_GRACE_S", 0.3)
     monkeypatch.setattr(C, "WAIT_POLL_S", 0.01)
-    monkeypatch.setattr(C, "ACTION_WAIT_S", 0.3)
-    monkeypatch.setattr(C, "DETAILS_TIMEOUT_S", 0.3)
+
+
+@pytest.fixture
+def timers(ctl, monkeypatch):
+    """Records the timers of the controls (action expiry, details timeout, run report) instead of
+    running them. A test fires a recorded timer by hand, thus no product time limit races the test
+    on a slow host."""
+    armed = []
+    monkeypatch.setattr(ctl._timers, "at", lambda when, fn, *args: armed.append((when, fn, args)))
+    return armed
+
+
+def fire(timers, fn):
+    """Runs the last recorded timer of ``fn`` and returns the time at which it was due."""
+    when, _, args = next(item for item in reversed(timers) if item[1] == fn)
+    fn(*args)
+    return when
 
 
 _rid = itertools.count(1)
@@ -114,13 +132,15 @@ def control(route, op, conn="c1", **kw):
     return reply
 
 
-def wait_for(fn, timeout=5.0):  # hang guard: stops a stuck test, not a speed bar
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if fn():
-            return True
+_loop_errors = []                         # errors of Loop threads that ended
+
+
+def wait_for(fn):
+    while not fn():
+        if _loop_errors:
+            raise AssertionError("the training loop thread ended with an error") from _loop_errors[0]
         time.sleep(0.005)
-    raise AssertionError("timed out")
+    return True
 
 
 class Loop:
@@ -151,6 +171,7 @@ class Loop:
                 time.sleep(self.delay)
         except BaseException as e:            # noqa: BLE001
             self.error = e
+            _loop_errors.append(e)            # a wait for loop progress ends with this error
 
     def __enter__(self):
         self.ctl = caliper._CTL
@@ -163,9 +184,10 @@ class Loop:
     def __exit__(self, *exc):
         self.stop = True
         caliper._CTL._release()
-        self.thread.join(5)
+        self.thread.join()
         self.ctl.wait_hooks.remove(self._hook)
-        assert not self.thread.is_alive()
+        if self.error is not None:
+            _loop_errors.remove(self.error)
         assert self.error is None, self.error
 
     def still(self, seconds: float = 0.0) -> bool:
@@ -422,28 +444,23 @@ def test_a_flood_of_values_from_several_threads(ctl):
         while not stop.is_set():
             caliper.step()
 
-    lt = threading.Thread(target=loop, daemon=True)
-    lt.start()
-    start = time.perf_counter()
-
     def flood(base):
         for i in range(5000):
             control(r, "set", conn=f"c{base}", name="p", value=base * 10 ** 5 + i)
 
-    # Hang guard, not a timing bar: a deadlock fails the test instead of hanging it. On Apple
-    # silicon on 2026-11-28 the flood took 0.73, 1.05 and 1.09 s in 3 runs, and 10 times the
-    # slowest is 11 s. A hosted 3-core CI runner took more than 20 s, which failed an earlier
-    # 20 s bar, thus the guard is 120 s.
-    guard_s = 120.0
-    threads = [threading.Thread(target=flood, args=(k,), daemon=True) for k in range(4)]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join(timeout=guard_s)
-    seconds = time.perf_counter() - start
-    stop.set()
-    lt.join(timeout=guard_s)
-    assert not any(th.is_alive() for th in threads + [lt]), "hang guard: a thread did not end"
+    lt = threading.Thread(target=loop, daemon=True)
+    lt.start()
+    try:
+        start = time.perf_counter()
+        threads = [threading.Thread(target=flood, args=(k,), daemon=True) for k in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        seconds = time.perf_counter() - start
+    finally:
+        stop.set()                                    # the stepping thread ends on every path
+        lt.join()
     caliper.step()
     print(f"20,000 set requests from 4 threads in {seconds:.2f} s while the loop stepped")
     # The final state proves that every request was handled.
@@ -508,11 +525,11 @@ def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
     def between(count):
         if count == 3:
             at_boundary.set()
-            go.wait(5.0)  # hang guard
+            go.wait()
 
     with Loop(delay=0.001, between=between) as loop:
         try:
-            assert at_boundary.wait(5.0)  # hang guard
+            at_boundary.wait()
             assert ctl.state == "running"
             before_n = ctl.n
             before_count = loop.count
@@ -529,35 +546,37 @@ def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
         assert loop.count - before_count == 3            # 3 returned; the 4th paused in step()
 
 
-def test_a_running_run_reports_the_step_of_its_latest_checkpoint(ctl, fast, monkeypatch):
+def test_a_running_run_reports_the_step_of_its_latest_checkpoint(ctl, timers, fast):
     # The run.step of an app attached to a watched script stayed at 1 while the script
     # was past step 50: CONTROLS went out only when the run state changed.
-    monkeypatch.setattr(C, "RUN_REPORT_S", 0.5, raising=False)
     t = Fake()
-    start = time.monotonic()
     r = ctl.attach(t)
+    start = time.monotonic()
     for _ in range(50):
         caliper.step()
-    elapsed = time.monotonic() - start
-    assert t.controls()[0]["run"] == {"state": "running", "step": 1}
-    # No CONTROLS per step: the first checkpoint sends one, and a running run reports again at
-    # most once every RUN_REPORT_S (caliper/_controls.py, _arm_report).
-    assert len(t.controls()) <= 1 + elapsed / C.RUN_REPORT_S
-    end = time.monotonic() + 15  # hang guard
-    while t.controls()[-1]["run"]["step"] == 1 and time.monotonic() < end:
-        caliper.step()
-        time.sleep(0.01)
-    assert t.controls()[-1]["run"] == {"state": "running", "step": ctl.n}
-    assert ctl.n > 50 and not ctl.busy
+    end = time.monotonic()
+    # No CONTROLS per step: the first checkpoint sends one and arms one report RUN_REPORT_S later
+    # (caliper/_controls.py, _arm_report).
+    assert [m["run"] for m in t.controls()] == [{"state": "running", "step": 1}]
+    assert [fn for _, fn, _ in timers] == [ctl._report]
+    due = fire(timers, ctl._report)
+    assert start + C.RUN_REPORT_S <= due <= end + C.RUN_REPORT_S
+    assert ctl.busy and len(t.controls()) == 1          # the report goes out at the next checkpoint
+    caliper.step()
+    assert len(t.controls()) == 2 and t.controls()[-1]["run"] == {"state": "running", "step": ctl.n}
+    assert ctl.n == 51 and not ctl.busy
     with Loop() as loop:                                 # a paused run stands at its step
         control(r, "pause")
         wait_for(lambda: ctl.state == "paused" and t.controls()[-1]["run"]["state"] == "paused")
-        # Negative-wait window of 2 * C.RUN_REPORT_S: verify no periodic report or step fires while paused.
-        assert loop.still(seconds=2 * C.RUN_REPORT_S)
+        assert loop.still()
+        sent = len(t.controls())
+        fire(timers, ctl._report)                        # the report period ends while paused
+        assert not ctl._report_due
+        assert loop.still() and len(t.controls()) == sent
         assert t.controls()[-1]["run"] == {"state": "paused", "step": ctl.n}
 
 
-def test_values_and_actions_reach_a_paused_run(ctl, fast):
+def test_values_and_actions_reach_a_paused_run(ctl, timers, fast):
     t = Fake()
     r = ctl.attach(t)
     p = caliper.param("p", 1.0)
@@ -576,16 +595,27 @@ def test_values_and_actions_reach_a_paused_run(ctl, fast):
 
 
 def test_ctrl_c_ends_a_paused_checkpoint(ctl, fast):
-    r = ctl.attach(Fake())
+    t = Fake()
+    r = ctl.attach(t)
     caliper.step()
     control(r, "pause")
-    timer = threading.Timer(0.3, _thread.interrupt_main)
-    timer.start()
-    start = time.monotonic()
-    with pytest.raises(KeyboardInterrupt):
-        caliper.step()
-    # Lower 0.25 s is the 0.3 s timer less scheduling slack, and upper 10 s is a hang guard.
-    assert 0.25 < time.monotonic() - start < 10       # the interrupt, not a wait for the run
+    done = threading.Event()
+
+    def interrupt():
+        # The held checkpoint announces "paused" from inside its wait, thus the interrupt reaches
+        # the main thread in that wait and not before the call.
+        wait_for(lambda: done.is_set() or any(m["run"]["state"] == "paused" for m in t.controls()))
+        if not done.is_set():
+            _thread.interrupt_main()
+
+    interrupter = threading.Thread(target=interrupt, daemon=True)
+    interrupter.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            caliper.step()
+    finally:
+        done.set()
+        interrupter.join()
     assert ctl.state == "running"
     caliper.step()                                     # the next call does not wait
 
@@ -606,13 +636,12 @@ def test_pause_releases_an_unfinished_framework_fence(ctl, release):
     worker = threading.Thread(target=lambda: result.append(ctl.wait_paused_fence(SimpleNamespace(query=pending))),
                               daemon=True)
     worker.start()
-    # The control protocol allows one release grace period for disconnection.
-    assert reached.wait(C.RELEASE_GRACE_S)
+    reached.wait()
     if release == "resume":
         control(route, "resume")
     else:
         route.detach()
-    worker.join(C.RELEASE_GRACE_S)
+    worker.join()
     assert result == [False]
 
 
@@ -629,24 +658,48 @@ def test_a_closed_server_releases_a_paused_run(ctl, fast):
 
 
 def test_the_last_controller_leaving_releases_after_the_grace(ctl, fast, monkeypatch):
-    # a grace well above the 0.1 s gap below, so a slow runner stays within it
-    monkeypatch.setattr(C, "RELEASE_GRACE_S", 1.0)
-    t = Fake()
+    class Reload(Fake):
+        """Records each count of controllers that the held run reads."""
+
+        def __init__(self):
+            super().__init__()
+            self.reads = []
+
+        def controllers(self):
+            n = self.n
+            self.reads.append(n)
+            return n
+
+    grace = C.RELEASE_GRACE_S
+    t = Reload()
     r = ctl.attach(t)
     with Loop() as loop:
         control(r, "pause")
         wait_for(lambda: ctl.state == "paused")
+        # A page reload: the held run sees no controller and then the controller again. The grace
+        # has no end during the reload, thus a slow runner cannot release the run in the gap.
+        monkeypatch.setattr(C, "RELEASE_GRACE_S", math.inf)
         t.n = 0
-        time.sleep(0.1)
-        t.n = 1                                        # a page reload: back within the grace
-        # Negative-wait window of 0.5 * C.RELEASE_GRACE_S: verify reconnect stays paused and resets the grace timer.
-        assert loop.still(0.5 * C.RELEASE_GRACE_S) and ctl.state == "paused"
-        # The clock starts before the last controller leaves, thus the run's own absence time,
-        # which starts at a later poll, cannot begin before it: the release waits the whole grace.
+        wait_for(lambda: 0 in t.reads)
+        t.n = 1
+        seen = len(t.reads)
+        wait_for(lambda: 1 in t.reads[seen:])
+        # An absence time kept from the reload began before this point. The grace has no end
+        # until that time is older than the grace, thus such a kept time would release the run
+        # at the first poll that reads no controller. Only the clock condition waits here.
+        back = time.monotonic()
+        wait_for(lambda: time.monotonic() - back >= grace)
+        assert loop.still() and ctl.state == "paused"
+        monkeypatch.setattr(C, "RELEASE_GRACE_S", grace)
         start = time.monotonic()
+        seen = len(t.reads)
         t.n = 0
         wait_for(lambda: ctl.state == "running")
+        # The clock starts before the last controller leaves, thus the run's own absence time,
+        # which starts at a later poll, cannot begin before it: the release waits the whole grace.
         assert time.monotonic() - start >= C.RELEASE_GRACE_S
+        # One poll that reads no controller starts the absence, and a later one releases the run.
+        assert t.reads[seen:].count(0) >= 2
         a = loop.count
         wait_for(lambda: loop.count > a)
 
@@ -854,14 +907,19 @@ def test_deferred_action_keeps_deadline_and_exact_terminal_replies(ctl, monkeypa
         ctl.interpretation_service = None
 
 
-def test_actions_wait_for_a_checkpoint_and_time_out(ctl, fast):
+def test_actions_wait_for_a_checkpoint_and_time_out(ctl, timers):
     t = Fake()
     r = ctl.attach(t)
     caliper.action("save", lambda: "saved")
     assert ctl.state == "none"
+    before = time.monotonic()
     assert control(r, "run", name="save")["status"] == "queued"
+    after = time.monotonic()
     assert t.controls()[-1]["run"]["state"] == "none" and t.controls()[-1]["actions"][0]["queued"]
-    wait_for(lambda: len(t.replies) == 1)
+    assert not t.replies
+    due = fire(timers, ctl._expire)                    # no checkpoint came within ACTION_WAIT_S
+    assert before + C.ACTION_WAIT_S <= due <= after + C.ACTION_WAIT_S
+    assert len(t.replies) == 1
     reply = t.replies[0][1]
     assert reply["status"] == "error" and reply["error"]["code"] == "timeout"
     assert not ctl.queue and not t.controls()[-1]["actions"][0]["queued"]
@@ -1073,7 +1131,7 @@ def test_static_details(ctl, routes):
         caliper.items("test", details=[1, 2])
 
 
-def test_details_function_runs_off_the_training_thread(ctl, routes, fast):
+def test_details_function_runs_off_the_training_thread(ctl, timers, routes):
     t, r = routes
     ctl.view_items_call("embedding", "points", "test")
     seen = []
@@ -1097,7 +1155,7 @@ def test_details_function_runs_off_the_training_thread(ctl, routes, fast):
     assert t.selections()[-1]["details"]["values"] == [[4]]
 
 
-def test_details_errors_time_outs_and_stale_results(ctl, routes, fast):
+def test_details_errors_time_outs_and_stale_results(ctl, timers, routes):
     t, r = routes
     ctl.view_items_call("embedding", "points", "test")
     caliper.items("test", details=lambda ids: 1 / 0)
@@ -1107,15 +1165,19 @@ def test_details_errors_time_outs_and_stale_results(ctl, routes, fast):
     gate = threading.Event()
 
     def slow(ids):
-        gate.wait(5)  # hang guard
+        gate.wait()
         return {"label": list(ids)}
 
     caliper.items("test", details=slow)
-    select(r, "embedding", {"space": "test", "items": [2]})
-    wait_for(lambda: len(t.selections()) == 4)
-    assert t.selections()[-1]["details_error"].startswith("timeout")
-    select(r, "embedding", {"space": "test", "items": [5]})     # waits behind the slow one
-    gate.set()
+    try:
+        select(r, "embedding", {"space": "test", "items": [2]})
+        assert len(t.selections()) == 3
+        fire(timers, ctl._details_late)                              # the slow job passed its time
+        assert len(t.selections()) == 4
+        assert t.selections()[-1]["details_error"].startswith("timeout")
+        select(r, "embedding", {"space": "test", "items": [5]})     # waits behind the slow one
+    finally:
+        gate.set()                                                   # the slow job returns on every path
     # the details of [5] come after whatever the slow job for [2] would send,
     # since the jobs run in order: wait for them rather than for a while
     wait_for(lambda: any(s["items"] == [5] and ("details" in s or "details_error" in s)

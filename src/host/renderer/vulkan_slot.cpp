@@ -286,6 +286,19 @@ struct VulkanSlotFrame::State {
         return true;
     }
 
+    bool start_commands(VkCommandBuffer* command) {
+        const auto& d = *programs->device;
+        VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        alloc.commandPool = pool;
+        alloc.commandBufferCount = 1;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        if (!check(d.vk.vkAllocateCommandBuffers(d.device, &alloc, command),
+                   "vkAllocateCommandBuffers", failure)) return false;
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        return check(d.vk.vkBeginCommandBuffer(*command, &begin), "vkBeginCommandBuffer", failure);
+    }
+
     bool submit() {
         const auto& d = *programs->device;
         if (!import()) return false;
@@ -307,17 +320,8 @@ struct VulkanSlotFrame::State {
         create.queueFamilyIndex = d.family;
         if (!check(d.vk.vkCreateCommandPool(d.device, &create, nullptr, &pool),
                    "vkCreateCommandPool", failure)) return false;
-        VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        alloc.commandPool = pool;
-        alloc.commandBufferCount = 1;
-        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         VkCommandBuffer command;
-        if (!check(d.vk.vkAllocateCommandBuffers(d.device, &alloc, &command),
-                   "vkAllocateCommandBuffers", failure)) return false;
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (!check(d.vk.vkBeginCommandBuffer(command, &begin), "vkBeginCommandBuffer", failure) ||
-            !bind(command)) return false;
+        if (!start_commands(&command) || !bind(command)) return false;
 
         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -330,13 +334,23 @@ struct VulkanSlotFrame::State {
         d.vk.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, kernel.pipeline);
         d.vk.vkCmdDispatch(command, nx, ny, 1);
 
-        barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        if (readback) {
+        return finish_commands(command, extent, false);
+    }
+
+    bool finish_commands(VkCommandBuffer command, VkExtent3D extent, bool sampled) {
+        const auto& d = *programs->device;
+        VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        barrier.oldLayout = sampled ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        barrier.srcAccessMask = sampled ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_SHADER_WRITE_BIT;
+        if (readback || sampled) {
             barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            d.vk.vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+            d.vk.vkCmdPipelineBarrier(command, sampled ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 0, nullptr, 0, nullptr, 1, &barrier);
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = extent;
@@ -351,13 +365,15 @@ struct VulkanSlotFrame::State {
         }
         barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        d.vk.vkCmdPipelineBarrier(command, readback ? VK_PIPELINE_STAGE_TRANSFER_BIT :
+        d.vk.vkCmdPipelineBarrier(command, (readback || sampled) ? VK_PIPELINE_STAGE_TRANSFER_BIT :
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
             0, nullptr, 0, nullptr, 1, &barrier);
         if (!check(d.vk.vkEndCommandBuffer(command), "vkEndCommandBuffer", failure)) return false;
         VkFenceCreateInfo fence_info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (!check(d.vk.vkCreateFence(d.device, &fence_info, nullptr, &fence), "vkCreateFence", failure))
-            return false;
+        if (sampled) {
+            if (!check(d.vk.vkResetFences(d.device, 1, &fence), "vkResetFences", failure)) return false;
+        } else if (!check(d.vk.vkCreateFence(d.device, &fence_info, nullptr, &fence),
+                          "vkCreateFence", failure)) return false;
         VkSubmitInfo work{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         work.commandBufferCount = 1;
         work.pCommandBuffers = &command;
@@ -476,6 +492,33 @@ bool VulkanSlotFrame::wait(std::string& error) {
     const auto status = state_->advance(true);
     error = state_->failure;
     return status == ReadStatus::Complete;
+}
+
+bool VulkanSlotFrame::read_pixels(std::string& error) {
+    error.clear();
+    if (pixels()) return true;
+    auto& s = *state_;
+    if (!texture() || s.programs->stopped) {
+        error = "The Vulkan frame is unavailable for readback.";
+        return false;
+    }
+    const auto& snap = s.slot.snapshot;
+    const VkExtent3D extent{uint32_t(snap.shape[1]), uint32_t(snap.shape[0]), 1};
+    VkCommandBuffer command;
+    if (!s.programs->device->allocate(s.output, s.slot.payload.bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s.failure) ||
+        !s.start_commands(&command) || !s.finish_commands(command, extent, true)) {
+        // A rejected transfer leaves the previously displayed frame intact.
+        if (s.submitted) {
+            s.status = ReadStatus::Failed;
+            error = s.failure;
+        } else {
+            s.output = {};
+            error = std::exchange(s.failure, {});
+        }
+        return false;
+    }
+    s.status = ReadStatus::Pending;
+    return wait(error);
 }
 
 const caliper_live::CudaSlot& VulkanSlotFrame::slot() const { return state_->slot; }

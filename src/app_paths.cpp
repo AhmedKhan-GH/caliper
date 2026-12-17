@@ -263,6 +263,13 @@ std::string bundle_resources_dir() {
             return (can_ec ? res : canon).string();
         }
     }
+#elif defined(__linux__)
+    const fs::path exe_dir(executable_dir());
+    if (exe_dir.filename() == "bin") {
+        const fs::path resources = exe_dir.parent_path() / "share" / "caliper";
+        std::error_code ec;
+        if (fs::is_regular_file(resources / "demos.json", ec)) return resources.string();
+    }
 #endif
     return {};
 }
@@ -319,6 +326,11 @@ std::string demo_workspaces_root() {
 }
 
 std::string managed_runtime_dir() {
+#ifdef __linux__
+    // An installed app uses the Python runtime shipped with its own prefix.
+    const std::string resources = bundle_resources_dir();
+    if (!resources.empty()) return resources;
+#endif
     // Calling app_data_location() in a guarded run without an explicit safe
     // CALIPER_DATA_DIR (or embed override) terminates the process.
     const auto can_query_app_data = []() -> bool {

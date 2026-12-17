@@ -119,7 +119,8 @@ protected:
     bool on_create_bind_group(uint32_t slot, const BindGroupDesc& d, std::string* error) override;
     void on_destroy(uint64_t handle) override;
     void on_write_buffer(uint32_t slot, uint64_t offset, const void* data, uint64_t size, bool in_use) override;
-    void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use) override;
+    bool on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use,
+                          std::string* error) override;
     void* on_mapped(uint32_t slot) override;
     bool on_import_buffer(uint32_t slot, const ExternalBuffer& ext, ImportResult* r) override;
     bool on_import_texture(uint32_t slot, const ExternalTexture& ext, ImportResult* r) override;

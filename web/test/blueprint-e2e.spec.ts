@@ -25,7 +25,7 @@ import {
   CALIPER_DATA_DIR,
   CALIPER_WINDOW_SIZE,
 } from '../src/env.gen.js';
-import { pageState, settled } from './blueprint-mock.js';
+import { PAGE_CANVAS, pageState, settled, shownPanels, type Json } from './blueprint-mock.js';
 import { REPO, WEB } from './util.js';
 
 const BIN = process.env.CALIPER_BIN ?? '';
@@ -34,7 +34,7 @@ const DATA = process.env.CALIPER_BLUEPRINT_E2E_DATA ?? '';
 const SHOTS = process.env.CALIPER_SHOTS ?? '';
 
 test.beforeEach(({}, info) => {
-  test.skip(info.project.name !== 'swiftshader', 'the blueprint page draws with Canvas 2D: one project is enough');
+  test.skip(info.project.name !== 'swiftshader', 'the production page uses the software WebGPU adapter here');
   test.skip(!BIN || !fs.existsSync(BIN), 'needs the built app in CALIPER_BIN');
   test.skip(!DATA && !fs.existsSync(PYTHON), 'needs a Python with pyarrow in CALIPER_PYTHON');
 });
@@ -131,19 +131,27 @@ test('a saved instrument opens in the browser from the running app', async ({ pa
     const s = await settled(page, 3);
     expect(s.status).toBe('connected');
     expect(s.title).toBe('Run 42');
-    expect(s.panels.map((p) => [p.id, p.primitive, p.drawn])).toEqual([
-      ['curves', 'series', true], ['attention', 'heatmap', true], ['rows', 'table', true]]);
-    expect(s.panels[0].title).toBe('Loss and accuracy');
-    expect(s.panels[2].title).toBe('run42_metrics');
-    // The layout of the native runtime over the page's area: 1440 x 850 under the bar, over the status strip.
-    expect(s.panels.map((p) => p.rect)).toEqual([
-      { x: 0, y: 0, w: 720, h: 552 }, { x: 721, y: 0, w: 719, h: 552 }, { x: 0, y: 553, w: 1440, h: 297 }]);
+    await expect(page).toHaveTitle('Run 42 · Caliper Web');
+    await expect(page.locator(PAGE_CANVAS)).toHaveCount(1);
+    const panels = shownPanels(s);
+    expect(panels.map((p) => [p.id, p.primitive, p.state])).toEqual([
+      ['curves', 'series', null], ['attention', 'heatmap', null], ['rows', 'table', null],
+    ]);
+    expect(panels[0].title).toBe('Loss and accuracy');
+    expect(panels[2].title).toBe('run42_metrics');
+    const [, , w, h] = s.page.area;
+    const split = Math.round((h - 1) * 0.65);
+    expect(w).toBe(1440);
+    expect(s.page.layout.map((p: Json) => p.rect)).toEqual([
+      { x: 0, y: 0, w: 720, h: split }, { x: 721, y: 0, w: 719, h: split },
+      { x: 0, y: split + 1, w, h: h - split - 1 },
+    ]);
     if (!DATA) {
-      expect(s.panels[0].info).toBe('200 steps  2 lines');
-      expect(s.panels[1].info).toBe('8×8  0 … 1');
-      expect(s.panels[2].info).toBe('200 rows');
+      expect(panels[0].info).toBe('200 steps  2 lines');
+      expect(panels[1].info).toBe('8×8  0 … 1');
+      expect(panels[2].info).toBe('200 rows');
     }
-    await expect(page.locator('#status')).toContainText('3 panels');
+    expect(s.panelCount).toBe(3);
     // The page's token opens nothing beyond the page and its reads.
     const token = new URL(app.blueprintUrl).searchParams.get('token')!;
     const base = new URL(app.blueprintUrl).origin;
@@ -160,16 +168,14 @@ test('a saved instrument opens in the browser from the running app', async ({ pa
       fs.mkdirSync(SHOTS, { recursive: true });
       for (const [w, h] of [[2560, 1440], [1440, 900]]) {
         await page.setViewportSize({ width: w, height: h });
-        await page.waitForFunction(([w, h]) => {
-          const c = document.getElementById('canvas') as HTMLCanvasElement;
-          return c.width === w && c.height === h - 50;
-        }, [w, h]);
+        await expect.poll(() => page.locator(PAGE_CANVAS).boundingBox()).toMatchObject({ x: 0, y: 0, width: w, height: h });
+        await expect.poll(async () => (await pageState(page)).page.area[2]).toBe(w);
         await settled(page, 3);
         await page.screenshot({ path: path.join(SHOTS, `web-dashboard-${w}x${h}.png`) });
       }
     }
     expect(errors).toEqual([]);
-    expect((await pageState(page)).panels.every((p) => p.drawn)).toBe(true);
+    expect(shownPanels(await pageState(page)).map((p) => p.state)).toEqual([null, null, null]);
   } finally {
     await stopApp(app);
   }

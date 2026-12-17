@@ -25,18 +25,22 @@ const char* display_name(const char* name) {
 std::unique_ptr<HostRenderer> core_select_renderer(std::string* why) {
     // Renderer seam (docs/instruments/rendering.md): backend hints run before
     // the window exists; init() runs after. Metal on Apple and Vulkan on
-    // Windows (device-resident CUDA tensors through external-memory interop).
+    // Windows and supported Linux builds.
     const char* want = std::getenv(caliper_env::kRenderer);
     if (want && std::strcmp(want, "gl") == 0) {
         if (why)
             *why = std::string(caliper_env::kRenderer) +
                    "=gl asks for the OpenGL renderer, which was removed; "
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+                   "unset it to use Vulkan on Linux";
+#else
                    "unset it, and Caliper draws with Metal on macOS and Vulkan on Windows";
+#endif
         return nullptr;
     }
 #ifdef __APPLE__
     return make_metal_renderer();
-#elif defined(_WIN32)
+#elif defined(_WIN32) || (defined(__linux__) && defined(CALIPER_HAVE_VULKAN))
     return make_vulkan_renderer();
 #else
     if (why)
@@ -49,7 +53,11 @@ std::unique_ptr<HostRenderer> core_select_renderer(std::string* why) {
 std::string renderer_start_refusal(const char* name, const std::string& why) {
     return std::string("the ") + display_name(name) + " renderer could not start (" +
            (why.empty() ? std::string("no reason given") : why) +
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+           ")";
+#else
            "), and there is no fallback renderer until the WebGPU fallback through Dawn lands";
+#endif
 }
 
 void core_create_ui_context() {

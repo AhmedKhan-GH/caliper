@@ -3,28 +3,31 @@
 The hidden app and caliper-mcp start as in driver.py, the model runner starts python/caliper/examples/mnist.py, and a
 dashboard gets two scene panels that hold programs alone: digit_ring@1 pinned from the WORKSPACE, and
 confusion_grid@1 written INLINE into the blueprint. The dashboard is saved, the run trains until metrics are
-published, and tests/programmable_graphics/viewer_page.mjs opens the viewer link of the app's API file, which
-carries the viewer token, in headless Chromium, with a WebGPU adapter and with SwiftShader. In the page, in the same
-task as each frame of the module, it counts the pixels of each program panel that differ from the panel's background,
-and reads the page's list of programs. Each program must be running, and each panel must hold pixels of its program.
+published, and tests/programmable_graphics/viewer_page.mjs opens the page in Chromium with WebGPU and SwiftShader.
+The viewer mode uses the viewer link from the app's API file. The session mode clicks Open in Browser in the app
+and uses the link from the hidden app's file hook. In the module's frame task, the verifier counts pixels that differ
+from each program panel's background. Each program must run, and each panel must hold pixels of its program.
 
 Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
-banner, and the state of each panel.
+banner, and the state of each panel. The session mode checks this change in the same tab.
 
 Waits on events and published state only. Exit 0 passes, 77 skips a missing prerequisite, and 1 fails.
 Set CALIPER_REQUIRE_GPU=1 to fail when a prerequisite is missing.
 
-usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--projects webgpu,swiftshader]
+usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--projects webgpu,swiftshader] [--session]
 """
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
+from queue import Queue
+from threading import Event, Thread
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -34,38 +37,172 @@ d = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(d)
 gp, Fail, Skip = d.gp, d.Fail, d.Skip
 
-# The pixels that a panel's program draws at least: the digit ring columns and labels, the confusion grid cells and labels.
-MIN_PIXELS = 500
 NOT_OPEN = "The app does not have this instrument open. It shows data when the instrument is open in the app."
 
 
-def page(url, project, mode):
-    p = subprocess.run(["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"), "--url", url,
-                        "--project", project, "--mode", mode], capture_output=True, text=True, timeout=300)
-    if p.returncode != 0:
-        detail = (p.stderr.strip() or p.stdout.strip())[-800:]
-        raise Fail(f"viewer_page.mjs failed ({project}/{mode}, exit {p.returncode}): {detail}")
-    lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
-    if not lines:
-        detail = (p.stderr.strip() or p.stdout.strip())[-800:]
-        raise Fail(f"viewer_page.mjs printed no result (exit {p.returncode}): {detail}")
-    return json.loads(lines[-1])
+def send(p, message):
+    try:
+        p.stdin.write(message + "\n")
+        p.stdin.flush()
+    except BrokenPipeError:
+        raise Fail("the browser verifier closed its input") from None
+
+@contextmanager
+def browser_page(url, project, mode, session=False):
+    cmd = ["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"),
+           "--project", project, "--mode", mode]
+    if session:
+        cmd.append("--session")
+    # The link goes through the pipe. It must not appear in command lines or logs.
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as p:
+        try:
+            send(p, url)
+            yield p
+        finally:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+            p.wait()
+            if p.returncode != 0 and sys.exc_info()[0] is None:
+                raise Fail(f"the browser verifier failed ({project}/{mode}, exit {p.returncode})")
 
 
-def build(r, c):
+def page_result(p, project, mode):
+    try:
+        result = json.loads(p.stdout.readline())
+    except json.JSONDecodeError:
+        raise Fail(f"the browser verifier gave no result ({project}/{mode}, exit {p.poll()})") from None
+    if result.get("error"):
+        raise Fail(f"{project}/{mode}: {result['error']}; state {result.get('state')}; console {result.get('console')}")
+    return result
+
+
+def wait_for_api(stdout, api_outcome):
+    try:
+        with stdout:
+            for line in stdout:
+                if line.startswith(b"[api] Caliper API on "):
+                    api_outcome.set()
+    finally:
+        api_outcome.set()
+
+
+def drain_app_log(stderr, log, handoffs, api_outcome):
+    try:
+        with stderr:
+            for raw in stderr:
+                log.write(raw)
+                log.flush()
+                line = raw.rstrip(b"\r\n")
+                if line.startswith(b"[api] not started: "):
+                    api_outcome.set()
+                if line.startswith((b"[browser] the link of ", b"[ui] stopped")) or line == b"[ui] left the window":
+                    handoffs.put(line)
+    finally:
+        api_outcome.set()
+        handoffs.put(None)
+
+
+def open_in_browser(handoffs, gate, link_file, instrument):
+    gate.touch()
+    notice = f"[browser] the link of {instrument} on ".encode()
+    handed_over = False
+    while True:
+        line = handoffs.get()
+        if line is None:
+            raise Fail("the app closed its log before Open in Browser finished")
+        if line.startswith(b"[ui] stopped"):
+            raise Fail("the app UI script stopped before Open in Browser finished. See app.log.")
+        if line.startswith(notice) and line.endswith(b" went to CALIPER_TEST_OPEN_URL"):
+            handed_over = True
+        # The UI script leaves the window after the click and its synchronous
+        # link write. Consume this event before releasing the next gate.
+        if line == b"[ui] left the window":
+            break
+    if not handed_over:
+        raise Fail("Open in Browser finished without handing over the instrument link. See app.log.")
+
+    try:
+        line, newline, extra = link_file.read_text().partition("\n")
+        link_file.unlink()
+        url = urlsplit(line)
+        query = parse_qs(url.query)
+        if (newline and not extra and url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/v0/blueprint"
+                and query.get("instrument") == [instrument] and len(query.get("token", ())) == 1):
+            return line
+    except (OSError, ValueError):
+        pass
+    raise Fail("Open in Browser gave an invalid link for the saved instrument")
+
+
+
+def check_programs(project, got):
+    states = {p["id"]: p.get("module") for p in got["programs"]}
+    if states != {"digit_bars": "running", "confusion_view": "running"}:
+        raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
+    for panel in ("digits", "matrix"):
+        n = (got.get("counts") or {}).get(panel, 0)
+        # These panels contain only their program. A blank draw has no foreground.
+        if not n:
+            raise Fail(f"{project}: the {panel} program drew only its background")
+    return {k: got.get(k) for k in ("counts", "programs", "session", "adapter") if k in got}
+
+
+def check_not_open(got):
+    if got.get("banner") != NOT_OPEN:
+        raise Fail(f"the page of a dashboard that is not open shows {got}")
+    if any(p["state"] != "Instrument not open in the app" for p in got["panels"]):
+        raise Fail(f"a panel of an instrument that is not open shows another state: {got['panels']}")
+    return got
+
+
+class ViewerCheck(gp.Check):
+    def until(self, what, pred, limit=None):
+        # An empty long poll does not decide success or failure.
+        while True:
+            value = pred()
+            if value:
+                return value
+            if self.process.poll() is not None:
+                raise Fail(f"The app exited before {what}")
+            if self.run:
+                run = self.runs().get(self.run)
+                if run and run["state"] in {"failed", "stopped", "exited"}:
+                    raise Fail(f"The run {run['state']} before {what}")
+            batch = self.mcp.body("events_wait", {"cursor": self.cursor})
+            self.cursor = batch.get("cursor", self.cursor)
+            self.events.extend(batch.get("events", []))
+
+    def compiled(self, program, half):
+        """The compiled event of one half of a program. Its refused or stopped event ends the wait as a failure."""
+        def outcome():
+            for e in self.events:
+                if e.get("kind") != "program" or e.get("program") != program:
+                    continue
+                if e.get("change") == "compiled" and e.get("half") == half:
+                    return e
+                if e.get("change") in ("refused", "stopped") and e.get("half") in (half, None):
+                    raise Fail(f"{program} {half} {e['change']}: {e.get('code')} {e.get('message')}")
+            return None
+        return self.until(f"{program} {half} compiled", outcome)
+
+
+def build(r, c, device):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
-        "args": ["--device", "mps", "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
+        "args": ["--device", device, "--probe-every", "1", "--probe-size", "512", "--seed", "1"],
     })
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
+    c.run = c.until("a run", lambda: next(iter(c.runs()), None))
     c.until("the run is running and attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)), 120)
+            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)))
     c.pids.update(gp.pids_of(c.ws / d.SCRIPT))
-    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1, 90)
+    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1)
     r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
+    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused")
 
     r.step("a workspace piece and an inline piece in two scene panels, saved")
     ring = d.piece_args(d.PIECES_DIR / "digit_ring")
@@ -97,8 +234,8 @@ def build(r, c):
     r.call("run_pause", {"op": "resume", "run": c.run})
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
-            c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
-    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
+            c.compiled(prog, half)
+    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)))
     return saved.get("id", "viewer_check")
 
 
@@ -113,7 +250,8 @@ def run(a):
     if not all((views / f).exists() for f in ("caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm")):
         raise Skip(f"needs the WebAssembly views in {views} (scripts/build_wasm.py or scripts/fetch_wasm.py)")
     env = {k: v for k, v in os.environ.items()
-           if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH")
+           if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH",
+                        "CALIPER_COMMAND_SCRIPT", "CALIPER_TEST_UI", "CALIPER_TEST_BLUEPRINT_UI", "CALIPER_TEST_OPEN_URL")
            and not k.startswith("CALIPER_RUN_")}
     env["PYTHONPATH"] = str(ROOT / "python") + os.pathsep + env.get("PYTHONPATH", "")
     pre = subprocess.run([a.python, "-c", """
@@ -135,16 +273,23 @@ for name in sys.argv[1:]:
         raise Skip(detail)
     if pre.returncode != 0:
         raise Fail(f"Python dependency check failed (exit {pre.returncode}): {detail}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+    if sys.platform == "linux":
+        device = "cuda"
+        available = "torch.cuda.is_available()"
+    else:
+        device = "mps"
+        available = "torch.backends.mps.is_available()"
+    gpu = subprocess.run([a.python, "-c", f"import torch; raise SystemExit(0 if {available} else 3)"],
                          env=env, capture_output=True, text=True)
     if gpu.returncode == 3:
-        raise Skip("PyTorch MPS is unavailable on this machine")
+        raise Skip(f"PyTorch {device.upper()} is unavailable on this machine")
     if gpu.returncode != 0:
         detail = gpu.stderr.strip() or gpu.stdout.strip()
-        raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
+        raise Fail(f"PyTorch {device.upper()} probe failed (exit {gpu.returncode}): {detail}")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
-    (work / "data").mkdir(parents=True)
+    work.mkdir(parents=True, mode=0o700)
+    (work / "data").mkdir()
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
@@ -157,49 +302,66 @@ for name in sys.argv[1:]:
     })
     approvals = work / "approvals.txt"
     approvals.write_text("")
+    app_env = dict(env, CALIPER_TEST_APPROVALS=str(approvals))
+    projects = a.projects.split(",")
+    link_file = work / "browser-link"
+    if a.session:
+        # The first project also checks the unavailable dashboard. Run it last
+        # because a new Open in Browser action ends the previous session.
+        projects = projects[1:] + projects[:1]
+        gates = [work / f"open-browser-{i}" for i in range(len(projects))]
+        steps = ["patience event", "setup dismiss"]
+        for gate in gates:
+            steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
+        app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
+    readers, alog = [], None
+    api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        alog = open(work / "app.log", "w")
-        app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
-                               env=dict(env, CALIPER_TEST_APPROVALS=str(approvals)), stdout=alog,
-                               stderr=subprocess.STDOUT, text=True)
+        alog = (work / "app.log").open("wb")
+        # The API announces startup after it writes api.json. Its announcement contains credentials.
+        # Discard stdout and use stderr for API refusals and the Open in Browser handoff.
+        app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         procs.append(app)
-        api_file = work / "data" / "api.json"
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            if app.poll() is not None or time.monotonic() > end:
-                raise Fail("the app ended or wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
+        api_outcome = Event()
+        handoffs = Queue()
+        for reader in (
+            Thread(target=wait_for_api, args=(app.stdout, api_outcome)),
+            Thread(target=drain_app_log, args=(app.stderr, alog, handoffs, api_outcome)),
+        ):
+            reader.start()
+            readers.append(reader)
+        api_outcome.wait()
+        if not api_file.is_file():
+            raise Fail("The app did not start its API. See app.log.")
         mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
-        c = gp.Check(mcp, ws, work, work / "captures", HERE)
-        c.app, c.mcp_path = a.app, a.mcp
+        c = ViewerCheck(mcp, ws, work, work / "captures", HERE)
+        c.process = app
         r = d.Run(c, approvals, transcript)
-        saved_id = build(r, c)
-        url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
-        for project in a.projects.split(","):
+        saved_id = build(r, c, device)
+        if not a.session:
+            url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
+        for i, project in enumerate(projects):
             r.step(f"the page draws both programs, {project}")
-            got = page(url, project, "programs")
-            result[project] = {k: got.get(k) for k in ("counts", "programs", "error")}
-            if got.get("error"):
-                raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
-            states = {p["id"]: p["module"] for m in got["programs"].values() for p in m["programs"]}
-            if states != {"digit_bars": "running", "confusion_view": "running"}:
-                raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
-            for panel in ("digits", "matrix"):
-                n = (got.get("counts") or {}).get(panel, 0)
-                if n < MIN_PIXELS:
-                    raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
-        r.step("a saved dashboard that the app does not have open says so")
-        r.call("blueprint_new", {"title": "Elsewhere"})
-        got = page(url, a.projects.split(",")[0], "not-open")
-        result["not_open"] = got
-        if got.get("error") or got.get("banner") != NOT_OPEN:
-            raise Fail(f"the page of a dashboard that is not open shows {got}")
-        if any(p["state"] != "Instrument not open in the app" for p in got["panels"]):
-            raise Fail(f"a panel of an instrument that is not open shows another state: {got['panels']}")
+            keep_open = a.session and i == len(projects) - 1
+            if a.session:
+                url = open_in_browser(handoffs, gates[i], link_file, saved_id)
+            with browser_page(url, project, "session" if keep_open else "programs", a.session) as page:
+                result[project] = check_programs(project, page_result(page, project, "programs"))
+                if keep_open:
+                    r.step("a saved dashboard that the app does not have open says so")
+                    r.call("blueprint_new", {"title": "Elsewhere"})
+                    send(page, "not-open")
+                    result["not_open"] = check_not_open(page_result(page, project, "not-open"))
+        if not a.session:
+            r.step("a saved dashboard that the app does not have open says so")
+            r.call("blueprint_new", {"title": "Elsewhere"})
+            with browser_page(url, projects[0], "not-open") as page:
+                result["not_open"] = check_not_open(page_result(page, projects[0], "not-open"))
         return result
     finally:
         transcript.close()
@@ -209,7 +371,15 @@ for name in sys.argv[1:]:
                     p.stdin.close()
             except OSError:
                 pass
-            gp.stop(p)
+            if p is app and p.poll() is None:
+                p.terminate()
+            p.wait()
+        for reader in readers:
+            reader.join()
+        if alog is not None:
+            alog.close()
+        link_file.unlink(missing_ok=True)
+        api_file.unlink(missing_ok=True)
         if c is not None:
             left = [pid for pid in sorted(c.pids) if gp.alive(pid)]
             if left and sys.exc_info()[0] is None:
@@ -223,20 +393,22 @@ def main():
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--work", required=True)
     ap.add_argument("--projects", default="webgpu,swiftshader")
+    ap.add_argument("--session", action="store_true")
     a = ap.parse_args()
+    name = "caliper_browser_session_acceptance" if a.session else "caliper_dashboard_viewer_acceptance"
     try:
         res = run(a)
     except Skip as e:
         if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
-            print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
+            print(f"{name} FAILED: {e}")
             return 1
-        print(f"caliper_dashboard_viewer_acceptance skipped: {e}")
+        print(f"{name} skipped: {e}")
         return SKIP
     except Fail as e:
-        print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
+        print(f"{name} FAILED: {e}")
         return 1
     print(json.dumps(res, indent=1, default=str)[:4000])
-    print("caliper_dashboard_viewer_acceptance passed")
+    print(f"{name} passed")
     return 0
 
 

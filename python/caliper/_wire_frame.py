@@ -160,6 +160,7 @@ CAP_ARROW_IPC = "arrow_ipc"
 CAP_CONTROLS = "controls"                  # 3.1
 CAP_SELECTION = "selection"                # 3.1
 CAP_FINISHED_RUNS = "finished_runs"        # 3.2: CONTROLS run state "finished"
+CAP_EVAL_FULL_OCCLUDE = "eval_full_occlude"  # owned run.eval with full occlusion
 CAP_AUDIO = "audio"                        # 3.2 draft: kind audio (9)
 AUDIO_MIN_RATE_HZ = 8000
 AUDIO_MAX_RATE_HZ = 192000

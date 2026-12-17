@@ -780,12 +780,12 @@ def drive(a) -> dict:
             budget.until("MNIST run paused for evaluation", lambda: mcp.runs()[run_id]["state"] == "paused")
 
         if original_id == "stroke_evidence":
-            from finished_stock import stroke_evidence_complete
+            from finished_stock import stroke_evidence_result
 
             approve(approvals, "approve state.set mcp")
             mcp.call("state_set", {"id": "stamp_digit", "value": 7})  # same stamp as finished_stock.py
             budget.until("Stroke Evidence copy receives the ink evaluation and its evidence",
-                         lambda: stroke_evidence_complete(mcp))
+                         lambda: stroke_evidence_result(mcp) is not None)
 
         budget.until(f"{original_id} panels ready with live MNIST data", panels_ready_now)
         check_ui_data(mcp, panel_slots, Fail)

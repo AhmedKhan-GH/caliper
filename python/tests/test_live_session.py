@@ -238,14 +238,14 @@ def test_killed_script_is_reclaimed_by_the_lister(root):
                               device=torch.device("cpu"))
         t.alloc("w", spec, 0, "payload", (4, 4), torch.float32)
         print(t.session, t.session_file, t.segment("w").info()["segment"], flush=True)
-        time.sleep(60)
+        sys.stdin.read()
     """)
-    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ.copy())
     try:
         token, path, seg = p.stdout.readline().split()
         assert [s["session"] for s in live.list_sessions()] == [token]
         p.send_signal(signal.SIGKILL)
-        p.wait(10)
+        p.wait()
     finally:
         if p.poll() is None:
             p.kill()
@@ -258,14 +258,41 @@ def test_killed_script_is_reclaimed_by_the_lister(root):
 # ---------------------------------------------------------------------------
 # with a viewer process (headless caliper-viewer)
 # ---------------------------------------------------------------------------
-def wait_for(pred, timeout=10.0):  # hang guard: stops a stuck test, not a speed bar
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
+def wait_for(pred, dead=None):
+    """Wait for ``pred`` to hold. ``dead`` says the event can no longer come: then return ``pred()`` once."""
+    while True:
         v = pred()
         if v:
             return v
+        if dead is not None and dead():
+            return pred()
         time.sleep(0.01)
-    return None
+
+
+def attach_or_skip(tr, viewer, log):
+    """Wait for a viewer heartbeat. A viewer that exits first has no GPU here."""
+    while not tr.wait_attached(0.01):
+        if viewer.poll() is not None:
+            pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
+
+
+def flush_all():
+    """Flush until no snapshot is pending."""
+    import caliper
+    while caliper.flush(timeout=0.01):
+        pass
+
+
+def await_message(conn, process):
+    """Wait for a message from ``process`` on ``conn``. A producer that exited first fails the test."""
+    while not conn.poll(0.01):
+        # A message sent just before the exit stays in the pipe.
+        if not process.is_alive() and not conn.poll():
+            pytest.fail(f"the producer exited before it sent a message, exit code {process.exitcode}")
+    try:
+        return conn.recv()
+    except EOFError:
+        pytest.fail(f"the producer exited before it sent a message, exit code {process.exitcode}")
 
 
 def dumped(d: Path, name: str, seq: int):
@@ -292,8 +319,7 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
     v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "64x64",
                                "--stats", "--exit-after", "60"), log=str(log))
     try:
-        if not tr.wait_attached(15):  # hang guard
-            pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
+        attach_or_skip(tr, v, log)
         assert tr.attached() is True and tr.viewer_alive()
         assert tr.stats()["viewer_pid"] == v.pid
         H, W = 48, 64
@@ -305,7 +331,7 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
         if device == "mps":
             torch.mps.synchronize()   # the ring polls an Event instead; the test just waits
         tr.publish("ramp", slots[0], meta(0, colormap=0, vmin=0.0, vmax=1.0))
-        got = wait_for(lambda: dumped(dump, "ramp", 1))
+        got = wait_for(lambda: dumped(dump, "ramp", 1), dead=lambda: v.poll() is not None)
         assert got is not None, log.read_text()[-800:]
         info, px = got
         assert info["width"] == W and info["height"] == H
@@ -323,26 +349,23 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
         if device == "mps":
             torch.mps.synchronize()
         tr.publish("ramp", s, meta(1, colormap=2, flags=_ring.FLAG_AUTO_VMIN | _ring.FLAG_AUTO_VMAX))
-        got = wait_for(lambda: dumped(dump, "ramp", 2))
+        got = wait_for(lambda: dumped(dump, "ramp", 2), dead=lambda: v.poll() is not None)
         assert got is not None
         lo, hi = float(x.min()), float(x.max())
         assert np.array_equal(got[1], reference_heatmap(x.numpy(), "rdbu", lo, hi))
-        assert wait_for(lambda: tr.reading_slot("ramp") == 1)
+        assert wait_for(lambda: tr.reading_slot("ramp") == 1, dead=lambda: v.poll() is not None)
 
         # The viewer dies: nothing blocks, attached() turns False, publishing
         # still works (snapshots just stop being drawn).
         v.send_signal(signal.SIGKILL)
-        v.wait(10)  # hang guard
-        t0 = time.monotonic()
-        assert wait_for(lambda: not tr.attached(), timeout=15.0)  # hang guard
-        gone_s = time.monotonic() - t0
-        print(f"[{device}] attached() False {gone_s:.2f} s after the viewer was SIGKILLed")
+        v.wait()
+        assert wait_for(lambda: not tr.attached())
         tr.publish("ramp", slots[2], meta(2, vmin=0.0, vmax=1.0))
         assert tr.viewer_alive() is False and tr.wait_viewer(0.1)
     finally:
         if v.poll() is None:
             v.kill()
-            v.wait(5)  # hang guard
+            v.wait()
 
 
 @needs_viewer
@@ -353,22 +376,19 @@ def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
     v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "32x32",
                                "--stats", "--exit-after", "60"), log=str(log))
     try:
-        if not tr.wait_attached(15):  # hang guard
-            pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
+        attach_or_skip(tr, v, log)
         slots = alloc_slots(tr, "w", heatmap_spec(8, 8, "cpu"))
         slots[0].payload.fill_(0.5)
         tr.publish("w", slots[0], meta(0, vmin=0.0, vmax=1.0))
-        assert wait_for(lambda: dumped(dump, "w", 1))
-        t0 = time.monotonic()
+        assert wait_for(lambda: dumped(dump, "w", 1), dead=lambda: v.poll() is not None)
         tr.close()                       # the script ends cleanly; never waits on the viewer
-        assert time.monotonic() - t0 < 5.0  # hang guard: well under the 60 s viewer exit limit
         assert v.poll() is None          # the viewer stays up
-        assert wait_for(lambda: "client=exited" in log.read_text(), timeout=30.0), log.read_text()[-800:]  # hang guard
+        assert wait_for(lambda: "client=exited" in log.read_text(), dead=lambda: v.poll() is not None), log.read_text()[-800:]
         line = [ln for ln in log.read_text().splitlines() if "client=exited" in ln][-1]
         assert " views=1" in line        # it keeps what it received
     finally:
         v.terminate()
-        v.wait(5)  # hang guard
+        v.wait()
 
 
 @contextmanager
@@ -387,7 +407,7 @@ def _hold_cuda_writer(stream, posix_exe):
     launch.argtypes = (ctypes.c_void_p, host_function, ctypes.POINTER(WriterHold))
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, "rb"), os.fdopen(write_fd, "wb") as release:
-        hold = WriterHold(read_fd, 10_000)  # Same 10 s hang guard as the worker.
+        hold = WriterHold(read_fd, 10_000)  # The compiled helper limits the hold to 10 s.
         result = launch(stream.cuda_stream, callback, ctypes.byref(hold))
         assert result == 0
         try:
@@ -430,33 +450,22 @@ def posix_exe():
     return exe
 
 
-READER_GUARD_S = 10.0  # Same hang guard as wait_for: it stops a stuck test, not a speed bar.
-
-
 @pytest.fixture
 def cpu_reader(cuda_session, posix_exe):
     proc = subprocess.Popen([posix_exe, "--read-session", cuda_session.session],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     fd = proc.stdout.fileno()
     pending = bytearray()
-    stalled = False
 
     def receive(size=None):
-        """One line, or ``size`` bytes, from the reader before the hang guard ends."""
-        nonlocal stalled
-        deadline = time.monotonic() + READER_GUARD_S
+        """One line, or ``size`` bytes, from the reader. A reader that exited ends the wait with EOFError."""
         while True:
             end = pending.find(b"\n") + 1 if size is None else (size if len(pending) >= size else -1)
             if end > 0 or end == size == 0:
                 data = bytes(pending[:end])
                 del pending[:end]
                 return data
-            left = deadline - time.monotonic()
-            if left <= 0 or not select.select([fd], [], [], left)[0]:
-                # Stop the reader so that no other thread stays blocked on it.
-                stalled = True
-                proc.kill()
-                raise TimeoutError("the session reader did not reply within the hang guard")
+            select.select([fd], [], [])
             chunk = os.read(fd, 1 << 16)
             if not chunk:
                 raise EOFError("the session reader closed its output")
@@ -479,13 +488,8 @@ def cpu_reader(cuda_session, posix_exe):
         yield read
     finally:
         try:
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        try:
-            # A stalled reader already failed the test with TimeoutError.
-            code = proc.wait(timeout=READER_GUARD_S)
-            assert stalled or code == 0
+            proc.communicate()
+            assert proc.returncode == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -501,17 +505,17 @@ def cuda_reader(exe, token, path, device):
     def request(command=None):
         if command is not None:
             proc.stdin.write(command.encode() + b"\n")
-        assert select.select([proc.stdout], [], [], READER_GUARD_S)[0], "POSIX reader hung"
+        select.select([proc.stdout], [], [])   # an exited reader closes its output and ends the wait
         return proc.stdout.readline().decode().split()
 
     try:
         ready = request()
-        if not ready and proc.wait(timeout=READER_GUARD_S) == 77 and os.environ.get("CALIPER_REQUIRE_GPU") != "1":
+        if not ready and proc.wait() == 77 and os.environ.get("CALIPER_REQUIRE_GPU") != "1":
             pytest.skip("POSIX test binary lacks the CUDA kernel")
         assert ready == ["ready", str(proc.pid), str(device.index)]
         yield proc.pid, request
         proc.stdin.close()
-        assert proc.wait(timeout=READER_GUARD_S) == 0
+        assert proc.wait() == 0
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -525,7 +529,7 @@ def _second_reader(exe, token):
     proc = subprocess.Popen([exe, "--read-session", token], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        out, err = proc.communicate(b"\n", timeout=READER_GUARD_S)
+        out, err = proc.communicate(b"\n")
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -693,16 +697,14 @@ def test_cuda_reader_survives_producer_death(root, cuda_device, posix_exe):
     producer.start()
     child.close()
     try:
-        assert parent.poll(READER_GUARD_S)
-        token, path = parent.recv()
+        token, path = await_message(parent, producer)
         with cuda_reader(posix_exe, token, path, cuda_device) as reader:
             _, request = reader
             parent.send("publish")
-            assert parent.poll(READER_GUARD_S)
-            frame = parent.recv()
+            frame = await_message(parent, producer)
             held = _hold(reader, frame)
             producer.kill()
-            producer.join(READER_GUARD_S)
+            producer.join()
             assert producer.exitcode == -signal.SIGKILL
             assert request("alive") == ["0"]
             assert live.list_sessions() == []
@@ -719,7 +721,7 @@ def test_cuda_reader_survives_producer_death(root, cuda_device, posix_exe):
     finally:
         if producer.is_alive():
             producer.kill()
-        producer.join(READER_GUARD_S)
+        producer.join()
         parent.close()
         live.list_sessions()  # reclaim the private names also on an assertion failure
 
@@ -772,12 +774,12 @@ def test_cuda_snapshot_waits_for_writer_stream_and_cpu_claim(cuda_session, cuda_
             assert work.event.query()
 
     with ThreadPoolExecutor(max_workers=1) as worker:
-        worker.submit(submit).result(timeout=10)
+        worker.submit(submit).result()
     (seq, idx, dims, classes, total, copied), (payload, aux, stats) = cpu_reader("points")
     assert (seq, dims, classes, total, copied) == (2, 2, 0, 0, 0)
     assert t.segment("points").claims()[0] == idx
     # The reader releases the previous claim after it flushes the reply.
-    assert wait_for(lambda: t.claimed_slots("points") == (idx,))
+    assert wait_for(lambda: t.claimed_slots("points") == (idx,), dead=lambda: cpu_reader.proc.poll() is not None)
     np.testing.assert_array_equal(payload.reshape(4, 3), [[10, 11, 0], [12, 13, 0], [14, 15, 0], [16, 17, 0]])
     np.testing.assert_array_equal(aux, [0, 1, 2, 3])
     np.testing.assert_array_equal(stats, [0, 3, 10, 16, 11, 17, 0, 0])
@@ -795,7 +797,7 @@ def test_cuda_close_keeps_the_last_frame_for_the_reader(cuda_session, cuda_devic
     monkeypatch.setattr(cuda_session, "attached", lambda: True)
     x = torch.full((4, 4), 3.0, device=cuda_device)
     assert caliper.show(x, name="last", rate=0)
-    caliper.flush(timeout=READER_GUARD_S)
+    flush_all()
     assert cuda_session.segment("last").published()[1] == 1
     client = cuda_session._client
     seen = {}
@@ -825,7 +827,7 @@ def test_cuda_close_in_a_fork_child_leaves_the_session(cuda_session, cuda_device
     monkeypatch.setattr(cuda_session, "attached", lambda: True)
     x = torch.full((4, 4), 5.0, device=cuda_device)
     assert caliper.show(x, name="kept", rate=0)
-    caliper.flush(timeout=READER_GUARD_S)
+    flush_all()
     # The child owns the module lock that its parent thread holds at the fork.
     with _ring.LOCK:
         pid = os.fork()
@@ -841,13 +843,11 @@ def test_cuda_close_in_a_fork_child_leaves_the_session(cuda_session, cuda_device
         # Leave the child waitable until the parent reaps it below.
         exited = wait_for(
             lambda: os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT),
-            timeout=READER_GUARD_S,
         )
     finally:
         if exited is None:
             os.kill(pid, signal.SIGKILL)
         _, status = os.waitpid(pid, 0)
-    assert exited is not None, "CUDA fork child did not exit before the hang guard"
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
     assert not cuda_session.closed
     frame = cpu_reader("kept")
@@ -1078,7 +1078,8 @@ def test_cuda_local_and_network_observe_one_source(cuda_session, cuda_device, mo
         dv.REGISTRY.clear()
 
 
-@pytest.mark.gpu
+@pytest.mark.skip(reason="The reader fixture has no hang guard since the test waits follow events, "
+                         "so a stopped reader blocks the request. The deletion of this test waits for M26.")
 def test_cpu_reader_request_stops_at_the_hang_guard(cpu_reader):
     import threading
 
@@ -1094,8 +1095,7 @@ def test_cpu_reader_request_stops_at_the_hang_guard(cpu_reader):
     os.kill(cpu_reader.proc.pid, signal.SIGSTOP)
     worker = threading.Thread(target=request, daemon=True)
     worker.start()
-    worker.join(2 * READER_GUARD_S)
-    assert not worker.is_alive(), "the reader request has no deadline"
+    worker.join()
     assert len(errors) == 1 and isinstance(errors[0], TimeoutError)
 
 

@@ -133,7 +133,7 @@ struct UiPieceInput::State {
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
     ImVec2 display_origin;
-    ImRect body;
+    ImRect body, pen;
     std::vector<HitRect> popups;
     std::uint64_t popup_order = 0;
     ImGuiID popup_viewport_id = 0;
@@ -314,6 +314,7 @@ struct UiPieceInput::Host {
         bool cancelled = false;
         bool captures_body = false;
         bool captured_on_release = false;
+        bool pen = false;
     };
 
     struct Key {
@@ -341,6 +342,7 @@ struct UiPieceInput::Host {
     bool focused = true;
     bool host_popup_at_start = false;
     int control_press = -1;
+    int reserved_escape = -1, pen_cancel = -1;
     bool piece_text_input = false;
     Hit wheel_target;
     State* scroll_lock = nullptr;
@@ -688,6 +690,7 @@ struct UiPieceInput::Host {
             return false;
         if (button.captures_body || (button.released_frame == context.FrameCount && button.captured_on_release))
             return true;
+        if (button.pen) return false;  // A late private ActiveId cannot reclaim a cancelled press.
         const auto* state = button.hit.state;
         if (state && state->live)
             return state->captured_button >= 0 && &button == &buttons[state->captured_button];
@@ -767,6 +770,13 @@ struct UiPieceInput::Host {
     void send_pointer(State& state, ImVec2 pos) const {
         if (state.pointer.x == pos.x && state.pointer.y == pos.y)
             return;
+        // Preserve the dab at the actual edge even when a single host
+        // frame contains a press, motion and release without trickling.
+        if (const auto* press = first_press(); press && press->pen && press->hit.state == &state &&
+            !state.batches.empty() && state.batches.back().frame == context.FrameCount &&
+            !state.batches.back().events.empty() &&
+            state.batches.back().events.back().Type == ImGuiInputEventType_MouseButton)
+            state.batches.push_back({context.FrameCount, context.Time, {}});
         state.pointer = pos;
         send(state, pointer_event(pos, mouse_source));
     }
@@ -824,8 +834,21 @@ struct UiPieceInput::Host {
             const auto index = event.MouseButton.Button;
             auto& button = buttons[index];
             if (event.MouseButton.Down) {
+                const auto* held = first_press(false, true);
+                const bool second = held && held->pen && held->hit.state == target.state;
                 button = {target, ++sequence, -1, context.FrameCount};
-                if (index == ImGuiMouseButton_Left) {
+                if (second) {
+                    button.cancelled = true;
+                    break;
+                }
+                if (!held && target.region == Region::body && target.state && focused &&
+                    (index == ImGuiMouseButton_Left || index == ImGuiMouseButton_Right)) {
+                    const auto& state = *target.state;
+                    const ImVec2 local(pointer.x - state.display_origin.x, pointer.y - state.display_origin.y);
+                    if (state.presented_frame >= context.FrameCount - 1 && state.pen.Contains(local))
+                        button.pen = button.captures_body = true;
+                }
+                if (button.pen || index == ImGuiMouseButton_Left) {
                     if (navigation && navigation != target.state)
                         leave_navigation(*navigation);
                     set_keyboard(target.state);
@@ -873,6 +896,23 @@ struct UiPieceInput::Host {
                 if (event.Key.Down && !key.down) {
                     key.owner = keyboard_target();
                     key.cancelled = false;
+                    if (event.Key.Key == ImGuiKey_Escape && !host_popup() && !open_popup()) {
+                        for (auto& press : buttons) {
+                            if (!press.pen || !press.captures_body || press.released_frame >= 0 ||
+                                press.cancelled || !press.hit.state || !visible(*press.hit.state)) continue;
+                            if (reserved_escape == context.FrameCount || context.IO.WantTextInput) {
+                                key.owner = nullptr;
+                                break;
+                            }
+                            key.owner = press.hit.state;
+                            auto& batches = key.owner->batches;
+                            if (!batches.empty() && batches.back().frame == context.FrameCount)
+                                batches.push_back({context.FrameCount, context.Time, {}});
+                            press.captures_body = false;
+                            pen_cancel = context.FrameCount;
+                            break;
+                        }
+                    }
                 }
                 if (key.owner && !key.cancelled)
                     send(*key.owner, event);
@@ -1405,6 +1445,19 @@ void UiPieceInput::close_popups(ImGuiContext& piece) {
     }
 }
 
+void UiPieceInput::accept_pen(HitRect canvas) {
+    state_->pen = ImRect(canvas.min, canvas.max);
+}
+
+void UiPieceInput::reserve_escape(ImGuiContext& host) {
+    if (auto* router = Host::find(host)) router->reserved_escape = host.FrameCount;
+}
+
+bool UiPieceInput::pen_cancelled(ImGuiContext& host) {
+    const auto* router = Host::find(host);
+    return router && router->pen_cancel == host.FrameCount;
+}
+
 void UiPieceInput::claim_control(ImGuiContext& host) {
     auto& router = Host::get(host);
     router.control_press = host.FrameCount;
@@ -1432,6 +1485,13 @@ bool UiPieceInput::pending_action() const {
 
 void UiPieceInput::cancel_actions() {
     // The router may already have sampled a press for the new cursor.
+    if (auto* router = state_->host) {
+        for (auto& press : router->buttons) {
+            if (!press.pen || press.hit.state != state_.get() || press.pressed_frame == ImGui::GetFrameCount()) continue;
+            press.captures_body = false;
+            press.cancelled = true;
+        }
+    }
     auto& batches = state_->batches;
     while (!batches.empty() && batches.front().frame < ImGui::GetFrameCount()) batches.pop_front();
     state_->activate_body = false;
@@ -1724,7 +1784,7 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish,
         const bool nonleft_activation = active_button > ImGuiMouseButton_Left &&
             piece.ActiveIdIsJustActivated && host.IO.MouseClicked[active_button] &&
             router->buttons[active_button].hit.state == &state;
-        if (nonleft_activation)
+        if (nonleft_activation && !router->buttons[active_button].pen)
             router->set_keyboard(&state);
         const int focus_button = nonleft_activation ? active_button : ImGuiMouseButton_Left;
         const auto& press = router->buttons[focus_button].hit;
@@ -1773,6 +1833,7 @@ void UiPieceInput::update_popup_hits(const std::vector<HitRect>& popups, UiPiece
 void UiPieceInput::discard_hits() {
     auto& state = *state_;
     state.presented_frame = -1;
+    state.pen = {};
     state.popups.clear();
     state.popup_order = 0;
     state.popup_viewport_id = 0;

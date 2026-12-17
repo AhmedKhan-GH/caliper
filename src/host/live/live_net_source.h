@@ -1,7 +1,7 @@
 // live_net_source.h: a caliper_live::Source over wire protocol v3 (caliper/
 // live_net.h): the native app as a viewer of a producer (caliper.serve()) or
-// a hub (`caliper serve`) on the loopback interface. macOS only so far (the
-// slots are MTLBuffers); host-internal.
+// a hub (`caliper serve`) on the loopback interface. The renderer reads
+// shared Metal buffers on Apple and host memory on Linux.
 //
 // THE CONNECTION. A network thread, created by open_net_source() and joined by
 // the destructor, owns the WebSocket (net/ws.h). It sends HELLO as a viewer,
@@ -46,7 +46,7 @@
 //
 // THE HAND-OVER (the claim rules of live_source.h). Every method of Source is
 // called on the frame thread. Each view of a texture or points kind owns
-// kSlots shared-storage MTLBuffers on the renderer's device. The network thread
+// kSlots buffers with host access. The network thread
 // copies a received payload into a slot that is neither claimed (current or
 // previous) nor the newest completed one, then publishes it; take() claims the
 // newest completed slot. With two claims and one published slot at most, a
@@ -139,7 +139,7 @@ public:
 };
 
 // Starts the network thread. NULL with *err for a bad URL or a missing device.
-std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err,
+std::unique_ptr<NetSource> open_net_source(const std::string& url, void* device, std::string* err,
                                             std::shared_ptr<Retention> retention = {});
 
 }  // namespace caliper_live

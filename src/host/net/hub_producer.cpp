@@ -8,6 +8,7 @@
 #include "net/ws.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -54,6 +55,7 @@ void Hub::Impl::on_producer_hello(Peer& p, const wire::Hello& h) {
     }
     if (s) {
         const bool was_live = s->live;
+        const bool had_full_occlusion = s->eval_full_occlude_cap;
         if (s->producer) {
             auto old = peers.find(s->producer);
             if (old != peers.end()) {
@@ -79,10 +81,8 @@ void Hub::Impl::on_producer_hello(Peer& p, const wire::Hello& h) {
         p.session = s->id;
         welcome_producer(p, *s);
         log("session " + s->id + " resumed (" + s->identity.script + ", pid " + std::to_string(id.pid) + ")");
-        if (!was_live) {
-            broadcast_sessions();
-            reconsider_defaults();
-        }
+        if (!was_live || had_full_occlusion != s->eval_full_occlude_cap) broadcast_sessions();
+        if (!was_live) reconsider_defaults();
         return;
     }
     if (live_count() >= opt.max_producers) {
@@ -134,6 +134,8 @@ void Hub::Impl::set_producer_caps(Session& s, const std::vector<std::string>& ca
     s.audio_cap = has_cap(caps, CALIPER_NET_CAP_AUDIO);
     s.interventions_cap = has_cap(caps, CALIPER_NET_CAP_INTERVENTIONS);
     s.interpretation_cap = has_cap(caps, CALIPER_NET_CAP_INTERPRETATION);
+    s.eval_full_occlude_cap = s.controls_cap && s.interpretation_cap &&
+        has_cap(caps, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     s.text_params_cap = has_cap(caps, CALIPER_NET_CAP_TEXT_PARAMS);
     s.resources_cap = has_cap(caps, CALIPER_NET_CAP_RESOURCES);
     s.resource_parts = wire::SplitResources(false);   // a new producer connection starts no version
@@ -144,7 +146,7 @@ void Hub::Impl::set_producer_caps(Session& s, const std::vector<std::string>& ca
 }
 
 void Hub::Impl::welcome_producer(Peer& p, Session& s) {
-    wire::Welcome w = hub_welcome(s.controls_cap);
+    wire::Welcome w = hub_welcome(s.controls_cap, s.eval_full_occlude_cap);
     w.session = s.identity.to_json();
     send(p.conn, w);
 }
@@ -161,6 +163,7 @@ void Hub::Impl::drop_upstream(Session& s) {
     s.by_up_sub.clear();
     s.by_up_request.clear();
     s.producer = 0;
+    retire_paired_views(s);
     std::map<uint32_t, ControlRoute> routes;
     routes.swap(s.routes);
     for (auto& kv : routes)
@@ -171,6 +174,34 @@ void Hub::Impl::drop_upstream(Session& s) {
     for (auto& kv : programs)
         answer_program_route(kv.second, CALIPER_NET_ERR_UNSUPPORTED,
                              "the session's producer disconnected before it answered");
+}
+
+// The viewer socket survives an upstream replacement. Give paired offers
+// an explicit end before a new producer can reuse the same descriptor.
+void Hub::Impl::retire_paired_views(Session& s) {
+    if (s.paired_views.empty()) return;
+    std::vector<uint64_t> channels;
+    for (const auto& entry : s.channels)
+        if (s.paired_views.count(entry.second.view)) channels.push_back(entry.first);
+    for (uint64_t id : channels) destroy_channel(s, id);
+    for (const auto& view : s.paired_views) s.view_index.erase(view.first);
+    Json list = Json::array();
+    for (const Json& entry : s.views.items())
+        if (!s.paired_views.count(entry.find("name")->as_string())) list.push(entry);
+    s.paired_views.clear();
+    s.views = std::move(list);
+    s.views_plain = strip_items(s.views);
+    ++s.views_revision;
+    for (ConnId conn : s.viewers) {
+        auto it = peers.find(conn);
+        if (it == peers.end() || it->second.closing) continue;
+        Peer& viewer = it->second;
+        if (send_required(conn, views_msg(&s, viewer.cap_selection, viewer.cap_scenes,
+                                          viewer.cap_timelines, viewer.cap_audio))) {
+            viewer.pending_views = false;
+            viewer.sent_views_revision = s.views_revision;
+        }
+    }
 }
 
 void Hub::Impl::end_session(Session& s) {
@@ -429,6 +460,11 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
     auto it = s.routes.find(m.request_id);
     if (it == s.routes.end()) return;
     ControlRoute route = it->second;
+    if (!route.evaluation_view.empty() && m.op != route.op) {
+        s.routes.erase(it);
+        answer_route(route, CALIPER_NET_ERR_BAD_REQUEST, "the producer returned the wrong control operation");
+        return;
+    }
     const bool queued = m.status == CALIPER_NET_STATUS_QUEUED;
     if (queued) {
         it->second.deadline_ms = monotonic_ms() + kQueuedWaitMs;
@@ -438,11 +474,30 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
     auto pt = peers.find(route.viewer);
     if (pt == peers.end()) return;
     Peer& v = pt->second;
-    if (!queued && v.controls_waiting) --v.controls_waiting;
-    if (v.closing) return;
     wire::ControlReply r = m;
     r.request_id = route.request_id;
-    send(v.conn, r);
+    if (!route.evaluation_view.empty() && m.status == CALIPER_NET_STATUS_OK) {
+        const auto offer = s.view_index.find(route.evaluation_view);
+        if (s.resubscribe || offer == s.view_index.end() || offer->second.kind != CALIPER_NET_KIND_HEATMAP) {
+            answer_route(route, CALIPER_NET_ERR_UNKNOWN_VIEW, "the producer did not offer the evaluation view");
+            return;
+        }
+        auto& waiting = s.paired_views[route.evaluation_view];
+        if (!route.evaluation_id.empty()) waiting[route.viewer] = route.evaluation_id;
+        if (!v.closing) {
+            if (v.sent_views_revision != s.views_revision) v.pending_views = true;
+            v.evaluation_replies.push_back({std::move(route), std::move(r), s.producer, offer->second.id});
+            ++s.evaluation_replies_waiting;
+            v.dirty = true;
+        } else {
+            --v.controls_waiting;
+        }
+        return;
+    }
+    if (!queued && v.controls_waiting) --v.controls_waiting;
+    if (v.closing) return;
+    if (!queued && !route.evaluation_view.empty()) send_required(v.conn, r);
+    else send(v.conn, r);
     ++c.control_replies;
 }
 
@@ -565,7 +620,9 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     std::vector<uint64_t> gone;
     for (auto& kv : s.channels) {
         auto vi = index.find(kv.second.view);
-        if (vi == index.end() || vi->second.id != kv.second.view_id) gone.push_back(kv.first);
+        if (vi == index.end() || vi->second.id != kv.second.view_id ||
+            (s.eval_full_occlude_cap && is_owned_single_eval(kv.second.view) && vi->second.kind != kv.second.kind))
+            gone.push_back(kv.first);
     }
     for (uint64_t id : gone) destroy_channel(s, id);
     for (auto it = s.series.begin(); it != s.series.end();) {
@@ -577,8 +634,17 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
             ++it;
         }
     }
+    for (auto it = s.paired_views.begin(); it != s.paired_views.end();) {
+        const auto vi = index.find(it->first);
+        if (vi == index.end() || vi->second.id != s.view_index.at(it->first).id ||
+            vi->second.kind != CALIPER_NET_KIND_HEATMAP)
+            it = s.paired_views.erase(it);
+        else
+            ++it;
+    }
     s.views = list;
     s.views_plain = strip_items(list);
+    ++s.views_revision;
     s.timelines = m.timelines;
     s.view_index = index;
     s.have_views = true;
@@ -626,7 +692,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
                             pt->second.cap_scenes != with_scenes || pt->second.cap_timelines != with_timelines ||
                             pt->second.cap_audio != with_audio)
                             continue;
-                        offer_views(pt->second, shared);
+                        offer_views(pt->second, shared, s.views_revision);
                     }
                 }
     if (s.views.size() != before) broadcast_sessions();
@@ -636,8 +702,11 @@ void Hub::Impl::producer_reply(Session& s, const wire::ViewReply& m) {
     auto it = s.by_up_request.find(m.request_id);
     if (it == s.by_up_request.end()) return;
     const uint64_t id = it->second;
-    s.by_up_request.erase(it);
     Channel* ch = channel(s, id);
+    if (ch && s.eval_full_occlude_cap && is_owned_single_eval(ch->view) &&
+        (m.sub != ch->up_sub || m.view != ch->view))
+        return;
+    s.by_up_request.erase(it);
     if (!ch || ch->up_request != m.request_id) return;
     ch->up_request = 0;
     std::vector<Waiter> ws;
@@ -713,12 +782,140 @@ void Hub::Impl::producer_reply(Session& s, const wire::ViewReply& m) {
     settle(s, id);
 }
 
+// The first float counts JSON bytes, one per float. As in LiveCatalog,
+// recover the ID independently of the rank, roles and step.
+static std::string snapshot_evaluation_id(const wire::Section* data) {
+    if (!data || data->encoding != CALIPER_NET_ENCODING_RAW || data->dtype != CALIPER_NET_DTYPE_F32 ||
+        data->size < sizeof(float)) return {};
+    const auto at = [&](size_t i) {
+        float value;
+        std::memcpy(&value, data->data + i * sizeof(value), sizeof(value));
+        return value;
+    };
+    const float n = at(0);
+    if (!std::isfinite(n) || n < 1 || n > CALIPER_NET_MAX_META_BYTES || n != std::floor(n) ||
+        static_cast<size_t>(n) >= data->size / sizeof(float)) return {};
+    std::string text(static_cast<size_t>(n), ' ');
+    for (size_t i = 0; i < text.size(); ++i) {
+        const float byte = at(i + 1);
+        if (!std::isfinite(byte) || byte < 0 || byte > 255 || byte != std::floor(byte)) return {};
+        text[i] = static_cast<char>(static_cast<unsigned char>(byte));
+    }
+    Json header;
+    if (!Json::parse(text.data(), text.size(), &header, nullptr)) return {};
+    const auto* id = header.find("id");
+    if (!id || !id->is_string() || id->as_string().size() != 32 ||
+        id->as_string().find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+    return id->as_string();
+}
+
+// Data and control can arrive in either order. An unreadable ID on a
+// broken subscription ends the wait. A readable foreign ID never does.
+bool Session::finish_evaluation(ConnId viewer, const std::string& view, const std::string& evaluation_id) {
+    auto offer = paired_views.find(view);
+    if (offer != paired_views.end()) {
+        auto& waiting = offer->second;
+        auto it = waiting.find(viewer);
+        if (it != waiting.end() && (evaluation_id.empty() || it->second == evaluation_id)) {
+            waiting.erase(it);
+            return true;
+        }
+    }
+    for (auto& entry : routes) {
+        auto& route = entry.second;
+        if (route.viewer == viewer && route.evaluation_view == view && !route.evaluation_id.empty() &&
+            (evaluation_id.empty() || route.evaluation_id == evaluation_id)) {
+            route.evaluation_id.clear();
+            return true;
+        }
+    }
+    return false;
+}
+
+void Hub::Impl::invalid_snapshot(Session& s, const wire::Frame& frame) {
+    if (!s.eval_full_occlude_cap) return;
+    const auto* number = frame.meta.find("sub");
+    const auto* name = frame.meta.find("view");
+    const auto* session = frame.meta.find("session");
+    uint64_t sub = 0;
+    if (!number || !number->get_u64(&sub) || sub > UINT32_MAX || !name || !name->is_string() ||
+        (session && (!session->is_string() || session->as_string() != s.id))) return;
+    wire::Error error;
+    error.code = CALIPER_NET_ERR_BAD_REQUEST;
+    error.message = "the producer sent an invalid evaluation snapshot";
+    error.sub = static_cast<uint32_t>(sub);
+    error.view = name->as_string();
+    producer_snapshot_error(s, error, &frame);
+}
+
+// A producer refusal ends the whole upstream subscription. A rejected
+// packet affects only viewers that await this evaluation on that channel.
+void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error, const wire::Frame* invalid) {
+    if (!s.eval_full_occlude_cap || !error.sub || !error.view || !is_owned_single_eval(*error.view) ||
+        (error.session && *error.session != s.id))
+        return;
+    auto it = s.by_up_sub.find(*error.sub);
+    if (it == s.by_up_sub.end()) return;
+    Channel* ch = channel(s, it->second);
+    if (!ch || ch->up_sub != *error.sub || ch->view != *error.view) return;
+    if (invalid && ch->kind != CALIPER_NET_KIND_HEATMAP) return;
+    const auto id = invalid ? snapshot_evaluation_id(invalid->section("data")) : std::string();
+    std::set<ConnId> affected;
+    const auto applies = [&](ConnId viewer) {
+        if (affected.count(viewer)) return true;
+        const bool matched = s.finish_evaluation(viewer, ch->view, id);
+        if (invalid && !matched) return false;
+        affected.insert(viewer);
+        return true;
+    };
+    std::vector<SubKey> ended;
+    for (const SubKey& member : ch->members) {
+        auto pt = peers.find(member.conn);
+        VSub* sub = vsub(member);
+        if (pt == peers.end() || pt->second.closing || pt->second.attached != s.id ||
+            !sub || sub->channel != ch->id || !applies(member.conn))
+            continue;
+        wire::Error reply;
+        reply.code = error.code;
+        reply.message = error.message;
+        reply.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+        reply.sub = member.sub;
+        reply.view = ch->view;
+        send_required(member.conn, reply);
+        ended.push_back(member);
+    }
+    // A pending subscriber still needs its initial VIEW_REPLY.
+    auto& waiters = ch->waiters;
+    waiters.erase(std::remove_if(waiters.begin(), waiters.end(), [&](const Waiter& w) {
+        Peer* peer = nullptr;
+        if (!waiter_valid(s, w, &peer)) return true;
+        if (!applies(w.conn)) return false;
+        fail_waiter(s, ch->view, w, error.code, error.message);
+        return true;
+    }), waiters.end());
+    if (!invalid || (ended.size() == ch->members.size() && waiters.empty())) {
+        destroy_channel(s, ch->id, error.code.c_str(), error.message);
+        return;
+    }
+    for (const auto& member : ended) end_vsub(peers.at(member.conn), member.sub);
+}
+
 void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf) {
     auto it = s.by_up_sub.find(m.sub);
     if (it == s.by_up_sub.end()) return;
     Channel* ch = channel(s, it->second);
-    if (!ch || r.frame.sections.empty()) return;
+    if (!ch) return;
+    if (s.eval_full_occlude_cap && (is_owned_single_eval(ch->view) || is_owned_single_eval(m.view))) {
+        if (m.view != ch->view) return;
+        if (m.kind != ch->kind || r.frame.sections.empty()) {
+            invalid_snapshot(s, r.frame);
+            return;
+        }
+    }
+    if (r.frame.sections.empty()) return;
     auto snap = std::make_shared<Snap>();
+    if (s.eval_full_occlude_cap && is_owned_single_eval(ch->view))
+        snap->evaluation_id = snapshot_evaluation_id(&m.data);
     snap->frame = std::move(buf);
     snap->meta = std::move(r.frame.meta);
     for (const auto& sec : r.frame.sections) snap->lens.push_back((uint32_t)sec.size);
@@ -938,7 +1135,18 @@ void Hub::Impl::on_producer_message(Peer& p, wire::DecodeResult& r, wire::Messag
     } else if (std::holds_alternative<wire::Bye>(m)) {
         close(p.conn, CALIPER_NET_CLOSE_NORMAL, "bye");
     } else if (auto* er = std::get_if<wire::Error>(&m)) {
-        if (er->fatal) close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
+        if (er->fatal) {
+            close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
+        } else if (er->in_reply_to == CALIPER_NET_MSG_SNAPSHOT) {
+            producer_snapshot_error(s, *er);
+        } else if (er->in_reply_to == CALIPER_NET_MSG_CONTROL && er->request_id) {
+            const auto it = s.routes.find(*er->request_id);
+            if (it != s.routes.end() && !it->second.evaluation_view.empty()) {
+                const auto route = it->second;
+                s.routes.erase(it);
+                answer_route(route, er->code.c_str(), er->message);
+            }
+        }
     } else if (std::holds_alternative<wire::Unknown>(m)) {
     } else {
         fatal(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, CALIPER_NET_ERR_BAD_REQUEST,

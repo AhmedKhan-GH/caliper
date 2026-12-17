@@ -56,6 +56,19 @@
       ],
       "hand_written": {},
       "pairs": []
+    },
+    {
+      "name": "region_mask",
+      "sources": [
+        "compute/region_mask.wgsl"
+      ],
+      "outputs": [
+        "wgsl",
+        "msl",
+        "spirv"
+      ],
+      "hand_written": {},
+      "pairs": []
     }
   ]
 }

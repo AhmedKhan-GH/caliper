@@ -121,6 +121,16 @@ struct CursorState {
 };
 nlohmann::json cursor_json(const CursorState& cursor);
 
+// The cursor's moves over a sorted list of kept steps, as StepHistory makes them, for a host that keeps
+// its steps elsewhere (the browser's mirror of the session): the kept step nearest a step (the older one
+// on a tie), cursor.set, a move by `count` kept steps, and a playing cursor advanced by a frame's time,
+// which goes live at `latest`. `play` holds the fraction of a step that a playing cursor has advanced.
+// The caller then keeps the cursor within its first and latest steps.
+std::int64_t nearest_kept_step(const std::vector<std::int64_t>& kept, std::int64_t step);
+void cursor_set(const std::vector<std::int64_t>& kept, const CursorState& wanted, CursorState* cursor, double* play);
+void cursor_step(const std::vector<std::int64_t>& kept, std::int64_t count, CursorState* cursor, double* play);
+void cursor_tick(double seconds, CursorState* cursor, double* play);
+
 // The depth that the sources of `blueprint` request for each live catalog id,
 // the largest of the sources that read it (history_depth() of each source that
 // keeps steps), for StepHistory::retain_depths().
@@ -158,6 +168,8 @@ public:
                                                                     std::int64_t hi) const = 0;
     virtual std::vector<std::int64_t> kept_steps() const = 0;
     virtual CursorState cursor() const = 0;
+    // The cursor for the data in the frame. A remote frame can lag behind a local cursor move.
+    virtual CursorState frame_cursor() const { return cursor(); }
     virtual CursorState set_cursor(const CursorState& wanted) = 0;
     virtual CursorState step_cursor(std::int64_t count) = 0;
     virtual void tick(double seconds) = 0;
@@ -336,6 +348,9 @@ public:
     std::vector<ResourceVersion> resource_versions(const std::string& key) const override;
     // What each resource keeps, by key.
     std::vector<KeptResource> kept_resources() const override;
+    // Capture the metadata and version at the cursor together for the given program pins.
+    std::vector<std::pair<KeptResource, ResourceVersion>> resources_at(
+        const std::map<std::string, std::string>& pins, std::int64_t step) const;
 
     // The newest kept value of `source` at or before `step`.
     std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const override;

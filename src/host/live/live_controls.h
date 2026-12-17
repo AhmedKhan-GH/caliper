@@ -100,6 +100,7 @@ public:
     void draw_text_param(const ControlParam& p);
     std::string param_error(const std::string& name) const;
     uint32_t text_epoch() const { return text_epoch_; }
+    uint64_t control_connection() const { return interpretation_connection_; }
     // A value set here waits for its reply or for CONTROLS to confirm it.
     bool param_waiting(const ControlParam& p) const;
     // The script holds a pending value it reads at its next checkpoint.
@@ -173,6 +174,8 @@ private:
         std::vector<int64_t> section_shape;
         std::shared_ptr<const std::vector<uint8_t>> section_bytes;
         uint32_t alias_id = 0;
+        uint64_t connection = 0;
+        std::weak_ptr<EvaluationControl> watch{};
     };
     // The run.eval requests of one key, which names one requester ("" for a request without a key): the
     // request on the wire and the newest request that waits for its reply.
@@ -210,6 +213,7 @@ private:
     std::deque<uint32_t> eval_alias_order_;
     std::string interpretation_session_;
     uint64_t interpretation_start_ = 0;
+    uint64_t interpretation_connection_ = 0;
     int32_t interpretation_pid_ = 0;
     std::map<uint32_t, std::string> ops_;      // pause/resume/step request -> op
     std::map<std::string, Result> results_;

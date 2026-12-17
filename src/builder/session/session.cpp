@@ -417,7 +417,12 @@ CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
     const auto arg_values = ctx.invocation.args.find("values");
     const bool has_source = ctx.invocation.args.contains("source") ||
                             (arg_values != ctx.invocation.args.end() && arg_values->contains("source"));
-    if (!ctx.invocation.evaluation_owner.empty() && has_source &&
+    // A queued inline stroke can outlive its document just like a source
+    // reference. The registered watch also follows worker revocation.
+    const bool stroke = ctx.invocation.name == "run.eval" &&
+        ctx.invocation.args.contains("expand") && ctx.invocation.args.contains("reply") &&
+        ctx.invocation.args.at("reply") == "full";
+    if (!ctx.invocation.evaluation_owner.empty() && (has_source || stroke) &&
         open.evaluation_owner != ctx.invocation.evaluation_owner)
         return fail(caliper_codes::kInterpretRefused, "The source instrument is no longer open.");
     const ChainContext chain = chain_context();
@@ -570,6 +575,7 @@ void Session::Impl::bind_all() {
     bind("instrument.remove", &Impl::instrument_file_command);
     bind("instrument.list", &Impl::instrument_list);
     bind("panel.data", &Impl::panel_data);
+    bind("page.snapshot", &Impl::page_snapshot);
     bind("review.status", &Impl::review_status);
     bind("approval.decide", &Impl::approval_decide);
     bind("provenance.approve", &Impl::provenance_approve);
@@ -756,6 +762,10 @@ void Session::set_program_host(ProgramHost* host) {
 }
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
+void Session::set_page_notices(std::function<std::map<std::string, SnapshotNotice>()> notices) {
+    std::lock_guard<std::mutex> lock(impl_->page_notices_mutex);
+    impl_->page_notices = std::move(notices);
+}
 DrawStatusHost* Session::draw_host() const { return impl_->draw_host.load(); }
 void Session::reconcile_hosts() { impl_->reconcile_hosts_on_frame(); }
 RunControl* Session::run_control() const { return impl_->run_control.load(); }

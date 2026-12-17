@@ -38,6 +38,9 @@
 #include "live/live_net_source.h"
 #include "live/live_shm.h"
 #include "live/live_source.h"
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+#include "live/live_vulkan.h"
+#endif
 #include "live/live_views_scene.h"   // scene views (kind 6) and their messages
 #include "live/live_views_state.h"   // the event sink and the payload maps of a stream's views
 
@@ -83,7 +86,10 @@ struct CaliperLiveState {
 
     // ---- attached --------------------------------------------------------
     bool                    attached = false;
-    std::unique_ptr<Source> source;          // null while pending
+    std::shared_ptr<Source> source;          // null while pending
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    caliper_live::VulkanSource vulkan;
+#endif
     std::string             session;
     std::string             script;
     uint64_t                start_ms = 0;
@@ -101,6 +107,9 @@ struct CaliperLiveState {
     caliper_live::DataViewPicker picker;     // a stream's data view pickers, under the views' headers
 
     struct View {
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+        caliper_live::VulkanView vulkan;
+#endif
         uint64_t    key = 0;
         std::string name;
         uint32_t    kind = 0;
@@ -248,12 +257,12 @@ void resolve_range(View& v, const Snapshot& s, float* lo, float* hi) {
 bool apply_v12(CaliperCore* core, View& v, const Snapshot& s) {
     CaliperTensor t{};
     t.struct_size = sizeof t;
-    t.data = s.mtl_buffer;
+    t.data = s.mtl_buffer ? s.mtl_buffer : s.host_base;
     t.dtype = (CaliperDType)s.dtype;
     t.ndim = s.ndim;
     int64_t st = 1;
     for (int i = s.ndim - 1; i >= 0; --i) { t.shape[i] = s.shape[i]; t.strides[i] = st; st *= s.shape[i]; }
-    t.device = CALIPER_DEV_METAL;
+    t.device = s.mtl_buffer ? CALIPER_DEV_METAL : CALIPER_DEV_CPU;
     t.stream = nullptr;
 
     CaliperViewDesc d{};
@@ -290,23 +299,23 @@ uint32_t apply_flags(uint32_t snap) {
 bool apply_typed(CaliperCore* core, View& v, const Snapshot& s) {
     CaliperTensor data{};
     data.struct_size = sizeof data;
-    data.data = s.mtl_buffer;
+    data.data = s.mtl_buffer ? s.mtl_buffer : s.host_base;
     data.dtype = (CaliperDType)s.dtype;
     data.ndim = s.ndim;
     int64_t st = 1;
     for (int i = s.ndim - 1; i >= 0; --i) { data.shape[i] = s.shape[i]; data.strides[i] = st; st *= s.shape[i]; }
-    data.device = CALIPER_DEV_METAL;
+    data.device = s.mtl_buffer ? CALIPER_DEV_METAL : CALIPER_DEV_CPU;
     data.stream = nullptr;
 
     CaliperTensor aux{};
     if (s.aux_count > 0) {
         aux.struct_size = sizeof aux;
-        aux.data = s.mtl_buffer;
+        aux.data = s.mtl_buffer ? s.mtl_buffer : s.host_base;
         aux.dtype = CALIPER_DT_F32;
         aux.ndim = 1;
         aux.shape[0] = s.aux_count;
         aux.strides[0] = 1;
-        aux.device = CALIPER_DEV_METAL;
+        aux.device = s.mtl_buffer ? CALIPER_DEV_METAL : CALIPER_DEV_CPU;
     }
 
     CaliperLiveSnapshot ls{};
@@ -472,8 +481,20 @@ bool pending_producer_alive(const CaliperLiveState* L) {
 bool try_open(CaliperCore* core, CaliperLiveState* L, std::string* err,
               caliper_live::OpenFail* out_fail = nullptr) {
     caliper_live::OpenFail fail = caliper_live::OpenFail::None;
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    SessionEntry entry;
+    std::unique_ptr<Source> src;
+    if (find_session(L->pending_root, L->session, &entry)) {
+        src = caliper_live::open_cuda_source(L->session, entry.path, err, &fail);
+        if (src && !L->vulkan.init(*core->renderer, *err)) return false;
+    } else {
+        fail = caliper_live::OpenFail::Missing;
+        *err = "No session file identifies this local CUDA producer.";
+    }
+#else
     std::unique_ptr<Source> src =
         caliper_live::open_shm_source(L->session, core->renderer->native_device(), err, &fail);
+#endif
     if (src) {
         L->source = std::move(src);
         L->pending = false;
@@ -510,7 +531,7 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
         return 0;
     }
     if (!core->renderer->native_device()) {
-        core->fail("live_attach: the active renderer has no Metal device (live views need Metal)");
+        core->fail("live_attach: the active renderer has no device for live views");
         return 0;
     }
     if (!core->live) core->live = new CaliperLiveState();
@@ -584,7 +605,7 @@ int attach_url_impl(CaliperCore* core, const std::string& url) {
         return 0;
     }
     if (!core->renderer->native_device()) {
-        core->fail("live_attach_url: the active renderer has no Metal device (live views need Metal)");
+        core->fail("live_attach_url: the active renderer has no device for live views");
         return 0;
     }
     std::string err;
@@ -716,6 +737,23 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
             continue;   // the last apply's GPU read is still running: next frame
         }
         Snapshot s;
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+        const bool local_slot = !L->net && !series;
+        if (local_slot) {
+            if (caliper_core_live_paused(core)) continue;
+            std::string error;
+            const auto result = v.vulkan.take(L->vulkan, L->source, v.key, v.seq, v.kind, error);
+            if (result != caliper_live::ReadStatus::Complete) {
+                if (result == caliper_live::ReadStatus::Failed && v.error != error) {
+                    v.error = std::move(error);
+                    core->log(1, "live: " + v.error);
+                    ++L->errors;
+                }
+                continue;
+            }
+            s = v.vulkan.snapshot;
+        } else
+#endif
         if (!L->source->take(v.key, v.seq, &s)) continue;
         // Only a local producer shares the viewer's monotonic clock.
         if (L->net) s.stamp_ns = 0;
@@ -724,6 +762,30 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         // (its imported buffer, and the values that the hover shows). That claim stays. The source
         // frees a slot for the producer only after the view left it.
         bool adopted = false;
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+        if (local_slot) {
+            if (v.vulkan.next) {
+                float low = 0.0f, high = 1.0f;
+                if (s.kind == CALIPER_LIVE_KIND_HEATMAP) resolve_range(v, s, &low, &high);
+                if (!caliper_live::show_vulkan_slot(core, v.name, v.vulkan.next, low, high, v.error)) {
+                    v.vulkan.next.reset();
+                    ++L->errors;
+                    continue;
+                }
+                v.vulkan.current = std::move(v.vulkan.next);
+                v.shown = v.typed = true;
+                v.error.clear();
+            } else {
+                const bool ok = apply_snapshot(core, v, s, &adopted);
+                v.vulkan.read.reset();  // The typed view owns the uploaded bytes.
+                if (!ok) {
+                    ++L->errors;
+                    v.seq = s.seq;
+                    continue;
+                }
+            }
+        } else {
+#endif
         if (!apply_snapshot(core, v, s, &adopted)) {
             L->source->unclaim(v.key);
             ++L->errors;
@@ -741,6 +803,9 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         } else if (!series) {
             L->source->release_prev(v.key);   // one claim for read-once kinds
         }
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+        }
+#endif
         if (!L->net) {
             const uint64_t t = caliper_live::now_ns();
             const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;

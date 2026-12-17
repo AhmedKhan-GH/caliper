@@ -62,7 +62,6 @@ public:
         : caps_(std::move(caps)) {
         caliper_net::Options opt;
         opt.max_message_bytes = CALIPER_NET_MAX_FRAME_BYTES;
-        opt.header_timeout_ms = std::numeric_limits<int>::max();  // the handshake ends on its reply, not a limit
         client_ = std::make_unique<caliper_net::Client>(opt);
     }
 

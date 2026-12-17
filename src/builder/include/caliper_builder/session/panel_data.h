@@ -34,9 +34,46 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 
 namespace caliper_builder {
+
+// The clip description shared by panel.data and page.snapshot. The browser reads its samples
+// through the audio route.
+struct PanelAudioSource {
+    std::string source;
+    std::string slot;
+    std::uint32_t sample_rate = 0;
+    std::uint32_t channels = 0;
+    std::uint64_t frames = 0;
+    double duration_s = 0;
+    std::optional<std::int64_t> step;
+    std::uint64_t generation = 0;
+};
+using PanelAudioSources = std::map<std::string, PanelAudioSource>;
+
+inline std::optional<PanelAudioSource> describe_panel_audio_source(const SlotData& slot) {
+    const TensorData& tensor = slot.tensor;
+    const auto sample_rate = tensor.sample_rate_hz();
+    if (slot.index != 0 || slot.kind != SlotData::Kind::tensor || !tensor.valid() ||
+        sample_rate == 0 || tensor.dtype() != DType::f32 || tensor.rank() != 2 ||
+        tensor.shape()[0] < 1 || (tensor.shape()[1] != 1 && tensor.shape()[1] != 2))
+        return std::nullopt;
+    const auto frames = static_cast<std::uint64_t>(tensor.shape()[0]);
+    return PanelAudioSource{slot.source.empty() ? slot.slot : slot.source, slot.slot, sample_rate,
+                            static_cast<std::uint32_t>(tensor.shape()[1]), frames,
+                            static_cast<double>(frames) / sample_rate,
+                            slot.step ? slot.step : slot.snapshot_step, slot.generation};
+}
+
+inline nlohmann::json panel_audio_source_json(const PanelAudioSource& source) {
+    return {{"source", source.source}, {"slot", source.slot}, {"sample_rate", source.sample_rate},
+            {"channels", source.channels}, {"frames", source.frames}, {"duration_s", source.duration_s},
+            {"step", source.step ? nlohmann::json(*source.step) : nlohmann::json()},
+            {"generation", source.generation}};
+}
 
 // The native blueprint runtime's bounds (PrepareLimits in blueprint_prepare.h).
 struct PanelDataLimits {

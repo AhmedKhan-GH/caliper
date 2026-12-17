@@ -21,6 +21,7 @@
 
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dispatch/dispatch.h>
 
 #define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3.h>
@@ -411,8 +412,8 @@ public:
                 MTLClearColorMake(0.05, 0.05, 0.08, 1.0);   // == GL glClearColor
 
             if (drawable_ != nil) {
-                // A frame with an armed read-back asks its command buffer for each encoder's state on
-                // an error, so that a failed read-back names the pass that failed.
+                // A one-shot readback requests encoder diagnostics. Keep the
+                // ordinary command buffer for continuous gesture recording.
                 const bool capture = cap_->state.load() == kCapArmed;
                 if (capture) {
                     MTLCommandBufferDescriptor* d = [MTLCommandBufferDescriptor new];
@@ -456,6 +457,7 @@ public:
                 last_submission_ = frame_cmd_;
                 if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
             }
+            trace_path_.clear();  // never carry the frame number across a missing drawable
             frame_enc_ = nil;
             frame_cmd_ = nil;
             drawable_ = nil;
@@ -474,12 +476,71 @@ public:
         if (s == kCapArmed || s == kCapCopying) return true;   // the next result serves it
         cap_buf_ = nil;
         cap_->failure.clear();   // no completion handler is pending in this state
-        if (!cap_readable_) {
-            layer_.framebufferOnly = NO;   // drawables from now on can be a blit source
-            cap_readable_ = true;
-        }
+        enable_readback();
         cap_->state.store(kCapArmed);
         return true;
+    }
+
+    void enable_readback() {
+        if (cap_readable_) return;
+        layer_.framebufferOnly = NO;   // drawables from now on can be a blit source
+        cap_readable_ = true;
+    }
+
+    void trace_window_frame(uint64_t frame, const std::string& path) override {
+        enable_readback();
+        if (path.empty()) return;
+        if (!trace_writes_) {
+            trace_writes_ = dispatch_group_create();
+            if (caliper_load::file) {
+                const auto start = caliper_load::now();
+                const auto host_ns = static_cast<std::int64_t>(CACurrentMediaTime() * 1e9);
+                caliper_load::record("pen.clock", std::to_string(host_ns), start, caliper_load::now());
+            }
+        }
+        trace_frame_ = frame;
+        trace_path_ = path;
+    }
+
+    // The completion blocks retain the buffer and the name of this draw.
+    // Disk writes run outside the hidden window's existing submission wait.
+    void trace_readback(id<MTLBuffer> buffer) {
+        const std::string frame = std::to_string(trace_frame_);
+        const std::string path = trace_path_;
+        dispatch_group_t writes = trace_writes_;
+        if (caliper_load::file) {
+            [drawable_ addPresentedHandler:^(id<MTLDrawable> shown) {
+                const auto ns = static_cast<std::int64_t>(shown.presentedTime * 1e9);
+                if (ns > 0) caliper_load::record("pen.presented", frame, ns, ns);
+                else {
+                    const auto now = caliper_load::now();
+                    caliper_load::record("pen.skipped", frame, now, now);
+                }
+            }];
+        }
+        dispatch_group_enter(writes);
+        [frame_cmd_ addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            if (cb.status == MTLCommandBufferStatusCompleted) {
+                if (caliper_load::file) {
+                    const auto ns = caliper_load::now();
+                    caliper_load::record("pen.complete", frame, ns, ns);
+                    if (cb.GPUStartTime > 0 && cb.GPUEndTime > cb.GPUStartTime)
+                        caliper_load::record("pen.frame", frame, static_cast<std::int64_t>(cb.GPUStartTime * 1e9),
+                                             static_cast<std::int64_t>(cb.GPUEndTime * 1e9));
+                }
+                dispatch_group_async(writes, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    const auto start = caliper_load::file ? caliper_load::now() : 0;
+                    std::FILE* out = std::fopen(path.c_str(), "wbx");
+                    const bool wrote = out && std::fwrite(buffer.contents, 1, buffer.length, out) == buffer.length;
+                    const bool closed = out && std::fclose(out) == 0;
+                    if (!wrote || !closed) std::fprintf(stderr, "[metal] cannot save frame %s\n", frame.c_str());
+                    else if (start) caliper_load::record("pen.readback", frame, start, caliper_load::now());
+                });
+            } else {
+                std::fprintf(stderr, "[metal] capture failed for frame %s\n", frame.c_str());
+            }
+            dispatch_group_leave(writes);
+        }];
     }
 
     WindowCapture window_capture_poll(std::vector<uint8_t>* rgba, int* w, int* h) override {
@@ -520,18 +581,21 @@ public:
     // (made before the request) leaves the capture armed for the next frame.
     // Returns true when this frame's command buffer received a capture completion handler.
     bool copy_for_capture() {
-        if (cap_->state.load() != kCapArmed || drawable_ == nil) return false;
+        const bool requested = cap_->state.load() == kCapArmed;
+        if ((!requested && trace_path_.empty()) || drawable_ == nil) return false;
         id<MTLTexture> t = drawable_.texture;
         if (t == nil || t.framebufferOnly || t.pixelFormat != MTLPixelFormatBGRA8Unorm) return false;
         const NSUInteger w = t.width, h = t.height, bpr = w * 4;
         id<MTLBuffer> buf = [device_ newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
-        if (buf == nil) {
-            cap_->failure = "no shared buffer of " + std::to_string(bpr * h) + " bytes for the " + std::to_string(w) +
-                            "x" + std::to_string(h) + " frame";
-            cap_->state.store(kCapFailed);
+        id<MTLBlitCommandEncoder> blit = buf ? [frame_cmd_ blitCommandEncoder] : nil;
+        if (!blit) {
+            if (requested) {
+                cap_->failure = buf ? "no blit encoder" : "no shared buffer of " + std::to_string(bpr * h) +
+                    " bytes for the " + std::to_string(w) + "x" + std::to_string(h) + " frame";
+                cap_->state.store(kCapFailed);
+            }
             return false;
         }
-        id<MTLBlitCommandEncoder> blit = [frame_cmd_ blitCommandEncoder];
         blit.label = @"window capture";
         [blit copyFromTexture:t
                   sourceSlice:0 sourceLevel:0
@@ -541,6 +605,8 @@ public:
        destinationBytesPerRow:bpr
      destinationBytesPerImage:bpr * h];
         [blit endEncoding];
+        if (!trace_path_.empty()) trace_readback(buf);
+        if (!requested) return true;
         cap_buf_ = buf;
         cap_w_ = (int)w;
         cap_h_ = (int)h;
@@ -559,6 +625,7 @@ public:
     }
 
     void shutdown() override {
+        if (trace_writes_) dispatch_group_wait(trace_writes_, DISPATCH_TIME_FOREVER);
         stats_print();
         gfx_.reset();   // waits for its last submit; nothing of it may outlive the queue
         cap_buf_ = nil;
@@ -1082,6 +1149,9 @@ private:
     id<MTLBuffer>                cap_buf_ = nil;
     int                          cap_w_ = 0, cap_h_ = 0;
     bool                         cap_readable_ = false;
+    dispatch_group_t             trace_writes_ = nullptr;
+    uint64_t                     trace_frame_ = 0;
+    std::string                  trace_path_;
 
     // Per-frame transients created in new_frame(), consumed in render().
     id<CAMetalDrawable>          drawable_  = nil;

@@ -9,6 +9,8 @@
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,6 +55,40 @@ public:
     // The piece `name` at `version`, or its newest version when version is absent:
     // piece.bad_path, piece.bad_manifest or piece.not_found.
     virtual FoundPiece find(std::string_view name, std::optional<std::uint32_t> version) const = 0;
+};
+
+// Where a saved version lives in the workspace folder: "pieces/<name>/<version>".
+std::string workspace_piece_path(const std::string& name, std::uint32_t version);
+
+// A saved version of the workspace from what its folder holds: the text of its piece.toml, and
+// each file of blueprint::kPieceFiles through `read_file`, which gives its text, piece.not_found for
+// a file that the version lacks, or another error, which stops the read. piece.bad_name for a name
+// or version that check_piece_name refuses, piece.bad_manifest when the manifest does not decode or
+// names another piece or version, and piece.hash_mismatch when the hash that it gives differs from
+// the hash of its files. Otherwise the piece with its hash and its path. The folder form reads the
+// files and the memory form holds them, and both make the piece here.
+FoundPiece workspace_piece_from_files(const std::string& name, std::uint32_t version, const std::string& manifest,
+                                      const std::function<Error(const char* file, std::string* text)>& read_file);
+
+// The pieces of a workspace held in memory, for a host without the workspace folder (the browser
+// module, which receives them with the page's snapshot). find() answers as WorkspaceFolderPieces
+// does: the newest version when `version` is absent, piece.not_found when the workspace lacks the
+// piece, and the errors of workspace_piece_from_files() for a version that was put.
+class MemoryWorkspacePieces final : public WorkspacePieces {
+public:
+    // A saved version as its folder holds it. It replaces a version of the same name and number.
+    void put(const std::string& name, std::uint32_t version, const std::string& manifest,
+             const std::map<std::string, std::string>& files);
+    // A saved version whose folder the host could not read: find() answers its error, as the folder
+    // form answers it.
+    void put_error(const std::string& name, std::uint32_t version, const Error& error);
+    void clear() { pieces_.clear(); }
+    std::size_t size() const { return pieces_.size(); }
+    FoundPiece find(std::string_view name, std::optional<std::uint32_t> version) const override;
+
+private:
+    // Each version as workspace_piece_from_files() made it when it was put.
+    std::map<std::pair<std::string, std::uint32_t>, FoundPiece> pieces_;
 };
 
 // The piece `name` of `from` at `version`, or its newest version when
