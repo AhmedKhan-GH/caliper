@@ -58,17 +58,20 @@ bool watch_parent(pid_t parent) {
     return true;
 }
 
-bool receive(Request& request) {
+enum class RequestRead { complete, closed, failed };
+
+RequestRead receive(Request& request) {
     auto* data = reinterpret_cast<char*>(&request);
     size_t remaining = sizeof(request);
     while (remaining) {
         const auto n = recv(STDIN_FILENO, data, remaining, 0);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
+        if (n < 0) return RequestRead::failed;
+        if (n == 0) return remaining == sizeof(request) ? RequestRead::closed : RequestRead::failed;
         remaining -= n;
         data += n;
     }
-    return true;
+    return RequestRead::complete;
 }
 
 bool reply(const Reply& message) { return send_reply(STDIN_FILENO, message, -1); }
@@ -81,11 +84,14 @@ bool reply(const Reply& message) { return send_reply(STDIN_FILENO, message, -1);
     _exit(EXIT_FAILURE);
 }
 
-bool approve_service(const char* name) {
+bool approve_service(const char* name, bool& startup_closed) {
     Reply message{ReplyKind::service};
     std::snprintf(message.text, sizeof(message.text), "%s", name);
     Request ack;
-    return reply(message) && receive(ack) && ack.kind == Kind::accept_service && serves(name);
+    if (!reply(message)) return false;
+    const auto result = receive(ack);
+    startup_closed = result == RequestRead::closed;
+    return result == RequestRead::complete && ack.kind == Kind::accept_service && serves(name);
 }
 
 int serve(char** argv) {
@@ -117,8 +123,10 @@ int serve(char** argv) {
         static_cast<DockLayout*>(ctx)->hint(title, role);
     }, &layout);
 
+    bool startup_closed = false;
     InstrumentLoader loader(host_caps(), argv[5]);
-    loader.set_service_check(approve_service);
+    const auto approve = [&](const char* name) { return approve_service(name, startup_closed); };
+    loader.set_service_check(approve);
     if (!loader.scan_selected(argv[3])) fault("Could not read the selected instrument manifest.");
     const int index = loader.find(argv[4]);
     CaliperHost host{};
@@ -132,16 +140,21 @@ int serve(char** argv) {
     };
     if (index < 0) fault("The instrument manifest is missing.");
     if (loader.at(index).manifest.kind != InstrumentKind::Library) fault("The selected instrument has no library.");
-    for (const auto& required : loader.at(index).manifest.required_services)
-        if (!serves(required.c_str()) && !approve_service(required.c_str())) fault(missing_service_reason(required));
-    if (!loader.launch(index, host)) fault(loader.at(index).status_text);
-    const bool connected = reply({ReplyKind::started});
+    for (const auto& required : loader.at(index).manifest.required_services) {
+        if (serves(required.c_str()) || approve(required.c_str())) continue;
+        if (!startup_closed) fault(missing_service_reason(required));
+        break;
+    }
+    if (!startup_closed) {
+        if (!loader.launch(index, host) && !startup_closed) fault(loader.at(index).status_text);
+    }
+    const bool connected = !startup_closed && reply({ReplyKind::started});
 
     std::unique_ptr<SlotImage> slots[2];
     uint32_t surfaces = 0;
     Request r;
     while (connected) {
-        if (!receive(r)) break;
+        if (receive(r) != RequestRead::complete) break;
         if (!service::client_connected()) fault("The app service channel disconnected or timed out.");
         if (r.kind != Kind::frame) {
             apply_input(r, io);
@@ -197,7 +210,7 @@ int serve(char** argv) {
     if (!host_job_system().cancel_all_and_join(cleanup, true))
         fault("An instrument worker did not stop during cleanup.");
     loader.teardown(index);
-    const bool cleaned = loader.at(index).status == InstrumentStatus::Ready;
+    const bool cleaned = startup_closed || loader.at(index).status == InstrumentStatus::Ready;
     loader.close_all();
     // Each frame waited for its fence, thus the device is idle for these objects.
     for (auto& slot : slots) slot.reset();

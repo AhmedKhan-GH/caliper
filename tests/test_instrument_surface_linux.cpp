@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -387,7 +388,7 @@ TEST_CASE("instrument surface: two devices share a slot through an opaque descri
     REQUIRE(storage->close(&error));
 }
 
-TEST_CASE("instrument surface: the child ends when the app ends") {
+TEST_CASE("instrument process: startup service approval and parent watch") {
     // The orphaned child comes to this process, thus the test can read its exit status.
     REQUIRE(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
     const auto data = caliper_test::unique_temp_path("instrument-surface");
@@ -454,28 +455,60 @@ TEST_CASE("instrument surface: the child ends when the app ends") {
         child_socket.reset();
         helper_input.reset();
 
-        // The child sends started only after its parent watch starts.
         DescriptorReader descriptors;
-        for (bool started = false; !started;) {
+        int expected_exit = EXIT_SUCCESS;
+        SUBCASE("the child ends when the app ends") {
+            // The child sends started only after its parent watch starts.
+            for (bool started = false; !started;) {
+                int fd = -1;
+                const auto reply = receive(app_socket.fd, descriptors, fd);
+                CHECK(fd == -1);
+                if (fd >= 0) close(fd);
+                switch (reply.kind) {
+                case ReplyKind::service: {
+                    const Request accept{Kind::accept_service};
+                    REQUIRE(send(app_socket.fd, &accept, sizeof(accept), MSG_NOSIGNAL) == sizeof(accept));
+                    break;
+                }
+                case ReplyKind::started:
+                    started = true;
+                    break;
+                default:
+                    FAIL("Unexpected reply from the instrument host: " << reply.text);
+                }
+            }
+            // The frame socket stays open, thus only the parent watch can end the child.
+        }
+        SUBCASE("the app closes at the first service request") {
             int fd = -1;
             const auto reply = receive(app_socket.fd, descriptors, fd);
-            CHECK(fd == -1);
-            if (fd >= 0) close(fd);
-            switch (reply.kind) {
-            case ReplyKind::service: {
+            Fd transferred(fd);
+            REQUIRE(fd == -1);
+            REQUIRE_MESSAGE(reply.kind == ReplyKind::service, reply.text);
+            CHECK(std::string(reply.text) == CALIPER_UI_V1);
+            SUBCASE("no acknowledgment") {}
+            SUBCASE("a partial acknowledgment") {
                 const Request accept{Kind::accept_service};
-                REQUIRE(send(app_socket.fd, &accept, sizeof(accept), MSG_NOSIGNAL) == sizeof(accept));
-                break;
+                REQUIRE(send(app_socket.fd, &accept, sizeof(accept.kind), MSG_NOSIGNAL) == sizeof(accept.kind));
+                expected_exit = EXIT_FAILURE;
             }
-            case ReplyKind::started:
-                started = true;
-                break;
-            default:
-                FAIL("Unexpected reply from the instrument host: " << reply.text);
+            SUBCASE("an invalid acknowledgment") {
+                const Request unexpected{Kind::frame};
+                REQUIRE(send(app_socket.fd, &unexpected, sizeof(unexpected), MSG_NOSIGNAL) == sizeof(unexpected));
+                expected_exit = EXIT_FAILURE;
             }
+            REQUIRE(shutdown(app_socket.fd, SHUT_WR) == 0);
+            if (expected_exit == EXIT_FAILURE) {
+                const auto fault = receive(app_socket.fd, descriptors, fd);
+                Fd fault_descriptor(fd);
+                CHECK(fd == -1);
+                CHECK(fault.kind == ReplyKind::fault);
+            }
+            // Keep the parent alive until the child closes its socket.
+            char extra = 0;
+            REQUIRE(descriptors.receive(app_socket.fd, &extra, sizeof(extra)) == 0);
         }
 
-        // The frame socket stays open, thus only the parent watch can end the child.
         helper_release.reset();
         int reaped = 0, host_status = -1;
         while (reaped < 2) {
@@ -486,7 +519,7 @@ TEST_CASE("instrument surface: the child ends when the app ends") {
             if (pid != helper) host_status = status;
         }
         REQUIRE(WIFEXITED(host_status));
-        CHECK(WEXITSTATUS(host_status) == 0);
+        CHECK(WEXITSTATUS(host_status) == expected_exit);
     }
     std::error_code ignored;
     fs::remove_all(data, ignored);
