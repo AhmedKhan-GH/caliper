@@ -3318,6 +3318,59 @@ TEST_CASE("AliveHost: only the created child can take the provisional launch log
     CHECK(host.launch_log().launch_start_ns() == 12 * kNsPerSec);
 }
 
+TEST_CASE("AliveHost: a workspace change retires an adopted launch before the first step") {
+    AliveHost host;
+    AliveHostFrameInput in;
+    in.workspace_dir = "/workspace/first";
+    in.steady_now_ns = 10 * kNsPerSec;
+    in.app_launch_inflight = true;
+    host.sync(in);
+    in.app_launch_inflight = false;
+    in.app_launch_owns_managed_run = true;
+    in.managed_run_id = in.attached_managed_run_id = "train";
+    in.managed_run_state = "running";
+    in.live_step = 50;
+    in.attached = in.producer_alive = true;
+    host.sync(in);
+    REQUIRE(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().launch_start_ns() == 10 * kNsPerSec);
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+
+    in.workspace_dir = "/workspace/destination";
+    in.steady_now_ns = 11 * kNsPerSec;
+    in.app_launch_owns_managed_run = false;
+    in.managed_run_id.clear();
+    in.managed_run_state.clear();
+    in.attached_managed_run_id.clear();
+    in.attached = in.producer_alive = false;
+    in.live_step.reset();
+    in.app_launch_inflight = true;
+    host.sync(in);
+    CHECK(host.launch_log().launch_start_ns() == in.steady_now_ns);
+    in.app_launch_inflight = false;
+    in.app_launch_without_child = "";
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().ended());
+
+    in.app_launch_without_child.reset();
+    in.steady_now_ns = 12 * kNsPerSec;
+    in.app_launch_inflight = true;
+    host.sync(in);
+    in.app_launch_inflight = false;
+    in.app_launch_owns_managed_run = true;
+    in.managed_run_id = in.attached_managed_run_id = "train";
+    in.managed_run_state = "running";
+    in.live_step = 7;
+    in.attached = in.producer_alive = true;
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    in.live_step = 8;
+    host.sync(in);
+    CHECK(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().launch_start_ns() == 12 * kNsPerSec);
+}
+
 TEST_CASE("AliveHost: launch.tsv freezes after first step and mid-frame set_host_build_mode sync") {
     AliveHost& host = alive_host();
     host.reset();

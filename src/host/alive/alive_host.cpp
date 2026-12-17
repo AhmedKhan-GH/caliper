@@ -483,12 +483,10 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     const bool workspace_changed = !last_workspace_dir_.empty() && !in.workspace_dir.empty() &&
         in.workspace_dir != last_workspace_dir_;
     if (workspace_changed) {
-        // A provisional launch belongs to the workspace that was open when it began.
-        if (pending_launch_started_) {
-            launch_log_.reset(backend_label);
-            pending_launch_started_ = false;
-            launch_control_baseline_.reset();
-        }
+        // Run IDs and first-step progress belong to the workspace that launched them.
+        launch_log_.reset(backend_label);
+        pending_launch_started_ = false;
+        launch_control_baseline_.reset();
         prev_app_launch_inflight_ = false;
         last_managed_run_id_.clear();
     }
@@ -556,8 +554,6 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     if (workspace_changed && !settled_without_child) {
         if (!app_launch_inflight && !pending_launch_started_ &&
             eff_managed_id.empty() && !attached) {
-            launch_log_.reset(backend_label);
-            last_managed_run_id_.clear();
             saw_producer_alive_in_session_ = false;
             disconnected_in_session_ = false;
             freshness_.clear();
