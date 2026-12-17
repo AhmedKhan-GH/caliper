@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -21,6 +22,8 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -563,6 +566,65 @@ TEST_CASE("memory_pressure: one Linux sample uses the same cgroup for PSI and me
     CHECK(file == "first/memory.events");
     CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
     CHECK(file == "second/memory.events");
+}
+
+TEST_CASE("memory_pressure: Linux cgroup discovery retains the last known source") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    using pressure_detail::LinuxPsiEvents;
+    std::optional<std::string> membership;
+    std::string directory;
+    LinuxPsiEvents pending;
+    double now = 0.0;
+    pressure_detail::LinuxPsiSource input(
+        [] { return std::string{}; }, [&] { return now; }, [&] {
+            std::istringstream discovery(membership.value_or(""));
+            if (!membership) discovery.setstate(std::ios::failbit);
+            auto events = pending;
+            pending = {};
+            events.source_changed = pressure_detail::update_linux_cgroup_v2_directory(discovery, directory);
+            events.cgroup_dir = directory;
+            return events;
+        });
+    std::string counters = "max 1\n";
+    std::string file;
+    MemoryPressureMonitor monitor(input, [&](const std::string& path) {
+        file = path;
+        return counters;
+    });
+    CHECK(file == "/sys/fs/cgroup/memory.events");
+
+    membership = "0::/first\n";
+    counters = "max 4\n";
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    CHECK(file == "/sys/fs/cgroup/first/memory.events");
+    pending = {true, false, false, 0.5};
+    CHECK(input.sample().level() == MemoryPressureLevel::kWarning);
+
+    // The report window ends without a monitor sample. Both file reads fail.
+    now = std::chrono::duration<double>(pressure_detail::kLinuxPsiTriggerWindow).count();
+    membership.reset();
+    counters.clear();
+    CHECK(monitor.sample() == MemoryPressureLevel::kWarning);
+    CHECK(file == "/sys/fs/cgroup/first/memory.events");
+
+    membership = "0::/first\n";
+    counters = "max 5\n";
+    CHECK(monitor.sample() == MemoryPressureLevel::kCritical);
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+
+    pending = {true, false, false, 0.5};
+    CHECK(input.sample().level() == MemoryPressureLevel::kWarning);
+    membership = "0::/second\n";
+    counters = "max 40\n";
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    CHECK(file == "/sys/fs/cgroup/second/memory.events");
+    counters = "max 41\n";
+    CHECK(monitor.sample() == MemoryPressureLevel::kCritical);
+
+    membership = "5:memory:/second\n";
+    counters = "max 80\n";
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    CHECK(file == "/sys/fs/cgroup/memory.events");
 }
 
 TEST_CASE("memory_pressure: Linux monitor observes timed PSI and retains its cgroup events") {

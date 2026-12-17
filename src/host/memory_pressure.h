@@ -59,6 +59,7 @@
 #include <array>
 #include <cerrno>
 #include <fcntl.h>
+#include <fstream>
 #include <poll.h>
 #include <sys/sysinfo.h>
 #include <unistd.h>
@@ -197,13 +198,21 @@ inline std::string_view trim_sv(std::string_view sv) {
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
-inline std::string linux_cgroup_v2_directory() {
-    std::string rel =
-        machine_budget_detail::parse_cgroup_v2_path(machine_budget_detail::read_small_file("/proc/self/cgroup"));
-    if (rel.empty()) return {};
-    if (rel.front() != '/') rel.insert(rel.begin(), '/');
-    while (!rel.empty() && rel.back() == '/') rel.pop_back();
-    return "/sys/fs/cgroup" + rel;
+inline bool update_linux_cgroup_v2_directory(std::istream& input, std::string& directory) {
+    std::string membership;
+    // Read the complete proc text. A failed read cannot confirm a move.
+    std::getline(input, membership, '\0');
+    if (!input.eof() || input.bad()) return false;
+
+    std::string next = machine_budget_detail::parse_cgroup_v2_path(membership);
+    if (!next.empty()) {
+        if (next.front() != '/') next.insert(next.begin(), '/');
+        while (!next.empty() && next.back() == '/') next.pop_back();
+        next.insert(0, "/sys/fs/cgroup");
+    }
+    if (next == directory) return false;
+    directory = std::move(next);
+    return true;
 }
 
 inline std::string linux_cgroup_memory_events_path(const std::string& dir) {
@@ -472,18 +481,18 @@ public:
 
     LinuxPsiEvents read_events() {
         LinuxPsiEvents events;
-        events.cgroup_dir = linux_cgroup_v2_directory();
-        const auto& dir = events.cgroup_dir;
-        if (!dir_ || dir != *dir_) {
-            close_all();
-            dir_ = dir;
-            events.source_changed = true;
+        {
+            // Release the discovery descriptor before registering PSI triggers.
+            std::ifstream membership("/proc/self/cgroup", std::ios::binary);
+            events.source_changed = update_linux_cgroup_v2_directory(membership, dir_);
         }
+        if (events.source_changed) close_all();
+        events.cgroup_dir = dir_;
         // A failed registration leaves all descriptors closed.
         if (fds_.front().fd < 0) {
             // low-memory-monitor 2.1 uses the system-wide PSI file.
             // https://sources.debian.org/src/low-memory-monitor/2.1-1/src/memory-pressure-monitor.c/
-            if (dir.empty() || !open_all((dir + "/memory.pressure").c_str())) {
+            if (dir_.empty() || !open_all((dir_ + "/memory.pressure").c_str())) {
                 open_all(kLinuxSystemPsiPath);
             }
         }
@@ -537,7 +546,7 @@ private:
         }
     }
 
-    std::optional<std::string> dir_;
+    std::string dir_;
     std::array<pollfd, 3> fds_{{{-1, POLLPRI, 0}, {-1, POLLPRI, 0}, {-1, POLLPRI, 0}}};
 };
 
