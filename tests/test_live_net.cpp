@@ -102,8 +102,6 @@ public:
     std::vector<uint16_t> closes;             // close codes of ended connections
     std::vector<std::string> byes;            // BYE reasons the viewer sent
     std::vector<uint32_t> pongs;              // nonces of the viewer's PONGs
-    std::shared_ptr<std::promise<uint32_t>> ping_received;
-    int ping_hello = 0;
     uint64_t seq = 0;
 
     // ---- 3.1 ------------------------------------------------------------------
@@ -118,7 +116,6 @@ public:
     bool defer_controls = false;
     std::string refuse_subscription;
     std::shared_ptr<std::promise<void>> control_received;
-    std::shared_ptr<std::promise<void>> pong_received;
     std::string run_state = CALIPER_NET_RUN_RUNNING;
     double lr = 0.001;
     int saves = 0;
@@ -162,22 +159,27 @@ public:
     }
 
     // Wait for a protocol event, independent of display and device speed.
-    void fence() {
-        auto done = std::make_shared<std::promise<void>>();
-        call([&](FakeProducer& f) {
-            f.pong_received = done;
-            f.send(wire::Ping{1});
-            return 0;
-        });
-        done->get_future().get();
-    }
-
-    std::future<uint32_t> next_ping(int hello) {
-        auto done = std::make_shared<std::promise<uint32_t>>();
+    bool fence() {
+        auto done = std::make_shared<std::promise<bool>>();
         auto result = done->get_future();
         call([&](FakeProducer& f) {
-            f.ping_received = done;
-            f.ping_hello = hello;
+            const uint32_t nonce = ++f.fence_nonce_;
+            if (f.send(wire::Ping{nonce})) {
+                f.fence_conn_ = f.conn;
+                f.pong_received_ = done;
+            } else {
+                done->set_value(false);
+            }
+        });
+        return result.get();
+    }
+
+    std::future<std::optional<uint32_t>> next_ping(int attempt) {
+        auto done = std::make_shared<std::promise<std::optional<uint32_t>>>();
+        auto result = done->get_future();
+        call([&](FakeProducer& f) {
+            f.ping_received_ = done;
+            f.ping_attempt_ = attempt;
         });
         return result;
     }
@@ -188,10 +190,10 @@ public:
         send_views();
     }
 
-    void send(const wire::Message& m) {
+    bool send(const wire::Message& m) {
         std::vector<uint8_t> b;
         REQUIRE(wire::encode(m, &b, nullptr, minor));
-        if (conn) server_->send(conn, b.data(), b.size());
+        return conn && server_->send(conn, b.data(), b.size());
     }
     void send_raw(const std::vector<uint8_t>& b, bool binary = true) {
         if (conn) server_->send(conn, b.data(), b.size(), binary);
@@ -409,6 +411,20 @@ public:
     }
 
 private:
+    void finish_ping(std::optional<uint32_t> nonce) {
+        if (ping_received_) {
+            ping_received_->set_value(nonce);
+            ping_received_.reset();
+        }
+    }
+
+    void finish_fence(bool replied) {
+        if (pong_received_) {
+            pong_received_->set_value(replied);
+            pong_received_.reset();
+        }
+    }
+
     void on_control(const wire::Control& c) {
         controls_in.push_back(c);
         if (control_received) {
@@ -552,17 +568,11 @@ private:
         } else if (auto* un = std::get_if<wire::Unsubscribe>(&m)) {
             unsubscribed.push_back(un->sub);   // sub_of keeps it: what is in flight still goes
         } else if (auto* p = std::get_if<wire::Ping>(&m)) {
-            if (ping_received && hellos == ping_hello) {
-                ping_received->set_value(p->nonce);
-                ping_received.reset();
-            }
+            if (conn == attempt_conn_ && attempts_ == ping_attempt_) finish_ping(p->nonce);
             if (answer_pings) send(wire::Pong{p->nonce});
         } else if (auto* po = std::get_if<wire::Pong>(&m)) {
             pongs.push_back(po->nonce);
-            if (pong_received && po->nonce == 1) {
-                pong_received->set_value();
-                pong_received.reset();
-            }
+            if (conn == fence_conn_ && po->nonce == fence_nonce_) finish_fence(true);
         } else if (auto* vr = std::get_if<wire::ViewRequest>(&m)) {
             // Resolved as asked, the source named or the first.
             view_requests.push_back(*vr);
@@ -589,6 +599,8 @@ private:
             for (auto& e : server_->poll(5)) {
                 using T = caliper_net::Event::Type;
                 if (e.type == T::Request) {
+                    attempt_conn_ = e.conn;
+                    ++attempts_;
                     const int st = wire::upgrade_status(e.request, token, port());
                     if (st) server_->reject(e.conn, st);
                     else if (malformed_upgrade) server_->accept(e.conn, {{"bad header", "test"}});
@@ -598,9 +610,15 @@ private:
                     sub_of.clear();
                 } else if (e.type == T::Message && e.conn == conn) {
                     on_message(e.data);
-                    if (!server_) return;
+                    if (!server_) {
+                        finish_ping(std::nullopt);
+                        finish_fence(false);
+                        return;
+                    }
                 } else if (e.type == T::Closed) {
                     closes.push_back(e.code);
+                    if (e.conn == attempt_conn_ && attempts_ == ping_attempt_) finish_ping(std::nullopt);
+                    if (e.conn == fence_conn_) finish_fence(false);
                     if (e.conn == conn) conn = 0;
                 }
             }
@@ -611,8 +629,15 @@ private:
             }
             for (auto& t : todo) t();
         }
+        finish_ping(std::nullopt);
+        finish_fence(false);
     }
 
+    caliper_net::ConnId attempt_conn_ = 0, fence_conn_ = 0;
+    int attempts_ = 0, ping_attempt_ = 0;
+    uint32_t fence_nonce_ = 0;
+    std::shared_ptr<std::promise<std::optional<uint32_t>>> ping_received_;
+    std::shared_ptr<std::promise<bool>> pong_received_;
     std::unique_ptr<caliper_net::Server> server_ = std::make_unique<caliper_net::Server>();
     uint16_t port_ = 0;
     std::thread thread_;
@@ -2510,12 +2535,17 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     p.start();
     auto first_ping = p.next_ping(1);
     REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+    REQUIRE(net != nullptr);
     while (!p.call([](FakeProducer& f) { return f.sub_of.count("loss") != 0; })) {
-        caliper_core_live_poll(core);
+        REQUIRE(caliper_core_live_poll(core) >= 0);
+        REQUIRE(status(core).client_alive);
         caliper_core_frame(core);
         std::this_thread::yield();
     }
-    const uint32_t first = first_ping.get();
+    const auto first_reply = first_ping.get();
+    REQUIRE(first_reply.has_value());
+    const uint32_t first = *first_reply;
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
 
     p.call([&](FakeProducer& f) {
@@ -2530,7 +2560,7 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
         series.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
         f.send(series);
     });
-    p.fence();
+    REQUIRE(p.fence());
     caliper_core_live_poll(core);
     caliper_core_frame(core);
     CHECK(view_status(core, "loss").updates == 1);
@@ -2547,23 +2577,37 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     CHECK(caliper_core_live_window_latencies(core, nullptr, nullptr, 0) == 0);
 
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    p.fence();
+    REQUIRE(p.fence());
     const auto sample = caliper_live_rtt_ms(core);
     REQUIRE(sample.has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    p.fence();
+    REQUIRE(p.fence());
     CHECK(caliper_live_rtt_ms(core) == sample);
 
     auto reconnected_ping = p.next_ping(2);
-    p.call([](FakeProducer& f) { f.close(CALIPER_NET_CLOSE_GOING_AWAY); });
-    const uint32_t next = reconnected_ping.get();
+    REQUIRE(p.call([](FakeProducer& f) {
+        if (!f.conn) return false;
+        f.close(CALIPER_NET_CLOSE_GOING_AWAY);
+        return true;
+    }));
+    // A second request or its close settles the peer wait. A connect failure
+    // before the peer sees a request is visible only in the viewer diagnostic.
+    while (reconnected_ping.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        REQUIRE(caliper_core_live_poll(core) >= 0);
+        const std::string problem = net->problem();
+        REQUIRE_MESSAGE(problem.rfind("cannot connect to ", 0) != 0, problem);
+        std::this_thread::yield();
+    }
+    const auto next_reply = reconnected_ping.get();
+    REQUIRE(next_reply.has_value());
+    const uint32_t next = *next_reply;
     CHECK(next != first);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    p.fence();
+    REQUIRE(p.fence());
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{next}); });
-    p.fence();
+    REQUIRE(p.fence());
     CHECK(caliper_live_rtt_ms(core).has_value());
     caliper_core_live_detach(core);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
