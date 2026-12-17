@@ -309,17 +309,21 @@ def install_torch_import_hook(
                 return state.orig_import(name, globals, locals, fromlist, level)
 
             with _HOOK_LOCK:
-                if state.done or state.in_progress:
-                    return state.orig_import(name, globals, locals, fromlist, level)
-                if _TORCH_IMPORT_RECORDED or sys.modules.get("torch") is not None:
-                    _restore_import_hook_locked(state)
-                    return state.orig_import(name, globals, locals, fromlist, level)
-                state.in_progress = True
+                capture = not state.done and not state.in_progress
+                if capture:
+                    if _TORCH_IMPORT_RECORDED or sys.modules.get("torch") is not None:
+                        _restore_import_hook_locked(state)
+                        capture = False
+                    else:
+                        state.in_progress = True
+
+            if not capture:
+                return state.orig_import(name, globals, locals, fromlist, level)
+
+            try:
                 active_log = state.log_path
                 active_stamp = state.stamp_path
                 active_platform = state.platform_override
-
-            try:
                 if _resolve_log_path(active_log) is None:
                     return state.orig_import(name, globals, locals, fromlist, level)
 
