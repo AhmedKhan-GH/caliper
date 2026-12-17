@@ -1424,7 +1424,8 @@ void NetSender::timers() {
 }
 
 void NetSender::timer(Link& l, uint64_t now) {
-    if (l.closing || !xopen(l)) return;
+    // The pump owns the close for an overflow already found during dispatch.
+    if (l.overflow || l.closing || !xopen(l)) return;
     if (!l.helloed) {
         if (now - l.opened_ms >= (uint64_t)handshake_ms_)
             xclose(l, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, kPeerHandshakeTimeout);
