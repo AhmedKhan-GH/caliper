@@ -30,6 +30,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M29, UI Pieces Off the UI Thread | Private piece contexts, replay of complete frames, and Stop and Restart controls for live UI pieces in Caliper App and Caliper Web | Done | [#401](https://github.com/sternbild-org/caliper/pull/401) |
 | M28, Browser Session Control | Commands, events, approval cards, and instrument tabs for the browser window that shares the Caliper App session | In progress | |
 | M32, Remote Sessions | A person watches and steers a remote training run from Caliper App or Caliper Web. Part one is in the Beta. A person trains the MNIST model with CUDA on an NVIDIA GB10 that runs Linux. On a Mac, the person watches the live run in Caliper App and Caliper Web over an SSH tunnel. After the Beta, part two will let people sign in through a relay and share a link to a training run. | Planned | |
+| M34, Cloud Streaming | Offscreen views from M13, Caliper Web from M22, and the M32 part two relay for production models on commercial GPUs. Per-panel data, video, or plain output for consumer devices | Planned | |
 | M23, Training Debugger | Checkpoint policies and pins, restart, rewind, and fork from any recorded step, a tree of all runs and their variants, a parent and its fork side by side, the Runs panel with run start, stop, and fork in both windows, training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
 | M26, Code Cleanup | In two parts. Part one removes causes of faults: an audit of check scripts and test code (`HYG-13`) and host modules with one direction of dependency. Part two is mechanical: large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), and fewer overlapping concepts (`HYG-14`) | Planned | |
 | M31, GPU Continuous Integration | The full GPU and real-model gate runs in CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs report CTest skips for unavailable GPU support with a notice | Planned | |
@@ -47,7 +48,7 @@ The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs cam
 
 The Beta is the current target. It gathers the work in progress into one result that Caliper can show with confidence: the three MNIST hallmark instruments in Caliper App and in Caliper Web, with staged loading, views that update in place, a start screen, a clean install, and the docs. The Beta takes in parts of M15, M17, M22, M27, and M32, and each of those milestones names its part. Their remaining parts stay planned. The Beta includes M19 (Node Editor). M29 (UI Pieces Off the UI Thread) is complete. M28 (Browser Session Control) is in progress for the Beta.
 
-Part two of M32 (Remote Sessions) comes first after the Beta. M23 (Training Debugger) follows it. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the modules of Caliper App one direction of dependency. The rest of M27 then follows, before M18.
+Part two of M32 (Remote Sessions) comes first after the Beta. M34 (Cloud Streaming) follows it. M23 (Training Debugger) follows M34. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the modules of Caliper App one direction of dependency. The rest of M27 then follows, before M18.
 
 M31 (GPU Continuous Integration) follows the Beta closely, alongside part one of M26 (Code Cleanup). M31 adds the full GPU and real-model gate to CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs can skip CTest suites when the runner lacks the required GPU support. The CTest summary reports these skips with a notice.
 
@@ -191,9 +192,9 @@ M32 (Remote Sessions) lets a person watch and steer a training run on another ma
 
 The run will send one data stream to the relay. The relay will forward the same data to each browser and return commands to the run.
 
-When the page loads, Caliper Web will check for WebGPU. Each browser with WebGPU will draw the views with the WebAssembly runtime. The service will not host an app for each link or render views on the server.
+When the page loads, Caliper Web will check for WebGPU. Each browser with WebGPU will draw the views with the WebAssembly runtime. The relay will not host an app for each link or render panels. Under M34, Cloud viewers alone can use video from an encoder on a separate render node.
 
-If WebGPU is unavailable, a plain page will explain what is missing. It will list the supported browsers and offer **Open in Caliper App**. Caliper Web will not use a WebGL renderer or video from the server. The relay will count link opens that fail because WebGPU is unavailable. This count will help the team decide whether to change the design.
+If WebGPU is unavailable, a plain page will explain what is missing. It will list the supported browsers and offer **Open in Caliper App**. Caliper Web will not use a WebGL renderer. Local and Spark sessions will keep this page and will not use video from a server. The relay will count link opens that fail because WebGPU is unavailable. This count will help the team decide whether to change the design.
 
 Each share link will have one role.
 
@@ -209,7 +210,23 @@ After M23 adds saved runs and M18 adds recordings, links will stay valid after a
 
 An optional later change could show the status line and session log without WebGPU. This page would have no instrument views. Link holders with **Can control** could pause or stop the run and approve agent actions on this page.
 
-M23 (Training Debugger) comes after M32. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
+M34 (Cloud Streaming) will let people use the same interface on consumer devices for production models that run on commercial GPUs. It will use the offscreen views from M13, Caliper Web from M22 and the relay from M32 part two.
+
+Screen size will bound the total view data in each step, regardless of model size. Taps will run only for watched panels. Instrument programs on each GPU will reduce the data during training. If a model spans several GPUs, each GPU will reduce its own shard. Only the small results from the shards will merge.
+
+A headless render node near the compute nodes will use the same C++ runtime to draw views offscreen. The browser will select a mode for each panel automatically. It will use measured bytes per step, frame time, device capability and available bandwidth.
+
+| Mode | Panel Output |
+|---|---|
+| Data | The browser will draw the reduced tensors locally with WebGPU. |
+| Pixels | The render node will draw the panel and stream video. The browser will select Pixels if the device lacks WebGPU or if local drawing costs more than data transfer. |
+| Plain | HTML will show the status, session log and run controls. |
+
+The target baseline for Data is a current browser with WebGPU. On a laptop or desktop, use current Chrome, Edge or Safari. On iPhone 11 or later, use iOS 26 or later. On Android 12 or later, use current Chrome. The device must support WebGPU. Older devices will use Pixels for instrument views.
+
+The NVIDIA H100 and A100 lack a hardware video encoder. Pixels needs a GPU with an encoder, such as the NVIDIA L4 or L40S. Local and Spark sessions will keep the M32 message page when WebGPU is unavailable.
+
+M23 (Training Debugger) comes after M34. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
 
 - Checkpoint policies that the person chooses, such as every N steps, the last K, or the best K by a metric, with pins of the present moment. The app shows the disk cost before the person commits.
 - A checkpoint that holds all the state that decides the next step, so that a fork that changes nothing repeats its parent.
