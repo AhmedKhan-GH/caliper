@@ -795,6 +795,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     run_ctx_.run_running = (run_state == "running" || run_state == "stepping") && producer_alive;
     run_ctx_.run_paused = (run_state == "paused" || run_state == "pausing");
     run_ctx_.run_step = has_step ? std::optional<std::int64_t>(step) : std::nullopt;
+    run_ctx_.checkpoint_step = control_step;
     freshness_.set_run_paused(run_ctx_.run_paused, wall_now);
 
     for (const auto& obs : live_views) {
@@ -826,7 +827,6 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 }
             }
             rec.wall_ns = wall_now;
-    run_ctx_.checkpoint_step = control_step;
             if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
                 freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now, updates_delta);
             }
