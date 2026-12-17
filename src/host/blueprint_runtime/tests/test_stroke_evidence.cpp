@@ -1638,6 +1638,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         return std::move(commands.front());
     };
     auto stamp = [&](int digit, int step) {
+        INFO("Stamp digit=", digit, ", reply step=", step);
         REQUIRE(values.set_state("stamp_digit", digit, "test", cb::CommandOrigin::ui, nullptr).ok());
         auto pad = request(group.pad);
         const auto& bytes = *pad.command.buffers.at("values");
