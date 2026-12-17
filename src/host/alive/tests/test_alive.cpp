@@ -693,6 +693,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     {
         struct FakeEvalSource final : caliper_live::Source {
             uint32_t next_id = 41;
+            std::optional<uint64_t> step;
+            std::vector<caliper_live::ControlReply> replies;
+            bool refuse = false;
             std::string label() const override { return "fake"; }
             std::string script() const override { return "mnist.py"; }
             uint64_t start_unix_ms() const override { return 1000; }
@@ -706,33 +709,104 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             uint64_t producer_dropped(uint64_t) override { return 0; }
             void heartbeat() override {}
             bool supports_interpretation() override { return true; }
+            bool controls(caliper_live::Controls* out) override {
+                if (!step) return false;
+                out->has_step = true;
+                out->step = *step;
+                return true;
+            }
+            std::vector<caliper_live::ControlReply> take_control_replies() override {
+                std::vector<caliper_live::ControlReply> next;
+                next.swap(replies);
+                return next;
+            }
             uint32_t send_control(const std::string&, const std::string&, const caliper_net::Json&, uint32_t,
                                   std::string*) override {
-                return next_id++;
+                return refuse ? 0 : next_id++;
             }
         };
         FakeEvalSource fake_src;
         caliper_live::RunControls rc;
         rc.update(&fake_src, 1'000'000ULL);
-        CHECK(rc.eval_in_flight_request("owned:lane123") == 0u);
+        CHECK(rc.eval_in_flight_request("owned:lane123") == nullptr);
 
         caliper_net::Json params = caliper_net::Json::object();
         params.set("reply", "scores");
-        params.set("key", "lane123");
-        params.set("eval_id", "0123456789abcdef0123456789abcdef");
         caliper_net::Json chunks = caliper_net::Json::array();
         chunks.push("AAAAAA==");
         params.set("data_b64", chunks);
         caliper_net::Json shape = caliper_net::Json::array();
         shape.push(1);
+        shape.push(1);
         params.set("shape", shape);
 
+        fake_src.step = 7;
         const caliper_net::Json sent = rc.interpret("run.eval", params, 0);
         CHECK(sent.find("error") == nullptr);
-        CHECK(rc.eval_in_flight_request("owned:lane123") == 41u);
-        CHECK(rc.eval_in_flight_request("owned:other") == 0u);
+        const auto* scores = rc.eval_in_flight_request("");
+        REQUIRE(scores);
+        CHECK(scores->id == 41u);
+        CHECK(scores->step == 7);
+        CHECK(scores->updates("live:eval.reply", "live:eval.reply"));
+        CHECK_FALSE(scores->updates("live:eval.output", "live:eval.output"));
+
+        REQUIRE(rc.interpret("run.eval", params, 0).find("error") == nullptr);
+        auto full_params = params;
+        full_params.set("reply", "full");
+        REQUIRE(rc.interpret("run.eval", full_params, 0).find("error") == nullptr);
+        CHECK(rc.eval_in_flight_request("")->id == 41u);
+
+        caliper_live::ControlReply reply;
+        reply.request_id = 41;
+        reply.op = CALIPER_NET_OP_INTERPRET;
+        reply.status = CALIPER_NET_STATUS_OK;
+        fake_src.replies.push_back(reply);
+        fake_src.step = 12;
+        rc.update(&fake_src, 1'000'000ULL);
+        const auto* full = rc.eval_in_flight_request("");
+        REQUIRE(full);
+        CHECK(full->id == 42u);
+        CHECK(full->step == 12);
+        CHECK(full->updates("live:eval.output", "live:eval.output"));
+        CHECK(full->updates("live:eval.single.input", "live:eval.single.input"));
+        CHECK_FALSE(full->updates("live:eval.reply", "live:eval.reply"));
+        CHECK_FALSE(full->updates("live:eval.single.occlusion", "live:eval.own1.stroke"));
+
+        const auto successor = rc.interpret("run.eval", params, 0);
+        const auto* successor_id = successor.find("request_id");
+        uint64_t alias = 0;
+        REQUIRE(successor_id && successor_id->get_u64(&alias));
+        CHECK(rc.eval_in_flight_request("")->id == 42u);
+        fake_src.refuse = true;
+        reply.request_id = 42;
+        reply.status = CALIPER_NET_STATUS_ERROR;
+        fake_src.replies.push_back(reply);
+        rc.update(&fake_src, 1'000'000ULL);
+        CHECK(rc.eval_in_flight_request("") == nullptr);
+        CHECK(rc.interpret("run.eval", caliper_net::Json::object(), static_cast<uint32_t>(alias)).find("error") != nullptr);
+        CHECK(rc.interpret("run.eval", params, 0).find("error") != nullptr);
+        CHECK(rc.eval_in_flight_request("") == nullptr);
+        fake_src.refuse = false;
+
+        fake_src.step.reset();
+        params.set("key", "lane123");
+        REQUIRE(rc.interpret("run.eval", params, 0).find("error") == nullptr);
+        const auto* keyed = rc.eval_in_flight_request("lane123");
+        REQUIRE(keyed);
+        CHECK_FALSE(keyed->step.has_value());
+        CHECK(keyed->updates("live:eval.reply.lane123", "live:eval.reply.lane123"));
+        params.set("eval_id", "0123456789abcdef0123456789abcdef");
+        REQUIRE(rc.interpret("run.eval", params, 0).find("error") == nullptr);
+        const auto* owned = rc.eval_in_flight_request("owned:lane123");
+        REQUIRE(owned);
+        CHECK(owned->updates("live:eval.reply.lane123", "live:eval.owned.lane123"));
+        CHECK_FALSE(owned->updates("live:eval.output", "live:eval.owned.lane123"));
+        CHECK(rc.eval_in_flight_request("owned:other") == nullptr);
+        const caliper_live::RunControls::EvalDispatch occlusion{99, std::nullopt, false, true, true};
+        CHECK(occlusion.updates("live:eval.single.occlusion", "live:eval.own1.stroke"));
+        CHECK_FALSE(occlusion.updates("live:eval.reply", "live:eval.own1.stroke"));
         rc.reset();
-        CHECK(rc.eval_in_flight_request("owned:lane123") == 0u);
+        CHECK(rc.eval_in_flight_request("owned:lane123") == nullptr);
     }
 
     // Part B: End-to-end Session + AliveHost verification of all four STATUS.md cases.
@@ -1308,7 +1382,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             in.steady_now_ns += 100 * kNsPerMs;
             in.wall_now_ns += 100 * kNsPerMs;
             in.live_step = s;
-            in.in_flight_eval_requests = {{lane_key, sweep_req}};
+            in.in_flight_eval_requests = {{lane_key, {sweep_req, std::nullopt, true}}};
             in.live_views = {
                 ObservedLiveView{"loss", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
                 ObservedLiveView{"program.probe_images_0", 1, 200, 0, std::nullopt},
@@ -1391,7 +1465,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         CHECK_FALSE(query_panel_header_freshness("pool_inspector")->is_behind);
 
         // Now user submits a new stroke run.eval (request 77) at step 290 that stalls unanswered past step 293.
-        in.in_flight_eval_requests = {{single_lane, 77u}};
+        in.in_flight_eval_requests = {{single_lane, {77u, std::nullopt, false, true, true}}};
         host.sync(in);
         CHECK_FALSE(query_panel_header_freshness("draw_pad")->is_behind);
 

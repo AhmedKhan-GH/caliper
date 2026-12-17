@@ -320,8 +320,8 @@ void RunControls::end_eval_lanes(const std::string& code, const std::string& mes
     // The request in flight of each key already holds the error, and the waiting request of the key resolves
     // to it. Thus no failure takes a retained request of its own, which would evict the failure of another key.
     for (auto& [key, lane] : eval_lanes_) {
-        if (lane.pending && lane.in_flight != 0 && !lane.pending->params.find("eval_id")) {
-            record_eval_alias(lane.pending->alias_id, lane.in_flight);
+        if (lane.pending && lane.in_flight.id != 0 && !lane.pending->params.find("eval_id")) {
+            record_eval_alias(lane.pending->alias_id, lane.in_flight.id);
             lane.pending.reset();
         } else {
             fail_pending_eval(lane, code, message);
@@ -330,11 +330,52 @@ void RunControls::end_eval_lanes(const std::string& code, const std::string& mes
     eval_lanes_.clear();
 }
 
+const RunControls::EvalDispatch* RunControls::eval_in_flight_request(std::string_view eval_key) const {
+    const auto found = eval_lanes_.find(eval_key);
+    if (found == eval_lanes_.end() || !found->second.in_flight.id) return nullptr;
+    return &found->second.in_flight;
+}
+
+bool RunControls::EvalDispatch::updates(std::string_view catalog, std::string_view wire_catalog) const {
+    const bool single_wire = wire_catalog.rfind("live:eval.own1.", 0) == 0;
+    if (single_wire && !single) return false;
+    if (catalog == wire_catalog && (single_wire || wire_catalog.rfind("live:eval.owned.", 0) == 0))
+        return true;
+    constexpr std::string_view prefix = "live:eval.";
+    if (catalog.rfind(prefix, 0) != 0) return false;
+    catalog.remove_prefix(prefix.size());
+    const bool reply = catalog == "reply" || catalog.rfind("reply.", 0) == 0;
+    if (reply || scores) return reply && scores;
+    if (catalog.rfind("single.", 0) == 0) {
+        if (!single) return false;
+        catalog.remove_prefix(std::string_view("single.").size());
+    }
+    if (catalog == "occlusion") return occlusion;
+    return catalog == "input" || catalog == "output" || catalog == "probs" || catalog == "classification" ||
+        (catalog.size() > 4 && catalog.substr(catalog.size() - 4) == ".act");
+}
+
+RunControls::EvalDispatch RunControls::eval_dispatch(const Json& params) const {
+    EvalDispatch flight;
+    const auto* reply = params.find("reply");
+    flight.scores = reply && reply->as_string() == "scores";
+    const auto* shape = params.find("shape");
+    uint64_t rows = 0;
+    flight.single = !flight.scores && shape && shape->size() >= 2 &&
+        shape->items().front().get_u64(&rows) && rows == 1;
+    flight.occlusion = full_occlusion(params);
+    // A successor is sent while handling a reply, before the frame copies its CONTROLS.
+    Controls latest;
+    if (src_->controls(&latest) && latest.has_step && latest.step <= static_cast<uint64_t>(INT64_MAX))
+        flight.step = static_cast<int64_t>(latest.step);
+    return flight;
+}
+
 // Sends the waiting request of `key` once its request in flight has its reply. A key with nothing left in
 // flight loses its lane.
 void RunControls::dispatch_pending_eval(const std::string& key) {
     const auto found = eval_lanes_.find(key);
-    if (found == eval_lanes_.end() || found->second.in_flight != 0) return;
+    if (found == eval_lanes_.end() || found->second.in_flight.id != 0) return;
     EvalLane& lane = found->second;
     auto end_lane = [&](const std::string& code, const std::string& message) {
         fail_pending_eval(lane, code, message);
@@ -382,6 +423,7 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
         interpretations_.erase(evict);
     }
     std::string reason;
+    auto flight = eval_dispatch(next.params);
     const uint32_t wire_id = (next.section_bytes && !next.section_bytes->empty())
         ? src_->send_control_with_section(
               CALIPER_NET_OP_INTERPRET, "", interpretation, 0, next.section_shape, next.section_bytes, &reason)
@@ -406,7 +448,8 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
     queued.watch = watch;
     queued.status = CALIPER_NET_STATUS_QUEUED;
     interpretations_[wire_id] = {"run.eval", queued};
-    lane.in_flight = wire_id;
+    flight.id = wire_id;
+    lane.in_flight = flight;
     record_eval_alias(next.alias_id, wire_id);
 }
 
@@ -735,7 +778,7 @@ caliper_net::Json RunControls::interpret(
         // many keys are in flight, and a new key past them gets interpret.busy.
         if (method == "run.eval") {
             const auto lane = eval_lanes_.find(eval_key);
-            if (lane != eval_lanes_.end() && lane->second.in_flight != 0) {
+            if (lane != eval_lanes_.end() && lane->second.in_flight.id != 0) {
                 if (watch && interpretations_.size() >= kMaxInterpretations) {
                     const auto it = find_evictable_interpretation(interpretations_);
                     if (it == interpretations_.end())
@@ -772,6 +815,7 @@ caliper_net::Json RunControls::interpret(
                 return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             interpretations_.erase(it);
         }
+        auto flight = method == "run.eval" ? eval_dispatch(params) : EvalDispatch{};
         request = (section_bytes && !section_bytes->empty())
             ? src_->send_control_with_section(
                   CALIPER_NET_OP_INTERPRET, "", outbound.interpretation, 0, section_shape, section_bytes, &reason)
@@ -790,7 +834,10 @@ caliper_net::Json RunControls::interpret(
         pending.connection = interpretation_connection_;
         pending.watch = watch;
         interpretations_[request] = {method, pending};
-        if (method == "run.eval") eval_lanes_[eval_key].in_flight = request;
+        if (method == "run.eval") {
+            flight.id = request;
+            eval_lanes_[eval_key].in_flight = flight;
+        }
     }
     if (method == "run.eval") {
         const auto alias = eval_aliases_.find(request);
@@ -842,8 +889,8 @@ void RunControls::on_reply(const ControlReply& r) {
                     if (const auto watch = protection.lock())
                         watch->finish(r.status == CALIPER_NET_STATUS_OK, r.error_message);
                     for (auto& [key, lane] : eval_lanes_) {
-                        if (lane.in_flight != r.request_id) continue;
-                        lane.in_flight = 0;
+                        if (lane.in_flight.id != r.request_id) continue;
+                        lane.in_flight = {};
                         const std::string done = key;   // the dispatch may remove the lane
                         dispatch_pending_eval(done);
                         break;

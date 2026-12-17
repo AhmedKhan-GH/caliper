@@ -22,7 +22,7 @@
 #include "alive/tab_activity.h"
 #include "alive/view_header_format.h"
 #include "device_query.h"
-#include "live/live_source.h"
+#include "live/live_controls.h"
 
 #include <caliper_builder/session/program_host.h>
 
@@ -89,9 +89,9 @@ struct AliveHostFrameInput {
     std::string live_run_state;
     std::optional<std::int64_t> live_step;
     std::vector<ObservedLiveView> live_views;
-    // Optional fallback in-flight run.eval request IDs keyed by RunControls eval lane key
+    // Optional fallback dispatched evaluations keyed by RunControls eval lane key
     // ("owned:<52-hex>", "<key>", or "") when live == nullptr (headless unit tests).
-    std::map<std::string, std::uint32_t> in_flight_eval_requests;
+    std::map<std::string, caliper_live::RunControls::EvalDispatch> in_flight_eval_requests;
 
     // Session, open tabs, GPU programs, and side chat.
     caliper_builder::Session* session = nullptr;

@@ -876,15 +876,15 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
 
     // Map open blueprint panels to their bound live source rhythms and stamps.
     const caliper_live::RunControls* live_rc = (in.live && attached) ? in.live->controls() : nullptr;
-    auto query_eval_in_flight = [&](const std::string& eval_key) -> std::uint32_t {
+    auto query_eval_in_flight = [&](const std::string& eval_key) -> const caliper_live::RunControls::EvalDispatch* {
         if (live_rc) {
             return live_rc->eval_in_flight_request(eval_key);
         }
         if (!in.live) {
             const auto fit = in.in_flight_eval_requests.find(eval_key);
-            if (fit != in.in_flight_eval_requests.end()) return fit->second;
+            if (fit != in.in_flight_eval_requests.end()) return &fit->second;
         }
-        return 0;
+        return nullptr;
     };
 
     std::map<std::string, std::int64_t> program_every_map;
@@ -955,28 +955,29 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 for (const auto& rs : root_sources) {
                     if (has_dynamic_source && rs.static_history_zero) continue;
 
-                    const std::string& source_key = rs.wire_catalog_id;
+                    // Roles in one owned frame can have different request eligibility.
+                    const bool scoped = rs.catalog_id != rs.wire_catalog_id;
+                    const std::string source_key = scoped ? rs.wire_catalog_id + "/" + rs.catalog_id : rs.wire_catalog_id;
                     SourceRhythm rhythm;
                     if (rs.is_on_demand) {
                         rhythm.kind = SourceUpdateKind::on_demand;
                         rhythm.declared_every = 1;
                         const std::string eval_key = eval_lane_key_for_catalog(rs.wire_catalog_id, rs.catalog_id);
-                        const std::uint32_t req_id = query_eval_in_flight(eval_key);
-                        EvalRequestWatch& watch = eval_watches_[eval_key];
-                        if (req_id == 0) {
-                            watch.request_id = 0;
-                            watch.requested_at_step = kStampAbsent;
-                            rhythm.request_pending = false;
-                            rhythm.request_step = kStampAbsent;
+                        const auto* flight = query_eval_in_flight(eval_key);
+                        if (!flight || !flight->id) {
+                            eval_watches_.erase(eval_key);
                         } else {
-                            if (watch.request_id != req_id) {
-                                watch.request_id = req_id;
-                                watch.requested_at_step = has_step ? step : kStampAbsent;
+                            EvalRequestWatch& watch = eval_watches_[eval_key];
+                            if (watch.request_id != flight->id) {
+                                watch.request_id = flight->id;
+                                watch.requested_at_step = flight->step.value_or(has_step ? step : kStampAbsent);
                             } else if (watch.requested_at_step == kStampAbsent && has_step) {
                                 watch.requested_at_step = step;
                             }
-                            rhythm.request_pending = true;
-                            rhythm.request_step = watch.requested_at_step;
+                            if (flight->updates(rs.catalog_id, rs.wire_catalog_id)) {
+                                rhythm.request_pending = true;
+                                rhythm.request_step = watch.requested_at_step;
+                            }
                         }
                     } else {
                         rhythm.kind = SourceUpdateKind::periodic;
@@ -990,6 +991,13 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     // never ping-pong or overwrite paused wall-clock shifts across frames.
                     ObservedViewStamp& srec = view_stamps_[source_key];
                     bool canonical_changed = false;
+                    if (scoped) {
+                        const auto wire = view_stamps_.find(rs.wire_catalog_id);
+                        if (wire != view_stamps_.end() && wire->second.updates != srec.updates) {
+                            srec = wire->second;
+                            canonical_changed = true;
+                        }
+                    }
                     if (history_matches_current_run && history.frame_cursor().live) {
                         std::optional<std::int64_t> hist_step;
                         for (const std::string& sid : rs.source_ids) {
@@ -1029,8 +1037,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                         }
                     }
                     if (srec.wall_ns == kStampAbsent) {
-                        auto desc = catalog.describe(source_key);
-                        if (!desc.entry && rs.catalog_id != source_key) {
+                        auto desc = catalog.describe(rs.wire_catalog_id);
+                        if (!desc.entry && scoped) {
                             desc = catalog.describe(rs.catalog_id);
                         }
                         if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {

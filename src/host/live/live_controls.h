@@ -148,17 +148,17 @@ public:
     };
     const Counts& counts() const { return counts_; }
 
-    // Active or pending run.eval wire/alias request ID on `eval_key`
-    // ("owned:<52-hex>", "<key>", or ""), or 0 when the evaluation lane is idle.
-    uint32_t eval_in_flight_request(std::string_view eval_key) const {
-        const auto it = eval_lanes_.find(eval_key);
-        if (it == eval_lanes_.end()) return 0;
-        if (it->second.in_flight != 0) return it->second.in_flight;
-        if (it->second.pending.has_value()) {
-            return it->second.pending->alias_id != 0 ? it->second.pending->alias_id : 1u;
-        }
-        return 0;
-    }
+    struct EvalDispatch {
+        uint32_t id = 0;
+        std::optional<std::int64_t> step;
+        bool scores = false;
+        bool single = false;
+        bool occlusion = false;
+
+        // The caller selects the lane of this catalog before checking its outputs.
+        bool updates(std::string_view catalog, std::string_view wire_catalog) const;
+    };
+    const EvalDispatch* eval_in_flight_request(std::string_view eval_key) const;
 
 private:
     struct Local {                     // a parameter value set here
@@ -180,7 +180,7 @@ private:
     // The run.eval requests of one key, which names one requester ("" for a request without a key): the
     // request on the wire and the newest request that waits for its reply.
     struct EvalLane {
-        uint32_t in_flight = 0;
+        EvalDispatch in_flight;
         std::optional<PendingEval> pending;
     };
     bool send_set(const std::string& name, Local& l);
@@ -192,6 +192,7 @@ private:
     void record_eval_alias(uint32_t alias_id, uint32_t target_id);
     void fail_pending_eval(EvalLane& lane, const std::string& code, const std::string& message);
     void end_eval_lanes(const std::string& code, const std::string& message);
+    EvalDispatch eval_dispatch(const caliper_net::Json& params) const;
     void dispatch_pending_eval(const std::string& key);
     uint32_t send(const char* op, const std::string& name, const caliper_net::Json& value, uint32_t count);
     void refuse(const std::string& what, const std::string& why);
