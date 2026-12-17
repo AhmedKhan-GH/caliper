@@ -462,9 +462,10 @@ def test_record_stage_loops_on_short_os_write(tmp_path: Path, monkeypatch: pytes
 
 
 def test_sanitize_and_unset_log_path_are_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Tabs/newlines in items are stripped and unset CALIPER_LOAD_LOG is a quiet no-op."""
+    """Tabs and newlines are stripped. No launch log is written without an input path."""
     ls = _load_launch_stages_standalone()
     monkeypatch.delenv("CALIPER_LOAD_LOG", raising=False)
+    monkeypatch.delenv("CALIPER_RUN_DIR", raising=False)
     assert ls.record_stage("launch.python", "ready", time.monotonic_ns()) is False
 
     log_path = tmp_path / "clean.tsv"
@@ -729,7 +730,7 @@ def test_controls_step_records_first_step_once(tmp_path: Path):
 
 
 def test_unset_load_log_hook_skips_stamp_and_restores_import(tmp_path: Path):
-    """Without CALIPER_LOAD_LOG, hook install/import restores __import__ and writes no stamp."""
+    """With neither log variable set, the hook restores the importer and writes no stamp."""
     fake_site = tmp_path / "noop_site"
     _make_fake_torch_package(fake_site, b"fake-macho-noop")
     data_dir = tmp_path / "data"
@@ -750,6 +751,7 @@ def test_unset_load_log_hook_skips_stamp_and_restores_import(tmp_path: Path):
     )
     env = os.environ.copy()
     env.pop("CALIPER_LOAD_LOG", None)
+    env.pop("CALIPER_RUN_DIR", None)
     env["CALIPER_DATA_DIR"] = str(data_dir)
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
