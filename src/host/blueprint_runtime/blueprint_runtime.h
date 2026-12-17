@@ -170,6 +170,7 @@ struct BlueprintPanelFrame {
     ImRect content;    // under the band, inside the padding
     bool preview = false;
     std::string notice;   // the notice that the strip showed, as drawn; empty when none
+    ImRect deferred_info; // right side of a native UI strip, drawn after the displayed frame is chosen
 };
 
 // The height of a panel's title strip: 0 for a tab, whose tab carries the
@@ -269,6 +270,7 @@ struct BlueprintPanelView {
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position
     bool show_title = true;         // false for a tab, whose label carries it
     bool live_header = false;       // the displayed cursor permits a live stamp
+    bool defer_header_info = false; // the native UI frame supplies its own step
     bool preview = false;           // drawn from a preview: the strip says so
     bool added = false;             // a panel the previewed blueprint adds: a dashed bronze frame
     BlueprintSelection* selection = nullptr;   // the runtime's selection, which a shift-drag sets
@@ -617,7 +619,8 @@ private:
     // The page opens in the first frame in which no data panel that drew is Loading.
     void open_page();
     void update_only(const BlueprintLayout* shown);
-    void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look);
+    void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look,
+                   const std::set<std::string>& drawn_native_pieces);
     bool draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
     // Sets e.view.scene for a scene panel: draws through the live core and
     // pushes its picks and selections.
