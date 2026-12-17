@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import builtins
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -525,6 +528,44 @@ def test_nested_torch_imports_emit_single_span(tmp_path: Path):
     assert rows[1]["item"] == "first_launch=1"
 
 
+def test_concurrent_torch_import_calls_original_without_the_hook_lock(monkeypatch):
+    ls = _load_launch_stages_standalone()
+    owner_entered = threading.Event()
+    contender_entered = threading.Event()
+    lock = threading.Lock()
+    monkeypatch.setattr(ls, "_HOOK_LOCK", lock)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    rows = []
+    monkeypatch.setattr(ls, "record_stage", lambda stage, *args, **kwargs: rows.append(stage))
+    original = builtins.__import__
+
+    def importer(name, *args):
+        if name == "torch":
+            owner_entered.set()
+            contender_entered.wait()
+            return "root"
+        if name == "torch.child":
+            unlocked = lock.acquire(blocking=False)
+            if unlocked:
+                lock.release()
+            contender_entered.set()
+            assert unlocked
+            return "child"
+        return original(name, *args)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(builtins, "__import__", importer)
+        assert ls.install_torch_import_hook(log_path="memory", platform_override="linux")
+        hook = builtins.__import__
+        owner = pool.submit(hook, "torch")
+        owner_entered.wait()
+        contender = pool.submit(hook, "torch.child")
+        assert contender.result() == "child"
+        assert owner.result() == "root"
+        assert builtins.__import__ is importer
+    assert rows == ["launch.torch_import.begin", "launch.torch_import"]
+
+
 def test_package_import_exposes_public_api():
     """Importing caliper._launch_stages through the package exposes all required entry points."""
     import caliper._launch_stages as ls
@@ -632,7 +673,8 @@ def test_runner_bootstrap_first_launch_then_warm_launch(tmp_path: Path):
         env = os.environ.copy()
         env["PYTHONPATH"] = str(py_root)
         env["CALIPER_DATA_DIR"] = str(data_dir)
-        env["CALIPER_LOAD_LOG"] = str(log_path)
+        env.pop("CALIPER_LOAD_LOG", None)
+        env["CALIPER_RUN_DIR"] = str(log_path.parent)
         proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         return _parse_m27_tsv(log_path)
