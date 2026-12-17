@@ -2590,12 +2590,14 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
         f.close(CALIPER_NET_CLOSE_GOING_AWAY);
         return true;
     }));
-    // The second attempt's PING or close settles the peer wait. A failure
-    // before the peer sees the request is visible in the viewer diagnostic.
+    // The peer can settle the wait once it sees the second request. Until
+    // then, the viewer may report the deliberate close or a new failure.
+    const std::string expected_close = "disconnected (code " + std::to_string(CALIPER_NET_CLOSE_GOING_AWAY) +
+                                       "); reconnecting";
     while (reconnected_ping.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         REQUIRE(caliper_core_live_poll(core) >= 0);
         const std::string problem = net->problem();
-        REQUIRE_MESSAGE(problem.rfind("cannot connect to ", 0) != 0, problem);
+        REQUIRE_MESSAGE(problem.empty() || problem == expected_close, problem);
         std::this_thread::yield();
     }
     const auto next_reply = reconnected_ping.get();
