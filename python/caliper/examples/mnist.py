@@ -29,7 +29,7 @@ import struct
 import sys
 import time
 
-if os.environ.get("CALIPER_LOAD_LOG"):
+if os.environ.get("CALIPER_RUN_DIR") or os.environ.get("CALIPER_LOAD_LOG"):
     try:
         import importlib.util as _ilu
         _cls = sys.modules.get("caliper._launch_stages")

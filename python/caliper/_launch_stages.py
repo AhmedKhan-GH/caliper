@@ -18,6 +18,7 @@ import threading
 import time
 
 CALIPER_LOAD_LOG = "CALIPER_LOAD_LOG"
+CALIPER_RUN_DIR = "CALIPER_RUN_DIR"
 CALIPER_DATA_DIR = "CALIPER_DATA_DIR"
 
 _STAMP_VERSION = 1
@@ -53,6 +54,10 @@ def _sanitize_field(value: object) -> str:
 
 
 def _resolve_log_path(log_path: str | os.PathLike[str] | None = None) -> Path | None:
+    if log_path is None:
+        run_dir = os.environ.get(CALIPER_RUN_DIR)
+        if run_dir:
+            return Path(run_dir) / "launch.tsv"
     raw = os.fspath(log_path) if log_path is not None else os.environ.get(CALIPER_LOAD_LOG, "")
     if not raw:
         return None
@@ -67,7 +72,7 @@ def record_stage(
     step: int = -1,
     log_path: str | os.PathLike[str] | None = None,
 ) -> bool:
-    """Append one M27 7-column TSV row to ``CALIPER_LOAD_LOG`` or ``log_path``."""
+    """Append a launch row to the managed run and to an explicit diagnostic log."""
     target = _resolve_log_path(log_path)
     if target is None:
         return False
@@ -85,7 +90,14 @@ def record_stage(
         f"{int(step)}\t{os.getpid()}\t{threading.get_ident()}\n"
     )
     payload = row.encode("utf-8")
+    written = _append_stage(target, payload)
+    diagnostic = os.environ.get(CALIPER_LOAD_LOG) if log_path is None else None
+    if diagnostic and Path(diagnostic) != target:
+        return _append_stage(Path(diagnostic), payload) or written
+    return written
 
+
+def _append_stage(target: Path, payload: bytes) -> bool:
     try:
         parent = target.parent
         if parent and not parent.exists():

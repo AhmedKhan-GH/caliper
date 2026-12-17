@@ -845,7 +845,7 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         // A shipped script runs with -P, so that neither the script folder nor the working folder is on the
         // import path, and a file of the workspace cannot take the place of an installed module.
         const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
-        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(if os.environ.get("CALIPER_LOAD_LOG"):
+        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(if os.environ.get("CALIPER_RUN_DIR") or os.environ.get("CALIPER_LOAD_LOG"):
     try:
         import importlib.util as _ilu
         _sp = _ilu.find_spec("caliper")
@@ -872,24 +872,22 @@ if finish is not None:
         if (r.shipped) spec.args.insert(spec.args.begin(), "-P");
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
-    const auto has_load_log = [](const std::vector<std::pair<std::string, std::string>>& env) {
-        return std::any_of(env.begin(), env.end(),
-                           [](const auto& item) { return item.first == caliper_env::kLoadLog; });
-    };
-    const bool explicit_load_log = has_load_log(o.environment) || has_load_log(extra);
+    // The launch recorder uses the run directory. CALIPER_LOAD_LOG stays opt-in.
+    const bool override_load_log = std::any_of(extra.begin(), extra.end(),
+        [](const auto& item) { return item.first == caliper_env::kLoadLog; });
     for (auto& kv : current_environment())
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
-            !(kv.first == caliper_env::kLoadLog && (!r.dir.empty() || explicit_load_log)) &&
+            !(override_load_log && kv.first == caliper_env::kLoadLog) &&
             std::none_of(o.environment.begin(), o.environment.end(), [&](const auto& item) { return item.first == kv.first; }))
             spec.env.push_back(kv);
     for (const auto& kv : o.environment)
-        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED") spec.env.push_back(kv);
+        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            !(override_load_log && kv.first == caliper_env::kLoadLog))
+            spec.env.push_back(kv);
     spec.env.emplace_back(caliper_env::kRunId, r.entry.id);
     spec.env.emplace_back(caliper_env::kRunDir, r.dir);
     spec.env.emplace_back(caliper_env::kRunLinkFile, r.link_file);
     spec.env.emplace_back(caliper_env::kRunAppPid, std::to_string(current_process_id()));
-    if (!r.dir.empty() && !explicit_load_log)
-        spec.env.emplace_back(caliper_env::kLoadLog, (fs::u8path(r.dir) / "launch.tsv").u8string());
     // The private run environment already carries parameters and interventions.
     // Keep the initial prompt separate from fork parameter overrides and argv.
     if (r.kind == "inference") spec.env.emplace_back(caliper_env::kRunPrompt, r.prompt);
