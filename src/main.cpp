@@ -3587,14 +3587,15 @@ private:
         in.workspace_dir = workspace_dir_;
         in.build_mode = (page_ == AppPage::Blueprint && blueprint_page_ && blueprint_page_->build_mode());
         // A remote producer is already up. No local launch or log belongs to this session.
-        in.app_launch_without_child.swap(demo_launch_without_child_);
         in.attached_managed_run_id = live_managed_run_;
         const bool external_stream =
             stream_demo_ ||
             (live_.attached() && !live_url_.empty() && live_managed_run_.empty() &&
-             pending_demo_launch_id_.empty() && pending_demo_run_.empty() && !demo_open_inflight_ &&
-             !in.app_launch_without_child && demo_launch_run_id_.empty());
-        if (!external_stream) {
+             pending_demo_launch_id_.empty() && pending_demo_run_.empty() && !demo_open_inflight_);
+        if (external_stream) {
+            demo_launch_without_child_.reset();
+        } else {
+            in.app_launch_without_child.swap(demo_launch_without_child_);
             const bool run_launch_inflight = demo_launch_by_person_ && !demo_without_run_ &&
                 (!pending_demo_launch_id_.empty() || !pending_demo_run_.empty());
             in.app_launch_inflight = run_launch_inflight;
