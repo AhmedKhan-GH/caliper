@@ -663,6 +663,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         launch_log_.poll_load_log_file(eff_load_log_path, steady_now);
     }
 
+    const bool current_producer = !eff_managed_id.empty() ? eff_managed_id == in.attached_managed_run_id
+        : !launching_new_run && in.attached_managed_run_id.empty();
     int gpu_installed = 0;
     int gpu_total = 0;
     for (const auto& ps : in.program_statuses) {
@@ -673,14 +675,12 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             }
         }
     }
-    if (!is_remote_stream && gpu_total > 0 &&
+    if (!is_remote_stream && (!in.live || (attached && current_producer)) && gpu_total > 0 &&
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended()) {
         launch_log_.set_gpu_program_counts(gpu_installed, gpu_total, steady_now);
     }
 
     // An initial snapshot or control report can carry a checkpoint's starting step.
-    const bool current_producer = !eff_managed_id.empty() ? eff_managed_id == in.attached_managed_run_id
-        : !launching_new_run && in.attached_managed_run_id.empty();
     if (!is_remote_stream && current_producer && attached && producer_alive && control_step &&
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended()) {
         if (launch_control_baseline_ && *control_step > *launch_control_baseline_) {
@@ -718,7 +718,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended() &&
         !managed_ended && !net_reconnecting;
     const bool launch_active =
-        (!has_step || awaiting_first_step_launch) && !managed_ended && !net_reconnecting &&
+        !launch_log_.ended() && (!has_step || awaiting_first_step_launch) && !managed_ended && !net_reconnecting &&
         ((!is_remote_stream && in.app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
          (attached && (live_pending || in.net_pending) && !producer_alive));
 
