@@ -2597,7 +2597,7 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     while (reconnected_ping.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         REQUIRE(caliper_core_live_poll(core) >= 0);
         const std::string problem = net->problem();
-        REQUIRE_MESSAGE(problem.empty() || problem == expected_close, problem);
+        REQUIRE_MESSAGE((problem.empty() || problem == expected_close), problem);
         std::this_thread::yield();
     }
     const auto next_reply = reconnected_ping.get();
@@ -5341,7 +5341,7 @@ TEST_CASE("live/net: owned delivery follows the subscription and reserves the te
         f.replace_views(f.views);
         return f.sub_of.at(name);
     });
-    producer.fence();
+    REQUIRE(producer.fence(1));
     producer.call([&](FakeProducer& f) {
         CHECK(f.subscribes.at(name) == 1);
         CHECK(std::count(f.hello_caps.begin(), f.hello_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
@@ -5451,7 +5451,7 @@ TEST_CASE("live/net: owned delivery follows the subscription and reserves the te
         }
         return 0;
     });
-    producer.fence();
+    REQUIRE(producer.fence(1));
     CHECK(watch->terminal.load() == (section ? 1 : -1));
     controls.update(source.get(), 1);
     const auto done = controls.interpret("run.eval", Json::object(), request);
