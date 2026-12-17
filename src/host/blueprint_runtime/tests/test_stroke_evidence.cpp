@@ -1975,7 +1975,9 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
     REQUIRE(file.good());
     host.set_piece(group.evidence, "evidence",
                    std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
+    // Call display outside assertion expressions so a fatal failure aborts the case.
     auto display = [&](int square, int step) {
+        INFO("Square display size=", square, ", step=", step);
         surface.until([&] {
             p.begin(square);
             auto frame = p.input(group.evidence);
@@ -1997,7 +1999,8 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
         return pen.submit(group.evidence);
     };
 
-    CHECK_FALSE(display(6, 14));
+    const auto initial_request = display(6, 14);
+    CHECK_FALSE(initial_request);
     CHECK_FALSE(pen.updating());
     auto visible = p.input(group.evidence, true);
     CHECK_FALSE(visible.props["stroke"].contains("work"));
@@ -2086,15 +2089,18 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
         std::uint32_t low = 0;
         REQUIRE(evaluate_ui_colormap("viridis", 0.0, &low));
         p.history.append_view(group.scores.catalog, 18, scores(cmd.evaluation_id, id('b'), 18, 3, -3.0f));
-        CHECK_FALSE(display(3, 14));
+        const auto unaccepted_request = display(3, 14);
+        CHECK_FALSE(unaccepted_request);
         CHECK_FALSE(surface.drew(low));
         CHECK(pen.updating());
         CHECK(p.input(group.evidence, true).bound_sources.front().evaluation_id == id('c'));
         *request->receipt = true;
-        CHECK_FALSE(display(3, 18));
+        const auto accepted_request = display(3, 18);
+        CHECK_FALSE(accepted_request);
         CHECK(surface.drew(low));
         p.history.append_view(group.scores.catalog, 18, scores('d', 'b', 18));
-        CHECK_FALSE(display(3, 18));
+        const auto later_packet_request = display(3, 18);
+        CHECK_FALSE(later_packet_request);
         CHECK(surface.drew(low));
         visible = p.input(group.evidence, true);
         CHECK(visible.bound_sources.front().evaluation_id == cmd.evaluation_id);
