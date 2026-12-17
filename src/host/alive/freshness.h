@@ -50,6 +50,8 @@ struct FreshnessRunContext {
     bool run_running = false;
     bool run_paused = false;
     std::optional<std::int64_t> run_step;
+    // The control counter before reconciliation with retained display steps.
+    std::optional<std::int64_t> checkpoint_step = std::nullopt;
 };
 
 struct ViewFreshness {

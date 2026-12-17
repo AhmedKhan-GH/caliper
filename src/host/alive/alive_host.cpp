@@ -826,6 +826,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 }
             }
             rec.wall_ns = wall_now;
+    run_ctx_.checkpoint_step = control_step;
             if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
                 freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now, updates_delta);
             }
@@ -966,9 +967,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                             EvalRequestWatch& watch = eval_watches_[eval_key];
                             if (watch.request_id != flight->id) {
                                 watch.request_id = flight->id;
-                                watch.requested_at_step = flight->step.value_or(has_step ? step : kStampAbsent);
-                            } else if (watch.requested_at_step == kStampAbsent && has_step) {
-                                watch.requested_at_step = step;
+                                watch.requested_at_step = flight->step.value_or(control_step.value_or(kStampAbsent));
+                            } else if (watch.requested_at_step == kStampAbsent && control_step) {
+                                watch.requested_at_step = *control_step;
                             }
                             if (flight->updates(rs.catalog_id, rs.wire_catalog_id)) {
                                 rhythm.request_pending = true;

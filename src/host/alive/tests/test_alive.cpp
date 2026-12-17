@@ -518,6 +518,31 @@ TEST_CASE("alive freshness: behavioral behind rule, pause freeze, header sanitiz
 
     // Once run step advances past 148 + 2 * 1 (gap = 3 > 2, even 0 s later!), view IS behind.
     const FreshnessRunContext run_151{true, false, 151};
+TEST_CASE("alive freshness: active evaluation compares control checkpoints") {
+    FreshnessTracker tracker;
+    const std::int64_t wall = kNsPerSec;
+    tracker.observe_stamp("reply", ViewStamp{7, wall}, wall);
+    tracker.observe_stamp("periodic", ViewStamp{7, wall}, wall);
+    tracker.set_source_rhythm("reply", {SourceUpdateKind::on_demand, 1, true, 7});
+    FreshnessRunContext run{true, false, 9, 7};
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+    run.checkpoint_step = 9;
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+    run.checkpoint_step = 10;
+    CHECK(tracker.evaluate("reply", wall, run).is_behind);
+    CHECK_FALSE(tracker.evaluate("periodic", wall, run).is_behind);
+    run.run_paused = true;
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+    run.run_paused = false;
+    run.checkpoint_step.reset();
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+    run.checkpoint_step = 10;
+    tracker.set_source_rhythm("reply", {SourceUpdateKind::on_demand, 1, true, kStampAbsent});
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+    tracker.set_source_rhythm("reply", {SourceUpdateKind::on_demand, 1, false, 7});
+    CHECK_FALSE(tracker.evaluate("reply", wall, run).is_behind);
+}
+
     f = tracker.evaluate("live_view", viewer_ns, run_151);
     CHECK(f.is_behind);
     CHECK(f.step_text == "step 148");

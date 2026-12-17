@@ -526,11 +526,10 @@ ViewFreshness FreshnessTracker::evaluate_record(const Record& rec,
         out.expected_cadence = declared;
         if (!rec.rhythm.request_pending) {
             out.is_behind = false;
-        } else if (run.run_running && !is_paused && run.run_step.has_value()) {
-            const std::int64_t anchor_step =
-                (rec.rhythm.request_step != kStampAbsent) ? rec.rhythm.request_step : out.step;
-            if (anchor_step != kStampAbsent && *run.run_step > anchor_step) {
-                const std::int64_t gap = safe_nonneg_diff(*run.run_step, anchor_step);
+        } else if (run.run_running && !is_paused && run.checkpoint_step) {
+            const std::int64_t anchor_step = rec.rhythm.request_step;
+            if (anchor_step != kStampAbsent && *run.checkpoint_step > anchor_step) {
+                const std::int64_t gap = safe_nonneg_diff(*run.checkpoint_step, anchor_step);
                 const std::int64_t max_gap =
                     (out.expected_cadence >
                      std::numeric_limits<std::int64_t>::max() / kVictoriaMetricsStalenessMultiplier)
