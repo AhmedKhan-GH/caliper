@@ -1579,14 +1579,6 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         caliper_ui::UiPieceInput::reserve_escape(display);
     im.draw_blueprint();
     if (caliper_ui::UiPieceInput::pen_cancelled(display)) escape = false;
-    caliper_alive::set_host_build_mode(im.building());
-    if (!im.building()) {
-        const ImRect overlay_area =
-            (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
-                ? im.launch_overlay_area
-                : work_area();
-        caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
-    }
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
@@ -1615,6 +1607,14 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     // its Escape (a drag, the text editor, a source's focus) before the
     // page's (a panel's focus, then Home).
     if (im.builder && im.has_blueprint && !im.from_file && !im.widget_open() && im.builder->keys(escape)) escape = false;
+    caliper_alive::set_host_build_mode(im.building());
+    if (!im.building()) {
+        const ImRect overlay_area =
+            (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
+                ? im.launch_overlay_area
+                : work_area();
+        caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
+    }
     // ⌫ or Delete on the focused panel of the instrument page (in build mode
     // the pane's keys take it), unless a text field, the command input or
     // the inline prompt has the keyboard.
