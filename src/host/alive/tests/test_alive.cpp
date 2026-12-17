@@ -2650,6 +2650,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     in.device = &mac_dev;
     in.app_launch_inflight = true;
     in.managed_run_id = "run-1";
+    in.app_launch_owns_managed_run = true;
     in.managed_run_state = "starting";
     in.live_url = "ws://127.0.0.1:43210/v3/stream?token=secret_token_value_123456";
     in.attached = true;
@@ -2679,6 +2680,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     in.steady_now_ns = 13 * kNsPerSec;
     in.wall_now_ns += 3 * kNsPerSec;
     in.app_launch_inflight = false;
+    in.app_launch_owns_managed_run = false;
     in.managed_run_state = "running";
     in.live_pending = false;
     in.producer_alive = true;
@@ -2773,6 +2775,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     in.steady_now_ns = 18 * kNsPerSec;
     in.wall_now_ns += 1 * kNsPerSec;
     in.managed_run_id = "mnist-2";
+    in.app_launch_owns_managed_run = true;
     in.managed_run_state = "starting";
     in.load_log_path = mnist2_launch_tsv.string();
     host.sync(in);
@@ -3026,6 +3029,7 @@ TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and w
     run_in.workspace_dir = "/tmp/ws-launched";
     run_in.build_mode = true;
     run_in.app_launch_inflight = true;
+    run_in.app_launch_owns_managed_run = true;
     run_in.managed_run_id = "run-static-gpu-1";
     run_in.managed_run_state = "starting";
     run_in.attached = true;
@@ -3084,6 +3088,7 @@ TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and w
     run_in.wall_now_ns += 1 * kNsPerSec;
     run_in.build_mode = false;
     run_in.app_launch_inflight = false;
+    run_in.app_launch_owns_managed_run = false;
     run_in.managed_run_state = "running";
     run_in.live_pending = false;
     run_in.producer_alive = true;
@@ -3162,6 +3167,8 @@ TEST_CASE("AliveHost: terminal outcomes belong to the current launch") {
     CHECK(host.launch_log().should_show_content_bar());
 
     in.app_launch_inflight = false;
+    in.managed_run_id = "unrelated";
+    in.managed_run_state = "running";
     in.app_launch_without_child = "No Python interpreter was found.";
     in.steady_now_ns = 13 * kNsPerSec;
     host.sync(in);
@@ -3185,6 +3192,56 @@ TEST_CASE("AliveHost: terminal outcomes belong to the current launch") {
     CHECK_FALSE(host.launch_log().first_step_arrived());
     CHECK_FALSE(host.launch_log().should_show_content_bar());
     CHECK(host.launch_log().stage(LaunchStageKey::first_step).detail == in.managed_run_error);
+}
+
+TEST_CASE("AliveHost: only the created child can take the provisional launch log") {
+    AliveHost host;
+    AliveHostFrameInput in;
+    in.workspace_dir = "/workspace/demo";
+    in.app_launch_inflight = true;
+    in.steady_now_ns = 10 * kNsPerSec;
+    host.sync(in);
+    REQUIRE(host.launch_log().should_show_content_bar());
+
+    in.app_launch_inflight = false;
+    in.managed_run_id = "existing";
+    in.managed_run_state = "running";
+    in.steady_now_ns = 11 * kNsPerSec;
+    host.sync(in);
+    CHECK(host.launch_log().launch_start_ns() == 10 * kNsPerSec);
+    in.app_launch_without_child = "";
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().ended());
+
+    in.app_launch_without_child.reset();
+    host.sync(in);
+    CHECK(host.launch_log().launch_start_ns() == 11 * kNsPerSec);
+
+    host.reset();
+    in.managed_run_id.clear();
+    in.managed_run_state.clear();
+    in.app_launch_inflight = true;
+    host.sync(in);
+    in.workspace_dir = "/workspace/other";
+    in.app_launch_inflight = false;
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().ended());
+
+    in.app_launch_inflight = true;
+    host.sync(in);
+    in.workspace_dir = "/workspace/demo";
+    in.steady_now_ns = 12 * kNsPerSec;
+    host.sync(in);
+    REQUIRE(host.launch_log().should_show_content_bar());
+    in.app_launch_inflight = false;
+    in.app_launch_owns_managed_run = true;
+    in.managed_run_id = "created";
+    in.managed_run_state = "starting";
+    in.steady_now_ns = 13 * kNsPerSec;
+    host.sync(in);
+    CHECK(host.launch_log().launch_start_ns() == 12 * kNsPerSec);
 }
 
 TEST_CASE("AliveHost: launch.tsv freezes after first step and mid-frame set_host_build_mode sync") {

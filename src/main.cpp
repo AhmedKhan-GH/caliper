@@ -3599,6 +3599,7 @@ private:
             const bool run_launch_inflight = demo_launch_by_person_ && !demo_without_run_ &&
                 (!pending_demo_launch_id_.empty() || !pending_demo_run_.empty());
             in.app_launch_inflight = run_launch_inflight;
+            const bool select_run = !run_launch_inflight && !in.app_launch_without_child;
 
             auto is_ended_state = [](const std::string& state) {
                 return state == "finished" || state == "exited" || state == "failed" || state == "stopped";
@@ -3615,7 +3616,7 @@ private:
             // live_managed_run_; otherwise select the newest active managed run, then fall back
             // to live_managed_run_ or the newest managed run when no launch is in flight.
             const caliper_builder::RunEntry* chosen_run = nullptr;
-            if (!demo_launch_run_id_.empty() && !run_launch_inflight) {
+            if (!demo_launch_run_id_.empty() && select_run) {
                 const auto it = std::find_if(demo_runs_cache_.begin(), demo_runs_cache_.end(),
                     [&](const auto& entry) { return entry.id == demo_launch_run_id_; });
                 if (it != demo_runs_cache_.end()) chosen_run = &*it;
@@ -3625,7 +3626,8 @@ private:
                 if (chosen_run && (is_ended_state(chosen_run->state) || chosen_run->id == live_managed_run_))
                     demo_launch_run_id_.clear();
             }
-            if (!in.app_launch_owns_managed_run && !live_managed_run_.empty() && !run_launch_inflight) {
+            const bool select_general_run = select_run && !in.app_launch_owns_managed_run;
+            if (select_general_run && !live_managed_run_.empty()) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                     if (it->managed && it->state == "starting" && it->id != live_managed_run_) {
                         chosen_run = &*it;
@@ -3641,7 +3643,7 @@ private:
                     }
                 }
             }
-            if (!chosen_run && !in.app_launch_owns_managed_run && !run_launch_inflight) {
+            if (!chosen_run && select_general_run) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                     if (is_active_managed_run(*it)) {
                         chosen_run = &*it;
@@ -3649,7 +3651,7 @@ private:
                     }
                 }
             }
-            if (!chosen_run && !in.app_launch_owns_managed_run && !run_launch_inflight) {
+            if (!chosen_run && select_general_run) {
                 if (!live_managed_run_.empty()) {
                     for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                         if (it->managed && it->id == live_managed_run_) {

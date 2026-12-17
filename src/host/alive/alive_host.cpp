@@ -144,14 +144,15 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
 std::vector<RootLiveSource> collect_panel_live_sources(const caliper_builder::blueprint::Blueprint& bp,
                                                        const caliper_builder::blueprint::Panel& panel) {
     std::vector<RootLiveSource> out;
-    std::map<std::string, std::size_t> seen;
+    std::map<std::pair<std::string, std::string>, std::size_t> seen;
 
     auto add_binding = [&](std::string_view binding) {
         auto resolved = resolve_root_live_source(bp, binding);
         if (!resolved) return;
-        const auto it = seen.find(resolved->wire_catalog_id);
+        const auto key = std::make_pair(resolved->wire_catalog_id, resolved->catalog_id);
+        const auto it = seen.find(key);
         if (it == seen.end()) {
-            seen.emplace(resolved->wire_catalog_id, out.size());
+            seen.emplace(key, out.size());
             out.push_back(std::move(*resolved));
         } else {
             RootLiveSource& existing = out[it->second];
@@ -479,20 +480,47 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         last_sparkline_count_ = 0;
     };
 
-    // Ignore stale ended-run metadata while a fresh launch is in flight.
-    const bool launching_new_run = in.app_launch_inflight || pending_launch_started_;
-    const bool ignore_previous_run = launching_new_run && !in.app_launch_owns_managed_run &&
-        (is_ended_run_state(in.managed_run_state) || in.managed_run_id == last_managed_run_id_);
-    const bool refuse_request = in.app_launch_without_child && !in.app_launch_without_child->empty();
-    std::string eff_managed_id = ignore_previous_run ? std::string() : in.managed_run_id;
-    std::string eff_managed_state = ignore_previous_run ? std::string() : in.managed_run_state;
-    std::string eff_load_log_path = ignore_previous_run ? std::string() : in.load_log_path;
+    const bool workspace_changed = !last_workspace_dir_.empty() && !in.workspace_dir.empty() &&
+        in.workspace_dir != last_workspace_dir_;
+    if (workspace_changed) {
+        // A provisional launch belongs to the workspace that was open when it began.
+        if (pending_launch_started_) {
+            launch_log_.reset(backend_label);
+            pending_launch_started_ = false;
+            launch_control_baseline_.reset();
+        }
+        prev_app_launch_inflight_ = false;
+        last_managed_run_id_.clear();
+    }
 
     const bool is_network = !in.live_url.empty();
     const bool is_local_managed =
-        (!in.managed_run_id.empty() || launching_new_run || in.app_launch_without_child) &&
+        (!in.managed_run_id.empty() || in.app_launch_inflight || pending_launch_started_ || in.app_launch_without_child) &&
         (in.live_url.empty() || is_loopback_endpoint(in.live_url));
     const bool is_remote_stream = is_network && !is_local_managed;
+
+    const bool settled_without_child = !is_remote_stream && in.app_launch_without_child.has_value();
+    if (settled_without_child) {
+        if (!in.app_launch_without_child->empty()) {
+            if (!pending_launch_started_) {
+                launch_log_.note_launch_started(steady_now, backend_label);
+                launch_control_baseline_.reset();
+            }
+            launch_log_.note_launch_ended(steady_now, *in.app_launch_without_child);
+        } else if (pending_launch_started_) {
+            launch_log_.reset(backend_label);
+            launch_control_baseline_.reset();
+        }
+        pending_launch_started_ = false;
+    }
+
+    const bool app_launch_inflight = in.app_launch_inflight && !settled_without_child;
+    const bool launching_new_run = app_launch_inflight || pending_launch_started_;
+    const bool ignore_previous_run = settled_without_child ||
+        (launching_new_run && !in.app_launch_owns_managed_run);
+    std::string eff_managed_id = ignore_previous_run ? std::string() : in.managed_run_id;
+    std::string eff_managed_state = ignore_previous_run ? std::string() : in.managed_run_state;
+    std::string eff_load_log_path = ignore_previous_run ? std::string() : in.load_log_path;
 
     if (is_remote_stream) {
         const bool leaving_local_run =
@@ -525,9 +553,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         run_state.clear();
     }
 
-    if (!last_workspace_dir_.empty() && !in.workspace_dir.empty() &&
-        in.workspace_dir != last_workspace_dir_) {
-        if (!in.app_launch_inflight && !pending_launch_started_ &&
+    if (workspace_changed && !settled_without_child) {
+        if (!app_launch_inflight && !pending_launch_started_ &&
             eff_managed_id.empty() && !attached) {
             launch_log_.reset(backend_label);
             last_managed_run_id_.clear();
@@ -552,35 +579,22 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     }
 
     const bool managed_starting_or_live = is_active_run_state(eff_managed_state);
-    if (!is_remote_stream && in.app_launch_inflight && !prev_app_launch_inflight_) {
+    if (!is_remote_stream && app_launch_inflight && !prev_app_launch_inflight_) {
         if (!launch_log_.has_launch() || launch_log_.complete() || launch_log_.ended()) {
             begin_new_run_epoch(/*start_launch_log=*/true);
             pending_launch_started_ = true;
         }
     }
-    prev_app_launch_inflight_ = !is_remote_stream && in.app_launch_inflight;
+    prev_app_launch_inflight_ = !is_remote_stream && app_launch_inflight;
 
     if (!is_remote_stream && !eff_managed_id.empty() && eff_managed_id != last_managed_run_id_) {
         last_managed_run_id_ = eff_managed_id;
-        if (pending_launch_started_) {
+        if (pending_launch_started_ && in.app_launch_owns_managed_run) {
             // Adopt the new managed run ID into the launch that started while in-flight.
             pending_launch_started_ = false;
-        } else if (managed_starting_or_live || in.app_launch_inflight || in.app_launch_owns_managed_run) {
+        } else if (managed_starting_or_live || in.app_launch_owns_managed_run) {
             begin_new_run_epoch(/*start_launch_log=*/true);
         }
-    }
-
-    if (!is_remote_stream && in.app_launch_without_child) {
-        if (refuse_request) {
-            if (!pending_launch_started_) {
-                launch_log_.note_launch_started(steady_now, backend_label);
-                launch_control_baseline_.reset();
-            }
-            launch_log_.note_launch_ended(steady_now, *in.app_launch_without_child);
-        } else if (pending_launch_started_) {
-            launch_log_.reset(backend_label);
-        }
-        pending_launch_started_ = false;
     }
 
     if (attached && !live_session.empty() && live_session != last_live_session_) {
@@ -602,7 +616,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             last_sparkline_updates_ = 0;
             last_sparkline_count_ = 0;
         }
-        if (!is_remote_stream && !launch_log_.has_launch() && !has_step && (live_pending || in.net_pending)) {
+        if (!is_remote_stream && !settled_without_child && !launch_log_.has_launch() &&
+            !has_step && (live_pending || in.net_pending)) {
             launch_log_.note_launch_started(steady_now, backend_label);
         }
     } else if (!attached) {
@@ -659,7 +674,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
 
     if (!is_remote_stream && !eff_load_log_path.empty() &&
         !launch_log_.first_step_arrived() && !launch_log_.ended() &&
-        (launch_log_.has_launch() || in.app_launch_inflight || managed_starting_or_live)) {
+        (launch_log_.has_launch() || app_launch_inflight || managed_starting_or_live)) {
         launch_log_.poll_load_log_file(eff_load_log_path, steady_now);
     }
 
@@ -707,7 +722,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         in.net_problem.empty();
     const bool initial_launch_in_progress =
         !saw_producer_alive_in_session_ && !problem_mentions_reconnect &&
-        ((!is_remote_stream && in.app_launch_inflight) || managed_starting || initial_remote_connect ||
+        ((!is_remote_stream && app_launch_inflight) || managed_starting || initial_remote_connect ||
          (launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended()));
     const bool net_reconnecting =
         is_network && attached && !producer_alive && !managed_ended && !is_ended_run_state(run_state) &&
@@ -718,8 +733,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended() &&
         !managed_ended && !net_reconnecting;
     const bool launch_active =
-        !launch_log_.ended() && (!has_step || awaiting_first_step_launch) && !managed_ended && !net_reconnecting &&
-        ((!is_remote_stream && in.app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
+        !settled_without_child && !launch_log_.ended() && (!has_step || awaiting_first_step_launch) &&
+        !managed_ended && !net_reconnecting &&
+        ((!is_remote_stream && app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
          (attached && (live_pending || in.net_pending) && !producer_alive));
 
     HeartbeatInput hb;
