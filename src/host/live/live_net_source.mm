@@ -1,8 +1,7 @@
 // live_net_source.mm: the wire protocol v3 Source of live_net_source.h. The
 // network thread speaks the protocol and fills slots; the frame thread claims
 // them through the Source methods. See the header for the rules.
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
+#include "live/live_net_buffer.h"
 
 #include "thread_safety.h"
 #include "../../builder/load_log.h"
@@ -96,7 +95,7 @@ struct SlotMeta {
 };
 
 struct Slot {
-    id<MTLBuffer> buf = nil;
+    NetBuffer buf;
     uint64_t      cap = 0;
     SlotMeta      meta;
     PayloadMap    map;      // the snapshot's payload axes (Snapshot::map points here while claimed)
@@ -234,7 +233,7 @@ struct NetView {
     caliper_net::wire::SplitUpdates splits;   // a scene view's split updates being put together (network thread)
 
     // Frame thread only (series).
-    id<MTLBuffer> ring = nil;
+    NetBuffer ring;
     uint64_t      ring_total = 0;
     std::vector<int64_t> step_ring;
     bool          has_series_steps = false;
@@ -246,7 +245,7 @@ bool single_evaluation(const std::string& name) {
 
 class NetSourceImpl final : public NetSource {
 public:
-    NetSourceImpl(StreamUrl url, id<MTLDevice> device, std::shared_ptr<Retention> retention)
+    NetSourceImpl(StreamUrl url, NetDevice device, std::shared_ptr<Retention> retention)
         : url_(std::move(url)), retention_(std::move(retention)), device_(device) {
         label_ = url_.display;
         client_ = std::make_unique<Client>();
@@ -900,8 +899,8 @@ private:
 
     void fill(const Slot& s, uint32_t index, Snapshot* out) {
         const SlotMeta& m = s.meta;
-        out->mtl_buffer = (__bridge void*)s.buf;
-        out->host_base = [s.buf contents];
+        out->mtl_buffer = s.buf.metal();
+        out->host_base = s.buf.data();
         out->byte_offset = 0;
         out->aux_offset = m.aux_offset;
         out->aux_count = m.aux_count;
@@ -913,7 +912,7 @@ private:
         out->flags = m.flags;
         out->vmin = m.vmin;
         out->vmax = m.vmax;
-        out->stats = (const float*)((const uint8_t*)[s.buf contents] + m.stats_offset);
+        out->stats = (const float*)((const uint8_t*)s.buf.data() + m.stats_offset);
         out->stats_count = m.stats_count;
         out->series_total = 0;
         out->points_dims = m.points_dims;
@@ -941,14 +940,13 @@ private:
             stamp = v.series_stamp;
         }
         constexpr uint64_t M = kSeriesRing;
-        if (v.ring == nil) {
-            v.ring = [device_ newBufferWithLength:M * sizeof(float) options:MTLResourceStorageModeShared];
-            if (v.ring == nil) return false;
-            float* r = (float*)[v.ring contents];
+        if (!v.ring) {
+            if (!v.ring.allocate(device_, M * sizeof(float))) return false;
+            float* r = (float*)v.ring.data();
             for (uint64_t i = 0; i < M; ++i) r[i] = NAN;
             v.step_ring.assign(M, INT64_MIN);
         }
-        float* ring = (float*)[v.ring contents];
+        float* ring = (float*)v.ring.data();
         // Gaps read as NaN, overlaps replace values (live_series_ring.h).
         uint64_t copied = 0;
         for (const SeriesDelta& d : deltas) {
@@ -961,7 +959,7 @@ private:
             copied += d.values.size() * sizeof(float);
         }
         out->copied_bytes = copied;
-        out->mtl_buffer = (__bridge void*)v.ring;
+        out->mtl_buffer = v.ring.metal();
         out->host_base = ring;
         out->byte_offset = 0;
         out->aux_offset = 0;
@@ -2097,8 +2095,7 @@ private:
         Slot& slot = v.slot[idx];
         if (slot.cap < need) {
             const uint64_t cap = align_up(need, kSlotGrain);
-            id<MTLBuffer> b = [device_ newBufferWithLength:(NSUInteger)cap options:MTLResourceStorageModeShared];
-            if (b == nil) {
+            if (!slot.buf.allocate(device_, cap)) {
                 {
                     std::lock_guard<std::mutex> g(mu_);
                     v.last_loss = SnapshotLoss{s.sub, s.seq};
@@ -2107,10 +2104,9 @@ private:
                 if (owned) evaluation_packet(v, s.seq, &s.data, nullptr);
                 return;
             }
-            slot.buf = b;
             slot.cap = cap;
         }
-        uint8_t* base = (uint8_t*)[slot.buf contents];
+        uint8_t* base = (uint8_t*)slot.buf.data();
         if (v.kind == CALIPER_LIVE_KIND_POINTS) {
             float* dst = (float*)base;
             if (dims == 3) {
@@ -2216,7 +2212,7 @@ private:
     // ---- state ------------------------------------------------------------------------------
     const StreamUrl url_;
     std::shared_ptr<Retention> retention_;
-    id<MTLDevice> device_ = nil;
+    NetDevice device_{};
     std::unique_ptr<Client> client_;   // the network thread's; wake() from any thread
     std::thread thread_;
     std::atomic<bool> stop_{false};
@@ -2343,14 +2339,14 @@ bool parse_stream_url(const std::string& in, StreamUrl* out, std::string* err) {
     return true;
 }
 
-std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err, std::shared_ptr<Retention> retention) {
+std::unique_ptr<NetSource> open_net_source(const std::string& url, void* device, std::string* err, std::shared_ptr<Retention> retention) {
     StreamUrl u;
     if (!parse_stream_url(url, &u, err)) return nullptr;
-    if (!mtl_device) {
-        *err = "no Metal device";
+    if (!device) {
+        if (err) *err = "no renderer device";
         return nullptr;
     }
-    return std::make_unique<NetSourceImpl>(u, (__bridge id<MTLDevice>)mtl_device, std::move(retention));
+    return std::make_unique<NetSourceImpl>(u, net_device(device), std::move(retention));
 }
 
 }  // namespace caliper_live

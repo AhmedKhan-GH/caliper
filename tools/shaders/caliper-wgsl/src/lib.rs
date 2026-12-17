@@ -625,7 +625,9 @@ fn spirv_of(m: &Module, name: *const c_char, stage: i32) -> Result<Vec<u8>, Fail
     let options = spv::Options {
         lang_version: (m.options.spirv_version_major as u8, m.options.spirv_version_minor as u8),
         binding_map,
-        flags: spv::WriterFlags::LABEL_VARYINGS | spv::WriterFlags::CLAMP_FRAG_DEPTH,
+        // A Vulkan point-list pipeline requires PointSize. Naga emits the
+        // default only for vertex entries that do not already write it.
+        flags: spv::WriterFlags::LABEL_VARYINGS | spv::WriterFlags::CLAMP_FRAG_DEPTH | spv::WriterFlags::FORCE_POINT_SIZE,
         fake_missing_bindings: false,
         bounds_check_policies: policies(m.options.bounds_checks),
         ..Default::default()

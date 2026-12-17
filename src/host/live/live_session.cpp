@@ -303,7 +303,7 @@ public:
         const bool held = s == old || s == prev;
         if (held && h->slot[s].seq <= after_seq) return {};
         if (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)
-            return fail("Both CUDA slot claims are in use.");
+            return fail(caliper_live::kCudaClaimsBusy);
         if (held) return fail("The published CUDA slot already has a reader claim.");
 
         std::unique_ptr<Claim> claim(new Claim{admission_, m->mapping, s});
@@ -1113,15 +1113,17 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
 
 #ifdef __linux__
 std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::string& file,
-                                         std::string* error) {
+                                         std::string* error, OpenFail* why) {
+    if (why) *why = OpenFail::Refused;
     SessionFile owner;
     if (!read_session_file(file, &owner)) {
         *error = "CUDA reads require the live session file";
         return {};
     }
-    auto source = open_shm_source(session, nullptr, error, nullptr);
+    auto source = open_shm_source(session, nullptr, error, why);
     if (!source) return {};
     if (!static_cast<ShmSource&>(*source).enable_cuda(owner)) {
+        if (why) *why = OpenFail::Refused;
         *error = "session file does not identify the live producer";
         return {};
     }

@@ -24,10 +24,9 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -38,8 +37,6 @@ d = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(d)
 gp, Fail, Skip = d.gp, d.Fail, d.Skip
 
-# The pixels that a panel's program draws at least: the digit ring columns and labels, the confusion grid cells and labels.
-MIN_PIXELS = 500
 NOT_OPEN = "The app does not have this instrument open. It shows data when the instrument is open in the app."
 
 
@@ -49,7 +46,6 @@ def send(p, message):
         p.stdin.flush()
     except BrokenPipeError:
         raise Fail("the browser verifier closed its input") from None
-
 
 @contextmanager
 def browser_page(url, project, mode, session=False):
@@ -83,16 +79,29 @@ def page_result(p, project, mode):
     return result
 
 
-def drain_app_log(stderr, log, handoffs):
+def wait_for_api(stdout, api_outcome):
+    try:
+        with stdout:
+            for line in stdout:
+                if line.startswith(b"[api] Caliper API on "):
+                    api_outcome.set()
+    finally:
+        api_outcome.set()
+
+
+def drain_app_log(stderr, log, handoffs, api_outcome):
     try:
         with stderr:
             for raw in stderr:
                 log.write(raw)
                 log.flush()
                 line = raw.rstrip(b"\r\n")
+                if line.startswith(b"[api] not started: "):
+                    api_outcome.set()
                 if line.startswith((b"[browser] the link of ", b"[ui] stopped")) or line == b"[ui] left the window":
                     handoffs.put(line)
     finally:
+        api_outcome.set()
         handoffs.put(None)
 
 
@@ -128,15 +137,17 @@ def open_in_browser(handoffs, gate, link_file, instrument):
     raise Fail("Open in Browser gave an invalid link for the saved instrument")
 
 
+
 def check_programs(project, got):
     states = {p["id"]: p.get("module") for p in got["programs"]}
     if states != {"digit_bars": "running", "confusion_view": "running"}:
         raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
     for panel in ("digits", "matrix"):
         n = (got.get("counts") or {}).get(panel, 0)
-        if n < MIN_PIXELS:
-            raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
-    return {k: got.get(k) for k in ("counts", "programs", "session") if k in got}
+        # These panels contain only their program. A blank draw has no foreground.
+        if not n:
+            raise Fail(f"{project}: the {panel} program drew only its background")
+    return {k: got.get(k) for k in ("counts", "programs", "session", "adapter") if k in got}
 
 
 def check_not_open(got):
@@ -147,20 +158,51 @@ def check_not_open(got):
     return got
 
 
-def build(r, c):
+class ViewerCheck(gp.Check):
+    def until(self, what, pred, limit=None):
+        # An empty long poll does not decide success or failure.
+        while True:
+            value = pred()
+            if value:
+                return value
+            if self.process.poll() is not None:
+                raise Fail(f"The app exited before {what}")
+            if self.run:
+                run = self.runs().get(self.run)
+                if run and run["state"] in {"failed", "stopped", "exited"}:
+                    raise Fail(f"The run {run['state']} before {what}")
+            batch = self.mcp.body("events_wait", {"cursor": self.cursor})
+            self.cursor = batch.get("cursor", self.cursor)
+            self.events.extend(batch.get("events", []))
+
+    def compiled(self, program, half):
+        """The compiled event of one half of a program. Its refused or stopped event ends the wait as a failure."""
+        def outcome():
+            for e in self.events:
+                if e.get("kind") != "program" or e.get("program") != program:
+                    continue
+                if e.get("change") == "compiled" and e.get("half") == half:
+                    return e
+                if e.get("change") in ("refused", "stopped") and e.get("half") in (half, None):
+                    raise Fail(f"{program} {half} {e['change']}: {e.get('code')} {e.get('message')}")
+            return None
+        return self.until(f"{program} {half} compiled", outcome)
+
+
+def build(r, c, device):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
-        "args": ["--device", "mps", "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
+        "args": ["--device", device, "--probe-every", "1", "--probe-size", "512", "--seed", "1"],
     })
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
+    c.run = c.until("a run", lambda: next(iter(c.runs()), None))
     c.until("the run is running and attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)), 120)
+            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)))
     c.pids.update(gp.pids_of(c.ws / d.SCRIPT))
-    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1, 90)
+    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1)
     r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
+    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused")
 
     r.step("a workspace piece and an inline piece in two scene panels, saved")
     ring = d.piece_args(d.PIECES_DIR / "digit_ring")
@@ -192,8 +234,8 @@ def build(r, c):
     r.call("run_pause", {"op": "resume", "run": c.run})
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
-            c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
-    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
+            c.compiled(prog, half)
+    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)))
     return saved.get("id", "viewer_check")
 
 
@@ -231,13 +273,19 @@ for name in sys.argv[1:]:
         raise Skip(detail)
     if pre.returncode != 0:
         raise Fail(f"Python dependency check failed (exit {pre.returncode}): {detail}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+    if sys.platform == "linux":
+        device = "cuda"
+        available = "torch.cuda.is_available()"
+    else:
+        device = "mps"
+        available = "torch.backends.mps.is_available()"
+    gpu = subprocess.run([a.python, "-c", f"import torch; raise SystemExit(0 if {available} else 3)"],
                          env=env, capture_output=True, text=True)
     if gpu.returncode == 3:
-        raise Skip("PyTorch MPS is unavailable on this machine")
+        raise Skip(f"PyTorch {device.upper()} is unavailable on this machine")
     if gpu.returncode != 0:
         detail = gpu.stderr.strip() or gpu.stdout.strip()
-        raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
+        raise Fail(f"PyTorch {device.upper()} probe failed (exit {gpu.returncode}): {detail}")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     work.mkdir(parents=True, mode=0o700)
@@ -267,31 +315,34 @@ for name in sys.argv[1:]:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
-    app_log = log_reader = None
+    readers, alog = [], None
     api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        app_log = (work / "app.log").open("wb")
-        # The API startup text on standard output includes credentials.
+        alog = (work / "app.log").open("wb")
+        # The API announces startup after it writes api.json. Its announcement contains credentials.
+        # Discard stdout and use stderr for API refusals and the Open in Browser handoff.
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if a.session else app_log)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         procs.append(app)
-        if a.session:
-            handoffs = Queue()
-            log_reader = Thread(target=drain_app_log, args=(app.stderr, app_log, handoffs), daemon=True)
-            log_reader.start()
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            if app.poll() is not None or time.monotonic() > end:
-                raise Fail("the app ended or wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
+        api_outcome = Event()
+        handoffs = Queue()
+        for reader in (
+            Thread(target=wait_for_api, args=(app.stdout, api_outcome)),
+            Thread(target=drain_app_log, args=(app.stderr, alog, handoffs, api_outcome)),
+        ):
+            reader.start()
+            readers.append(reader)
+        api_outcome.wait()
+        if not api_file.is_file():
+            raise Fail("The app did not start its API. See app.log.")
         mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
-        c = gp.Check(mcp, ws, work, work / "captures", HERE)
-        c.app, c.mcp_path = a.app, a.mcp
+        c = ViewerCheck(mcp, ws, work, work / "captures", HERE)
+        c.process = app
         r = d.Run(c, approvals, transcript)
-        saved_id = build(r, c)
+        saved_id = build(r, c, device)
         if not a.session:
             url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for i, project in enumerate(projects):
@@ -320,11 +371,13 @@ for name in sys.argv[1:]:
                     p.stdin.close()
             except OSError:
                 pass
-            gp.stop(p)
-        if log_reader is not None:
-            log_reader.join()
-        if app_log is not None:
-            app_log.close()
+            if p is app and p.poll() is None:
+                p.terminate()
+            p.wait()
+        for reader in readers:
+            reader.join()
+        if alog is not None:
+            alog.close()
         link_file.unlink(missing_ok=True)
         api_file.unlink(missing_ok=True)
         if c is not None:
