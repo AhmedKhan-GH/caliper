@@ -220,11 +220,6 @@ void draw(SlotWriter& writer, const SlotImage& slot, const VkClearColorValue& co
     REQUIRE(writer.finish(slot));
 }
 
-// The app side: acquires the slot and waits for the acquire fence.
-void acquire(SlotReader& reader, const SlotImage& slot) {
-    REQUIRE(reader.acquire(slot));
-}
-
 void wait_acquired(SlotReader& reader) {
     VkResult status;
     while ((status = reader.status()) == VK_NOT_READY) {}
@@ -232,6 +227,87 @@ void wait_acquired(SlotReader& reader) {
 }
 
 } // namespace
+
+TEST_CASE("instrument surface: close retires an acquire without a window draw") {
+    enum Event { Submitted, FenceWait, DeviceWait, DestroyFence, DestroyPool, DestroyImage };
+    static std::vector<Event> events;
+    static VkResult submit_result, idle_result;
+    events.clear();
+    submit_result = VK_SUCCESS;
+    idle_result = VK_SUCCESS;
+    SUBCASE("the device retires after a failed fence wait") {}
+    SUBCASE("the device reports loss after a failed fence wait") { idle_result = VK_ERROR_DEVICE_LOST; }
+    SUBCASE("device retirement remains uncertain") { idle_result = VK_ERROR_OUT_OF_HOST_MEMORY; }
+    SUBCASE("queue submission reports failure") { submit_result = VK_ERROR_DEVICE_LOST; }
+
+    // Supply the reader's Vulkan calls through the same per-device table as a real device.
+    auto device = std::make_shared<gfx::VulkanDevice>();
+    device->external_fd = true;
+    auto& vk = device->vk;
+    vk.vkCreateCommandPool = [](VkDevice, const VkCommandPoolCreateInfo*, const VkAllocationCallbacks*,
+                                VkCommandPool* pool) {
+        *pool = reinterpret_cast<VkCommandPool>(uintptr_t{1});
+        return VK_SUCCESS;
+    };
+    vk.vkAllocateCommandBuffers = [](VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* command) {
+        *command = reinterpret_cast<VkCommandBuffer>(uintptr_t{1});
+        return VK_SUCCESS;
+    };
+    vk.vkCreateFence = [](VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* fence) {
+        *fence = reinterpret_cast<VkFence>(uintptr_t{1});
+        return VK_SUCCESS;
+    };
+    vk.vkResetCommandPool = [](VkDevice, VkCommandPool, VkCommandPoolResetFlags) { return VK_SUCCESS; };
+    vk.vkBeginCommandBuffer = [](VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; };
+    vk.vkCmdPipelineBarrier = [](VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags,
+                                 uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*,
+                                 uint32_t, const VkImageMemoryBarrier*) {};
+    vk.vkEndCommandBuffer = [](VkCommandBuffer) { return VK_SUCCESS; };
+    vk.vkResetFences = [](VkDevice, uint32_t, const VkFence*) { return VK_SUCCESS; };
+    vk.vkQueueSubmit = [](VkQueue, uint32_t, const VkSubmitInfo*, VkFence) {
+        events.push_back(Submitted);
+        return submit_result;
+    };
+    vk.vkWaitForFences = [](VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t) {
+        events.push_back(FenceWait);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    };
+    vk.vkDeviceWaitIdle = [](VkDevice) {
+        events.push_back(DeviceWait);
+        return idle_result;
+    };
+    vk.vkDestroyFence = [](VkDevice, VkFence, const VkAllocationCallbacks*) { events.push_back(DestroyFence); };
+    vk.vkDestroyCommandPool = [](VkDevice, VkCommandPool, const VkAllocationCallbacks*) {
+        events.push_back(DestroyPool);
+    };
+    vk.vkDestroyImage = [](VkDevice, VkImage, const VkAllocationCallbacks*) { events.push_back(DestroyImage); };
+
+    auto image = std::make_shared<SlotImage>();
+    image->device = device;
+    image->image = reinterpret_cast<VkImage>(uintptr_t{1});
+    const std::weak_ptr<SlotImage> image_lifetime = image;
+    const std::weak_ptr<gfx::VulkanDevice> device_lifetime = device;
+    std::string error;
+    auto reader = SlotReader::create(device, &error);
+    REQUIRE_MESSAGE(reader, error);
+    REQUIRE(reader->acquire(image) == (submit_result == VK_SUCCESS));
+
+    // A skipped window draw adds no renderer submission to hold the image.
+    image.reset();
+    device.reset();
+    REQUIRE_FALSE(image_lifetime.expired());
+    REQUIRE_FALSE(device_lifetime.expired());
+    reader.reset();
+
+    std::vector<Event> expected{Submitted};
+    if (submit_result == VK_SUCCESS) expected.push_back(FenceWait);
+    expected.push_back(DeviceWait);
+    const bool retired = idle_result == VK_SUCCESS || idle_result == VK_ERROR_DEVICE_LOST;
+    if (retired) expected.insert(expected.end(), {DestroyFence, DestroyPool, DestroyImage});
+    CHECK(events == expected);
+    CHECK(image_lifetime.expired() == retired);
+    CHECK(device_lifetime.expired() == retired);
+}
 
 TEST_CASE("instrument surface: two devices share a slot through an opaque descriptor") {
     std::string error;
@@ -272,7 +348,7 @@ TEST_CASE("instrument surface: two devices share a slot through an opaque descri
         REQUIRE(fd >= 0);
         auto imported = import_slot(app, first, fd, &error);
         REQUIRE(imported);
-        acquire(*reader, *imported);
+        REQUIRE(reader->acquire(imported));
         check_pixels(sampler.read(*imported), kFirst);
         wait_acquired(*reader);
         const size_t descriptors_open = open_descriptors();
@@ -283,7 +359,7 @@ TEST_CASE("instrument surface: two devices share a slot through an opaque descri
         reply = receive(app_socket.fd, descriptors, fd);
         CHECK(reply.surface_id == 0);
         CHECK(fd == -1);
-        acquire(*reader, *imported);
+        REQUIRE(reader->acquire(imported));
         check_pixels(sampler.read(*imported), kSecond);
         wait_acquired(*reader);
         CHECK(child->validation_messages->load() == 0);
@@ -301,7 +377,7 @@ TEST_CASE("instrument surface: two devices share a slot through an opaque descri
         REQUIRE(fd >= 0);
         imported = import_slot(app, second, fd, &error);
         REQUIRE(imported);
-        acquire(*reader, *imported);
+        REQUIRE(reader->acquire(imported));
         check_pixels(sampler.read(*imported), kThird);
         wait_acquired(*reader);
         CHECK(open_descriptors() == descriptors_open);

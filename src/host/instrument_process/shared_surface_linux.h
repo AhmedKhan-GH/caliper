@@ -97,21 +97,18 @@ public:
                                               std::string* error);
     SlotReader(const SlotReader&) = delete;
     SlotReader& operator=(const SlotReader&) = delete;
-    // Waits for an acquire in flight with no limit. If that wait fails, the
-    // reader keeps its fence and command pool, as the renderer does at shutdown.
+    // Waits for the acquire fence, then tries to drain the device if needed.
+    // An unconfirmed acquire keeps its resources until process exit.
     ~SlotReader();
 
-    bool acquire(const SlotImage& slot);
+    bool acquire(const std::shared_ptr<SlotImage>& slot);
     // VK_SUCCESS when no acquire is in flight, VK_NOT_READY, or an error.
     VkResult status();
 
 private:
-    explicit SlotReader(std::shared_ptr<caliper_gfx::VulkanDevice> device) : device_(std::move(device)) {}
-    std::shared_ptr<caliper_gfx::VulkanDevice> device_;
-    VkCommandPool pool_ = VK_NULL_HANDLE;
-    VkCommandBuffer command_ = VK_NULL_HANDLE;
-    VkFence fence_ = VK_NULL_HANDLE;
-    bool pending_ = false;
+    explicit SlotReader(std::shared_ptr<caliper_gfx::VulkanDevice> device);
+    struct Submission;
+    std::unique_ptr<Submission> submission_;
 };
 
 // Sends one reply. A descriptor goes only with the first bytes, and this call

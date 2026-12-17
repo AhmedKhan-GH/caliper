@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -140,13 +141,16 @@ bool begin_commands(const VulkanDevice& d, VkCommandPool pool, VkCommandBuffer c
            d.vk.vkBeginCommandBuffer(command, &begin) == VK_SUCCESS;
 }
 
-bool submit(const VulkanDevice& d, VkCommandBuffer command, VkFence fence) {
-    if (d.vk.vkEndCommandBuffer(command) != VK_SUCCESS) return false;
+bool end_commands(const VulkanDevice& d, VkCommandBuffer command, VkFence fence) {
+    return d.vk.vkEndCommandBuffer(command) == VK_SUCCESS &&
+           d.vk.vkResetFences(d.device, 1, &fence) == VK_SUCCESS;
+}
+
+VkResult submit(const VulkanDevice& d, VkCommandBuffer command, VkFence fence) {
     VkSubmitInfo work{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     work.commandBufferCount = 1;
     work.pCommandBuffers = &command;
-    return d.vk.vkResetFences(d.device, 1, &fence) == VK_SUCCESS &&
-           d.vk.vkQueueSubmit(d.queue, 1, &work, fence) == VK_SUCCESS;
+    return d.vk.vkQueueSubmit(d.queue, 1, &work, fence);
 }
 
 void destroy_commands(const VulkanDevice& d, VkCommandPool pool, VkFence fence) {
@@ -359,9 +363,24 @@ bool SlotWriter::finish(const SlotImage& slot) {
     release.subresourceRange = kColor;
     d.vk.vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                               VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &release);
-    return submit(d, command_, fence_) &&
+    return end_commands(d, command_, fence_) && submit(d, command_, fence_) == VK_SUCCESS &&
            d.vk.vkWaitForFences(d.device, 1, &fence_, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
 }
+
+struct SlotReader::Submission {
+    explicit Submission(std::shared_ptr<VulkanDevice> device) : device(std::move(device)) {}
+    ~Submission() { destroy_commands(*device, pool, fence); }
+
+    std::shared_ptr<VulkanDevice> device;
+    std::shared_ptr<SlotImage> image;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkResult submit_result = VK_SUCCESS;
+};
+
+SlotReader::SlotReader(std::shared_ptr<VulkanDevice> device)
+    : submission_(std::make_unique<Submission>(std::move(device))) {}
 
 std::unique_ptr<SlotReader> SlotReader::create(std::shared_ptr<VulkanDevice> device, std::string* error) {
     if (!device || !device->external_fd) {
@@ -369,7 +388,8 @@ std::unique_ptr<SlotReader> SlotReader::create(std::shared_ptr<VulkanDevice> dev
         return {};
     }
     std::unique_ptr<SlotReader> reader(new SlotReader(std::move(device)));
-    if (!make_commands(*reader->device_, reader->pool_, reader->command_, reader->fence_)) {
+    auto& s = *reader->submission_;
+    if (!make_commands(*s.device, s.pool, s.command, s.fence)) {
         fail(error, "Vulkan could not create the instrument acquire commands.");
         return {};
     }
@@ -377,15 +397,23 @@ std::unique_ptr<SlotReader> SlotReader::create(std::shared_ptr<VulkanDevice> dev
 }
 
 SlotReader::~SlotReader() {
-    const auto& d = *device_;
-    if (pending_ && fence_ && d.vk.vkWaitForFences(d.device, 1, &fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-        return;
-    destroy_commands(d, pool_, fence_);
+    const auto& s = *submission_;
+    if (!s.image) return;
+    const auto& d = *s.device;
+    // Match VulkanSlotFrame retirement. A failed submit can leave the fence unsignaled.
+    if (s.submit_result == VK_SUCCESS &&
+        d.vk.vkWaitForFences(d.device, 1, &s.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS) return;
+    const auto result = d.vk.vkDeviceWaitIdle(d.device);
+    if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+        std::fprintf(stderr, "[vulkan] Cannot confirm instrument acquire retirement (%d)\n", int(result));
+        submission_.release();
+    }
 }
 
-bool SlotReader::acquire(const SlotImage& slot) {
-    const auto& d = *device_;
-    if (pending_ || !begin_commands(d, pool_, command_)) return false;
+bool SlotReader::acquire(const std::shared_ptr<SlotImage>& slot) {
+    auto& s = *submission_;
+    const auto& d = *s.device;
+    if (s.image || !begin_commands(d, s.pool, s.command)) return false;
     // The acquire half of the ownership transfer, with the layouts of the child release.
     VkImageMemoryBarrier acquire{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     acquire.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -393,20 +421,23 @@ bool SlotReader::acquire(const SlotImage& slot) {
     acquire.newLayout = kSampled;
     acquire.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
     acquire.dstQueueFamilyIndex = d.family;
-    acquire.image = slot.image;
+    acquire.image = slot->image;
     acquire.subresourceRange = kColor;
-    d.vk.vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    d.vk.vkCmdPipelineBarrier(s.command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                               0, 0, nullptr, 0, nullptr, 1, &acquire);
-    if (!submit(d, command_, fence_)) return false;
-    pending_ = true;
-    return true;
+    if (!end_commands(d, s.command, s.fence)) return false;
+    s.image = slot;
+    s.submit_result = submit(d, s.command, s.fence);
+    return s.submit_result == VK_SUCCESS;
 }
 
 VkResult SlotReader::status() {
-    if (!pending_) return VK_SUCCESS;
-    const auto& d = *device_;
-    const VkResult result = d.vk.vkGetFenceStatus(d.device, fence_);
-    if (result == VK_SUCCESS) pending_ = false;
+    auto& s = *submission_;
+    if (!s.image) return VK_SUCCESS;
+    if (s.submit_result != VK_SUCCESS) return s.submit_result;
+    const auto& d = *s.device;
+    const VkResult result = d.vk.vkGetFenceStatus(d.device, s.fence);
+    if (result == VK_SUCCESS) s.image.reset();
     return result;
 }
 

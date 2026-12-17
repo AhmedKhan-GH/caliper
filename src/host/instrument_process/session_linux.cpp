@@ -63,8 +63,7 @@ public:
 
     ~VulkanSession() override {
         if (socket_ >= 0) close(socket_);
-        // The acquire fence covers the last submission that used a slot. The
-        // renderer keeps each import until the last frame that read it retires.
+        // The reader retires its acquire independently of the renderer's UI draws.
         reader_.reset();
     }
 
@@ -173,7 +172,7 @@ public:
                 // The previous front can still be in the last app frame. The
                 // acquire comes after that frame on the same queue, thus its
                 // fence replaces last_frame_submission(), which is null on Linux.
-                if (reader_->acquire(*slots_[pending_].image)) {
+                if (reader_->acquire(slots_[pending_].image)) {
                     front_ = pending_;
                     front_geometry_ = pending_geometry_;
                     child_captures_escape_ = ready_captures_escape_;
