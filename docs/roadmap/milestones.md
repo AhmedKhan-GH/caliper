@@ -29,7 +29,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M22, Browser Parity | Everything above in Caliper Web, with parity per component. The beta takes in Caliper Web as a second window on the app session for the hallmark instruments, drawn by the C++ runtime compiled to WebAssembly | In progress | |
 | M29, UI Pieces Off the UI Thread | Private piece contexts, replay of complete frames, and Stop and Restart controls for live UI pieces in Caliper App and Caliper Web | Done | [#401](https://github.com/sternbild-org/caliper/pull/401) |
 | M28, Browser Session Control | Commands, events, approval cards, and instrument tabs for the browser window that shares the Caliper App session | In progress | |
-| M32, Remote Sessions | A person watches and steers a remote training run from Caliper App or Caliper Web. Part one is in the Beta. A person trains the MNIST model with CUDA on an NVIDIA GB10 that runs Linux. On a Mac, the person watches the live run in Caliper App and Caliper Web over an SSH tunnel. Part two adds a relay service with sign-in and share links after the Beta. | Planned | |
+| M32, Remote Sessions | A person watches and steers a remote training run from Caliper App or Caliper Web. Part one is in the Beta. A person trains the MNIST model with CUDA on an NVIDIA GB10 that runs Linux. On a Mac, the person watches the live run in Caliper App and Caliper Web over an SSH tunnel. After the Beta, part two will let people sign in through a relay and share a link to a training run. | Planned | |
 | M23, Training Debugger | Checkpoint policies and pins, restart, rewind, and fork from any recorded step, a tree of all runs and their variants, a parent and its fork side by side, the Runs panel with run start, stop, and fork in both windows, training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
 | M26, Code Cleanup | In two parts. Part one removes causes of faults: an audit of check scripts and test code (`HYG-13`) and host modules with one direction of dependency. Part two is mechanical: large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), and fewer overlapping concepts (`HYG-14`) | Planned | |
 | M31, GPU Continuous Integration | The full GPU and real-model gate runs in CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs report CTest skips for unavailable GPU support with a notice | Planned | |
@@ -187,7 +187,27 @@ Session events and the instrument tabs will keep the app and browser in sync. Th
 M32 (Remote Sessions) lets a person watch and steer a training run on another machine. The person uses Caliper App or Caliper Web on their own computer. The current local server listens on loopback and accepts connections only from local processes. M32 has two parts:
 
 - Part one is in the Beta. It connects a Linux producer with CUDA to Caliper App or Caliper Web over an SSH tunnel. The connection passes the same guards as a local connection. The Beta demo uses an NVIDIA GB10 for the MNIST run and a Mac for both viewers.
-- Part two follows the Beta and adds a relay service with sign-in. The relay lets a person connect without an SSH tunnel. Share links open the same live session for a second person.
+- Part two will connect each viewer’s browser to the training run through a relay after the Beta. Viewers will sign in through the relay. The link will work without an SSH tunnel or a desktop app. A share link will still work when the person who shared it closes the laptop.
+
+The run will send one data stream to the relay. The relay will forward the same data to each browser and return commands to the run.
+
+When the page loads, Caliper Web will check for WebGPU. Each browser with WebGPU will draw the views with the WebAssembly runtime. The service will not host an app for each link or render views on the server.
+
+If WebGPU is unavailable, a plain page will explain what is missing. It will list the supported browsers and offer **Open in Caliper App**. Caliper Web will not use a WebGL renderer or video from the server. The relay will count link opens that fail because WebGPU is unavailable. This count will help the team decide whether to change the design.
+
+Each share link will have one role.
+
+| Link Role | Permitted Actions |
+|---|---|
+| **Can view** (default) | Watch the live run, switch tabs, scrub through steps, zoom and inspect the data. |
+| **Can control** | Use all **Can view** actions. Pause or stop the run, change run settings and approve agent actions. |
+| **Owner** | Use all **Can control** actions. Change or revoke share links. |
+
+Each viewer’s tab, step, zoom and inspection choices will stay private. Run controls, settings and approvals will affect everyone. If actions conflict, the last action will take effect. The session log will show each run action and who took it. Everyone in the session will see this log.
+
+After M23 adds saved runs and M18 adds recordings, links will stay valid after a run ends. Viewers will be able to scrub through the recorded run.
+
+An optional later change could show the status line and session log without WebGPU. This page would have no instrument views. Link holders with **Can control** could pause or stop the run and approve agent actions on this page.
 
 M23 (Training Debugger) comes after M32. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
 
