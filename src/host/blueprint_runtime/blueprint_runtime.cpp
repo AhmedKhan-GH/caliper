@@ -113,7 +113,7 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 
 // The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
 // frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
-// then the stage. If the step itself has no room, omit the mark rather than show a partial step.
+// then the stage. Native callers can fit the full step separately when the mark has no room.
 bool draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
                           const caliper::LoadStage& stage, const BlueprintLook& L) {
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
@@ -129,6 +129,10 @@ bool draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::strin
                 break;
             }
         }
+#ifdef __EMSCRIPTEN__
+        // The browser's immediate title still uses its existing clipped step fallback.
+        if (text.empty()) text = head;
+#endif
     } else {
         const std::string desc = stage.description();
         for (const std::string& candidate : {desc, stage.label}) {
