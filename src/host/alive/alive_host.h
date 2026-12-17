@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -140,6 +141,8 @@ private:
         std::int64_t step = kStampAbsent;
         std::uint64_t updates = 0;
         std::int64_t wall_ns = kStampAbsent;
+        std::weak_ptr<const void> evaluation_payload;
+        std::string evaluation_id;
     };
 
     struct EvalRequestWatch {

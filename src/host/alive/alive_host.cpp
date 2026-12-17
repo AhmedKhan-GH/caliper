@@ -1,6 +1,8 @@
 #include "alive/alive_host.h"
 
+#include "../../builder/session/retained_evaluation.h"
 #include "alive/alive_ui.h"
+#include "catalog_providers/live_catalog.h"
 #include "embed/embed_core.h"
 #include "host_services.h"
 #include "live/live_attach.h"
@@ -86,6 +88,7 @@ struct RootLiveSource {
     std::vector<std::string> source_ids;
     std::string catalog_id;
     std::string wire_catalog_id;
+    std::string evaluation_role;
     bool static_history_zero = false;
     bool is_on_demand = false;
 };
@@ -116,7 +119,7 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
         const std::string cat(binding);
         const bool on_demand =
             caliper::is_on_demand_catalog(cat) || caliper_builder::is_owned_evaluation_catalog(cat);
-        return RootLiveSource{{}, cat, cat, false, on_demand};
+        return RootLiveSource{{}, cat, cat, {}, false, on_demand};
     }
     const std::size_t dot = binding.find('.');
     const std::string_view src_id = (dot == std::string_view::npos) ? binding : binding.substr(0, dot);
@@ -133,7 +136,7 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
                 caliper::is_on_demand_catalog(cat) || caliper_builder::is_owned_evaluation_catalog(wire_cat);
             std::vector<std::string> ids;
             if (!src->id.empty()) ids.push_back(src->id);
-            return RootLiveSource{std::move(ids), cat, wire_cat, is_static, on_demand};
+            return RootLiveSource{std::move(ids), cat, wire_cat, src->evaluation_role, is_static, on_demand};
         }
         if (!src->from) break;
         src = bp.find_source(*src->from);
@@ -149,7 +152,7 @@ std::vector<RootLiveSource> collect_panel_live_sources(const caliper_builder::bl
     auto add_binding = [&](std::string_view binding) {
         auto resolved = resolve_root_live_source(bp, binding);
         if (!resolved) return;
-        const auto key = std::make_pair(resolved->wire_catalog_id, resolved->catalog_id);
+        const auto key = std::make_pair(resolved->wire_catalog_id, resolved->evaluation_role);
         const auto it = seen.find(key);
         if (it == seen.end()) {
             seen.emplace(key, out.size());
@@ -181,6 +184,34 @@ std::vector<RootLiveSource> collect_panel_live_sources(const caliper_builder::bl
         if (ent.source) add_binding(*ent.source);
     }
     return out;
+}
+
+caliper_builder::TensorData owned_freshness_frame(caliper_builder::Session& session, const std::string& wire_catalog) {
+    const auto& history = session.history();
+    using caliper_builder::AcceptedEvaluations;
+    if (const auto selected = AcceptedEvaluations::select(history, wire_catalog, std::nullopt)) {
+        if (!selected->pair) return {};
+        if (wire_catalog == selected->full) return selected->pair->full;
+        if (wire_catalog == selected->scores && !selected->pair->combined()) return selected->pair->scores;
+        return {};
+    }
+    // A claimed lane with no live selection must not revive a raw publication.
+    if (AcceptedEvaluations::select(history, wire_catalog, -1)) return {};
+    auto& sources = session.data_sources();
+    if (const auto live = std::dynamic_pointer_cast<caliper_host::LiveCatalog>(
+            sources.get(caliper_builder::CatalogKind::live))) {
+        // Observe the existing copy without marking a hidden panel as a reader.
+        const auto state = live->served_state();
+        const auto view = state->views.find(wire_catalog.substr(std::string_view("live:").size()));
+        if (state->attached && view != state->views.end() && view->second->copy.valid())
+            return view->second->copy;
+    } else {
+        const auto served = sources.read(wire_catalog, {});
+        if (served.error.ok() && served.tensor.valid()) return served.tensor;
+    }
+    if (const auto kept = history.evaluation_at(wire_catalog, std::numeric_limits<std::int64_t>::max()))
+        return kept->frame;
+    return {};
 }
 
 std::vector<std::string> extract_blueprint_live_sources(const caliper_builder::blueprint::Blueprint& bp) {
@@ -932,6 +963,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             }
             last_bound_panel_ids_ = std::move(current_panel_ids);
 
+            std::map<std::string, caliper_builder::TensorData> owned_frames;
             for (const auto& panel : bp.panels) {
                 const auto root_sources = collect_panel_live_sources(bp, panel);
                 if (root_sources.empty()) {
@@ -953,8 +985,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     if (has_dynamic_source && rs.static_history_zero) continue;
 
                     // Roles in one owned frame can have different request eligibility.
-                    const bool scoped = rs.catalog_id != rs.wire_catalog_id;
-                    const std::string source_key = scoped ? rs.wire_catalog_id + "/" + rs.catalog_id : rs.wire_catalog_id;
+                    const bool scoped = !rs.evaluation_role.empty();
+                    const std::string source_key =
+                        scoped ? "owned:" + rs.wire_catalog_id + "/" + rs.evaluation_role : rs.wire_catalog_id;
                     SourceRhythm rhythm;
                     if (rs.is_on_demand) {
                         rhythm.kind = SourceUpdateKind::on_demand;
@@ -983,18 +1016,36 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     }
                     freshness_.set_source_rhythm(source_key, rhythm);
 
+                    ObservedViewStamp& srec = view_stamps_[source_key];
+                    if (scoped) {
+                        if (!history_matches_current_run) continue;
+                        if (history.frame_cursor().live) {
+                            auto [frame, inserted] = owned_frames.try_emplace(rs.wire_catalog_id);
+                            if (inserted) frame->second = owned_freshness_frame(*in.session, rs.wire_catalog_id);
+                            const auto payload = frame->second.storage_owner();
+                            if (payload.owner_before(srec.evaluation_payload) ||
+                                srec.evaluation_payload.owner_before(payload)) {
+                                srec.evaluation_payload = payload;
+                                const auto role = caliper_builder::read_evaluation_tensor(frame->second, rs.evaluation_role);
+                                if (!role.tensor.valid() || !role.step || *role.step < 0) {
+                                    srec.evaluation_id.clear();
+                                    freshness_.erase(source_key);
+                                } else if (role.id != srec.evaluation_id || *role.step != srec.step) {
+                                    srec.evaluation_id = role.id;
+                                    srec.step = *role.step;
+                                    // Catalog arrival metadata can belong to a newer, still unaccepted frame.
+                                    freshness_.observe_stamp(source_key, ViewStamp{srec.step, wall_now}, wall_now);
+                                }
+                            }
+                        }
+                        panel_source_keys.push_back(source_key);
+                        continue;
+                    }
+
                     // Merge StepHistory and Catalog stamps directly into the single canonical
                     // view_stamps_[source_key] entry so wire observations and blueprint queries
                     // never ping-pong or overwrite paused wall-clock shifts across frames.
-                    ObservedViewStamp& srec = view_stamps_[source_key];
                     bool canonical_changed = false;
-                    if (scoped) {
-                        const auto wire = view_stamps_.find(rs.wire_catalog_id);
-                        if (wire != view_stamps_.end() && wire->second.updates != srec.updates) {
-                            srec = wire->second;
-                            canonical_changed = true;
-                        }
-                    }
                     if (history_matches_current_run && history.frame_cursor().live) {
                         std::optional<std::int64_t> hist_step;
                         for (const std::string& sid : rs.source_ids) {
@@ -1005,10 +1056,6 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                         if (!hist_step) {
                             if (const auto h = history.at(rs.wire_catalog_id, std::numeric_limits<std::int64_t>::max())) {
                                 hist_step = h->first;
-                            } else if (rs.catalog_id != rs.wire_catalog_id) {
-                                if (const auto hc = history.at(rs.catalog_id, std::numeric_limits<std::int64_t>::max())) {
-                                    hist_step = hc->first;
-                                }
                             }
                         }
                         if (!hist_step && rs.is_on_demand) {
@@ -1024,20 +1071,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                             canonical_changed = true;
                         }
                     }
-                    if (rs.catalog_id != source_key) {
-                        const auto cvit = view_stamps_.find(rs.catalog_id);
-                        if (cvit != view_stamps_.end() && cvit->second.step != kStampAbsent &&
-                            (srec.step == kStampAbsent || cvit->second.step > srec.step)) {
-                            srec.step = cvit->second.step;
-                            srec.wall_ns = cvit->second.wall_ns;
-                            canonical_changed = true;
-                        }
-                    }
                     if (srec.wall_ns == kStampAbsent) {
                         auto desc = catalog.describe(rs.wire_catalog_id);
-                        if (!desc.entry && scoped) {
-                            desc = catalog.describe(rs.catalog_id);
-                        }
                         if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {
                             if (const auto parsed_ns = parse_utc_iso8601_ns(*desc.entry->updated_at)) {
                                 srec.wall_ns = *parsed_ns;

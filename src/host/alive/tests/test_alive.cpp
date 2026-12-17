@@ -4,6 +4,7 @@
 #include "alive/alive_ui.h"
 #include "pages/view_loading.h"
 
+#include "../../../builder/session/retained_evaluation.h"
 #include "device_query.h"
 #include "live/live_controls.h"
 #include "live/live_source.h"
@@ -22,10 +23,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -44,6 +48,39 @@ namespace {
 
 constexpr std::int64_t kNsPerMs = 1'000'000LL;
 constexpr std::int64_t kNsPerSec = 1'000'000'000LL;
+
+caliper_builder::TensorData evaluation_packet(char id, std::int64_t step, bool single,
+                                               std::initializer_list<const char*> roles) {
+    nlohmann::json names = nlohmann::json::array();
+    for (const char* role : roles) names.push_back({role, {1}});
+    const auto header = nlohmann::json{{"format", "instrument_eval/1"}, {"id", std::string(32, id)},
+        {"step", step}, {"single", single}, {"views", names}}.dump();
+    std::vector<float> floats{static_cast<float>(header.size())};
+    floats.insert(floats.end(), header.begin(), header.end());
+    floats.resize(floats.size() + roles.size(), 1.0f);
+    std::vector<std::uint8_t> bytes(floats.size() * sizeof(float));
+    std::memcpy(bytes.data(), floats.data(), bytes.size());
+    return caliper_builder::TensorData::from_bytes(
+        caliper_builder::DType::f32, {1, static_cast<std::int64_t>(floats.size())}, std::move(bytes)).tensor;
+}
+
+struct EvaluationCatalog : caliper_builder::CatalogDataSource {
+    std::map<std::string, caliper_builder::ServedData> views;
+    std::uint64_t generation(const std::string& id) override {
+        const auto it = views.find(id);
+        return it == views.end() ? 0 : it->second.generation;
+    }
+    caliper_builder::ServedData read(const std::string& id, const caliper_builder::ServedRequest&) override {
+        const auto it = views.find(id);
+        return it == views.end() ? caliper_builder::ServedData{} : it->second;
+    }
+    void put(const std::string& id, caliper_builder::TensorData tensor, std::int64_t step) {
+        auto& data = views[id];
+        ++data.generation;
+        data.step = step;
+        data.tensor = std::move(tensor);
+    }
+};
 
 fs::path fresh_test_dir(const std::string& name) {
     const fs::path dir = fs::path(CALIPER_ALIVE_TEST_TMP) / name;
@@ -1104,6 +1141,8 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     auto opened_ws = caliper_builder::Session::open(ws.string(), sess_opts);
     REQUIRE_MESSAGE(opened_ws.error.ok(), opened_ws.error.code << ": " << opened_ws.error.message);
     std::unique_ptr<caliper_builder::Session> session = std::move(opened_ws.session);
+    const auto evaluations = std::make_shared<EvaluationCatalog>();
+    REQUIRE(session->data_sources().set(caliper_builder::CatalogKind::live, evaluations));
 
     auto open_instrument = [&](const std::string& id) {
         caliper_builder::CommandInvocation inv;
@@ -1310,6 +1349,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             in.steady_now_ns += 100 * kNsPerMs;
             in.wall_now_ns += 200 * kNsPerMs;
             in.live_step = s;
+            evaluations->put(land_src->evaluation_catalog, evaluation_packet('a', s, false, {"reply"}), s);
+            evaluations->put(scan_src->evaluation_catalog, evaluation_packet('b', s, false, {"reply"}), s);
+            evaluations->put(grid_src->evaluation_catalog, evaluation_packet('c', 198, false, {"reply"}), 198);
             in.live_views = {
                 ObservedLiveView{"program.probe_images_0", 1, 180, 0, std::nullopt},
                 ObservedLiveView{"program.robust_draws", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
@@ -1327,6 +1369,8 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         in.steady_now_ns += 100 * kNsPerMs;
         in.wall_now_ns = t_at_200 + 200 * kNsPerMs;
         in.live_step = 201;
+        evaluations->put(land_src->evaluation_catalog, evaluation_packet('a', 201, false, {"reply"}), 201);
+        evaluations->put(scan_src->evaluation_catalog, evaluation_packet('b', 201, false, {"reply"}), 201);
         in.live_views[1].step = 201;
         in.live_views[1].updates = 201;
         in.live_views[5].step = 201;
@@ -1408,6 +1452,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             in.wall_now_ns += 100 * kNsPerMs;
             in.live_step = s;
             in.in_flight_eval_requests = {{lane_key, {sweep_req, std::nullopt, true}}};
+            evaluations->put(eval_src->evaluation_catalog, evaluation_packet('d', s, false, {"reply"}), s);
             in.live_views = {
                 ObservedLiveView{"loss", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
                 ObservedLiveView{"program.probe_images_0", 1, 200, 0, std::nullopt},
@@ -1439,6 +1484,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         const std::string single_wire = strip_live(single_src->evaluation_catalog);
         const std::string reply_wire = strip_live(reply_src->evaluation_catalog);
         const std::string single_lane = eval_lane_key(single_src->evaluation_catalog);
+        auto full_packet = [](char id, std::int64_t step) {
+            return evaluation_packet(id, step, true, {"input", "classification", "conv1.act", "dropout2.act", "probs"});
+        };
 
         // User drew a digit at step 213; training then advances to step 290 while nothing asks for a new eval.
         const std::int64_t t_stroke = in.wall_now_ns + kNsPerSec;
@@ -1446,6 +1494,8 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         in.wall_now_ns = t_stroke;
         in.live_step = 213;
         in.in_flight_eval_requests.clear();
+        evaluations->put(single_src->evaluation_catalog, full_packet('e', 213), 213);
+        evaluations->put(reply_src->evaluation_catalog, evaluation_packet('f', 213, false, {"reply"}), 213);
         in.live_views = {
             ObservedLiveView{single_wire, 1, 213, 0, std::nullopt},
             ObservedLiveView{reply_wire, 1, 213, 0, std::nullopt},
@@ -1518,6 +1568,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         in.in_flight_eval_requests.clear();
         in.live_views[0].step = 293;
         in.live_views[0].updates = 2;
+        evaluations->put(single_src->evaluation_catalog, full_packet('a', 293), 293);
         host.sync(in);
         {
             const auto recovered_draw = query_panel_header_freshness("draw_pad");
@@ -1526,6 +1577,99 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             CHECK(recovered_draw->step_text == "step 293");
             CHECK(recovered_draw->age_text.empty());
         }
+
+        // The public view and raw owned view can advance before the pen accepts a role.
+        host.reset();
+        session->history().select_run("owned-freshness");
+        in.managed_run_id.clear();
+        in.managed_run_state.clear();
+        in.live_views = {ObservedLiveView{"eval.single.input", 1, 8, 0, std::nullopt}};
+        in.live_step = 7;
+        evaluations->views.clear();
+        const std::string full = single_src->evaluation_catalog;
+        const std::string scores = reply_src->evaluation_catalog;
+        const auto step7 = full_packet('a', 7);
+        const auto reply7 = evaluation_packet('b', 7, false, {"reply"});
+        auto& history = session->history();
+        history.append_view("live:conv1.filters", 9, step7);
+        history.append_view("live:eval.single.input", 9, step7);
+        history.append_view(scores, 7, reply7);
+        const auto kept = history.kept_steps();
+        REQUIRE_FALSE(kept.empty());
+        REQUIRE(kept.back() == 9);
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad"));
+
+        // Owned catalog payload is a fallback only when its role can be read.
+        evaluations->put(full, evaluation_packet('c', 8, true, {"output"}), 8);
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad"));
+        evaluations->views.clear();
+        history.append_view(full, 7, step7);
+        host.sync(in);
+        REQUIRE(host.panel_header_freshness("draw_pad"));
+        CHECK(host.panel_header_freshness("draw_pad")->step_text == "step 7");
+        evaluations->put(full, step7, 9); // The packed role is still from checkpoint 7.
+        host.sync(in);
+        REQUIRE(host.panel_header_freshness("draw_pad"));
+        CHECK(host.panel_header_freshness("draw_pad")->step_text == "step 7");
+
+        using Accepted = caliper_builder::AcceptedEvaluations;
+        Accepted accepted{{full, 64, 0}, {scores, 64, 0}, {}};
+        Accepted::Record first{7, 7, std::string(32, 'a'), std::string(32, 'b'), step7, reply7};
+        auto current = std::make_shared<const Accepted::Selection>(Accepted::Selection{full, scores, first});
+        REQUIRE(accepted.claim(history, history.run(), current));
+        evaluations->put(full, full_packet('d', 8), 8); // this packet is not accepted
+        in.in_flight_eval_requests = {{single_lane, {91u, 7, false, true, false}}};
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad")->is_behind);
+        CHECK(host.heartbeat().step == 9);
+
+        in.live_views[0] = ObservedLiveView{"eval.single.input", 2, 10, 0, std::nullopt};
+        history.append_view("live:eval.single.input", 10, step7);
+        in.wall_now_ns += 3 * kNsPerSec;
+        in.live_step = 9;
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad")->is_behind);
+        in.live_step = 10;
+        host.sync(in);
+        CHECK(host.heartbeat().step == 9);
+        const auto behind = host.panel_header_freshness("draw_pad");
+        REQUIRE(behind);
+        CHECK(behind->is_behind);
+        CHECK(behind->step_text == "step 7");
+        CHECK(behind->age_text == "updated 3 s ago");
+
+        auto next = first;
+        next.full_step = next.scores_step = 8;
+        next.full_id = next.scores_id = std::string(32, 'e');
+        next.full = full_packet('e', 8);
+        next.scores = {};
+        current = std::make_shared<const Accepted::Selection>(Accepted::Selection{full, scores, next});
+        accepted.accept(history, history.run(), next, current, true);
+        host.sync(in);
+        const auto advanced = host.panel_header_freshness("draw_pad");
+        REQUIRE(advanced);
+        CHECK(advanced->step_text == "step 8");
+        CHECK(advanced->age_text == "updated 0 s ago");
+        in.live_step.reset();
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad")->is_behind);
+        in.live_step = 10;
+        in.live_run_state = "paused";
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad")->is_behind);
+        in.live_run_state = "running";
+        in.in_flight_eval_requests.clear();
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad")->is_behind);
+        REQUIRE(host.panel_header_freshness("pool_inspector"));
+        CHECK(host.panel_header_freshness("pool_inspector")->step_text == "step 9");
+
+        current = std::make_shared<const Accepted::Selection>(Accepted::Selection{full, scores, std::nullopt});
+        REQUIRE(accepted.claim(history, history.run(), current));
+        host.sync(in);
+        CHECK_FALSE(host.panel_header_freshness("draw_pad"));
     }
 
     host.reset();
