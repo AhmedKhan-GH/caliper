@@ -114,9 +114,8 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
 // frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
 // then the stage, and never the step. It covers the strip's info while the hold lasts.
-void draw_held_title_mark(const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
+void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
                           const caliper::LoadStage& stage, const BlueprintLook& L) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
     const float title_w = text_size(L.ui, L.ui_size, fit_text(L.ui, L.ui_size, title, header.GetWidth() - 2.0f * pad)).x;
     const float left = header.Min.x + pad + title_w + std::round(14.0f * s), right = header.Max.x - pad;
@@ -1705,11 +1704,15 @@ void draw_panel_header_info(ImDrawList* dl, const ImRect& rect, const BlueprintL
     }
 }
 
+std::optional<std::int64_t> displayed_ui_step(const caliper_ui::UiPanelDrawOutput* output) {
+    return output && (output->published || output->kept_last_good_frame) ? output->shown_step : std::nullopt;
+}
+
 [[maybe_unused]] std::optional<caliper_alive::PanelHeaderFreshness> displayed_ui_header(
     std::string_view id, const caliper_ui::UiPanelDrawOutput* output) {
-    if (!output || (!output->published && !output->kept_last_good_frame) || !output->shown_step)
-        return std::nullopt;
-    const std::string text = "step " + std::to_string(*output->shown_step);
+    const auto step = displayed_ui_step(output);
+    if (!step) return std::nullopt;
+    const std::string text = "step " + std::to_string(*step);
     auto fresh = caliper_alive::query_panel_header_freshness(id);
     if (fresh && fresh->step_text == text) return fresh;
     return caliper_alive::PanelHeaderFreshness{text, {}, false};
@@ -4310,8 +4313,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 #ifndef __EMSCRIPTEN__
     struct DeferredUiInfo {
         ImDrawList* list;
-        ImRect area, clip;
-        std::string panel, info;
+        ImRect area, strip, clip;
+        std::string panel, title, info;
         bool live;
     };
     std::vector<DeferredUiInfo> deferred_ui_info;
@@ -5037,14 +5040,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             ui_states_->drawn_notices[lp.id] = f.notice;
 #ifndef __EMSCRIPTEN__
             if (f.deferred_info.GetWidth() > 0.0f) {
-                deferred_ui_info.push_back({ImGui::GetWindowDrawList(), f.deferred_info,
-                    ImGui::GetCurrentWindow()->ClipRect, lp.id, e.view.data.info, e.view.live_header && !e.view.preview});
+                deferred_ui_info.push_back({ImGui::GetWindowDrawList(), f.deferred_info, f.header,
+                    ImGui::GetCurrentWindow()->ClipRect, lp.id, e.view.data.title, e.view.data.info,
+                    e.view.live_header && !e.view.preview});
             }
 #endif
             // The held mark takes the strip's info place only while the strip shows no notice.
-            if (e.view.data.primitive == blueprint::Primitive::ui && f.header.GetHeight() > 0.0f && f.notice.empty())
+            if (!e.view.defer_header_info && e.view.data.primitive == blueprint::Primitive::ui &&
+                f.header.GetHeight() > 0.0f && f.notice.empty())
                 if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && !uo->running)
-                    draw_held_title_mark(f.header, e.view.data.title, uo->shown_step, uo->held_stage, L);
+                    draw_held_title_mark(ImGui::GetWindowDrawList(), f.header, e.view.data.title,
+                                         displayed_ui_step(&*uo), uo->held_stage, L);
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
@@ -5526,10 +5532,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const auto it = ui_states_->outputs.find(header.panel);
         const auto* output = drawn_native_pieces.count(header.panel) && it != ui_states_->outputs.end()
             ? &it->second : nullptr;
-        if (output && output->held_mark && !output->running) continue; // the held mark already fills the strip
-        const auto fresh = header.live ? displayed_ui_header(header.panel, output) : std::nullopt;
         header.list->PushClipRect(header.clip.Min, header.clip.Max);
-        draw_panel_header_info(header.list, header.area, L, header.info, fresh);
+        if (output && output->held_mark && !output->running) {
+            draw_held_title_mark(header.list, header.strip, header.title, displayed_ui_step(output),
+                                 output->held_stage, L);
+        } else {
+            const auto fresh = header.live ? displayed_ui_header(header.panel, output) : std::nullopt;
+            draw_panel_header_info(header.list, header.area, L, header.info, fresh);
+        }
         header.list->PopClipRect();
     }
 #endif

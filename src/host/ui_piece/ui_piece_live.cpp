@@ -681,6 +681,8 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         return;
     }
     if (mark_previous) {
+        out.kept_last_good_frame = true;
+        out.shown_step = panel->shown_.output.shown_step;
         out.held_mark = true;
         out.held_stage = {caliper::LoadStageId::frame, "Previous"};
         const auto* label = out.held_stage.label.c_str();

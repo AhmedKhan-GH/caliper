@@ -2386,6 +2386,11 @@ end }
         pen.stage(places);
         for (auto& [panel, place] : places) {
             auto& out = outputs.at(panel);
+            if (rejoining && panel == "detail" && place.mark_previous && !place.publishing()) {
+                // The final placement supplies the retained step even without the early output.
+                out.shown_step.reset();
+                out.kept_last_good_frame = false;
+            }
             place.commit(out, input(panel));
             REQUIRE_MESSAGE(out.error.ok(), out.error.message);
             if (miss || out.published) {
