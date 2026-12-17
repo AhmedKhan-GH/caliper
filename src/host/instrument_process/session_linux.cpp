@@ -127,13 +127,13 @@ public:
     void poll(InstrumentEntry& entry) override {
         if (entry.status == InstrumentStatus::Closing) {
             int64_t status;
-            if (child_->poll(&status)) {
-                if (status == 0) {
-                    entry.status = InstrumentStatus::Ready;
-                    entry.status_text.clear();
-                } else {
-                    fail(entry, "Instrument process exited during cleanup (" + std::to_string(status) + ").");
-                }
+            if (!child_->poll(&status)) return;
+            if (status != 0) {
+                fail(entry, "Instrument process exited during cleanup (" + std::to_string(status) + ").");
+            } else if (services_->finish()) {
+                // Launch can replace a Ready session. Keep Closing until both workers finish.
+                entry.status = InstrumentStatus::Ready;
+                entry.status_text.clear();
             }
             return;
         }
