@@ -638,7 +638,10 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 awaiting_history_epoch_ = false;
             }
         }
-        history_matches_current_run = !awaiting_history_epoch_;
+        const auto attached_run = !in.attached_managed_run_id.empty() ? in.attached_managed_run_id
+            : !in.live_url.empty() ? in.live_url.substr(0, in.live_url.find('?')) : live_session;
+        history_matches_current_run = !awaiting_history_epoch_ &&
+            (!in.live || (attached && !attached_run.empty() && history.run() == attached_run));
         if (attached && producer_alive && history_matches_current_run && !kept.empty()) {
             if (!has_step || kept.back() > step) {
                 has_step = true;
@@ -820,17 +823,14 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             tabs_.observe_source_revision(key, obs.updates);
         }
 
-        const std::optional<std::int64_t> loss_step =
-            rec.step != kStampAbsent ? std::optional<std::int64_t>(rec.step)
-                                     : (has_step ? std::optional<std::int64_t>(step) : std::nullopt);
+        // The loss carries a wire sequence. The step of a later view is not the lost step.
         if (obs.snapshot_loss.has_value()) {
             tabs_.observe_source_loss(
-                loss_report_from_snapshot_loss(key, *obs.snapshot_loss, obs.client_dropped, loss_step));
+                loss_report_from_snapshot_loss(key, *obs.snapshot_loss, obs.client_dropped));
         } else if (obs.client_dropped > 0) {
             SourceLossReport report;
             report.source_key = key;
             report.dropped_count = obs.client_dropped;
-            report.at_step = loss_step;
             tabs_.observe_source_loss(report);
         }
     }
@@ -892,7 +892,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         last_bound_panel_ids_.clear();
     };
 
-    const bool freshness_active = attached || (has_step && !eff_managed_id.empty());
+    const bool freshness_active = attached;
     if (freshness_active && in.session) {
         const auto open = in.session->displayed_open_blueprint();
         const auto& catalog = in.session->catalog();
@@ -974,7 +974,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     // never ping-pong or overwrite paused wall-clock shifts across frames.
                     ObservedViewStamp& srec = view_stamps_[source_key];
                     bool canonical_changed = false;
-                    if (history_matches_current_run) {
+                    if (history_matches_current_run && history.frame_cursor().live) {
                         std::optional<std::int64_t> hist_step;
                         for (const std::string& sid : rs.source_ids) {
                             if (const auto h = history.at(sid, std::numeric_limits<std::int64_t>::max())) {

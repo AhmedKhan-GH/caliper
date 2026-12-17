@@ -20,6 +20,7 @@ struct SourceLossReport {
     std::uint64_t dropped_count = 0;
     std::optional<std::int64_t> at_step;
     std::string detail;
+    std::optional<std::uint32_t> subscription;
 };
 
 struct TabMark {
@@ -64,6 +65,7 @@ public:
 private:
     struct LossState {
         std::uint64_t last_loss_seq = 0;
+        std::optional<std::uint32_t> last_subscription;
         std::uint64_t last_dropped_count = 0;
         std::optional<std::int64_t> last_step;
         std::uint64_t events = 0;

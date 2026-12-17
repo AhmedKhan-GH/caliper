@@ -1479,6 +1479,9 @@ TEST_CASE("alive tab activity: unread dots, focus clearing, and persistent #351 
     CHECK(str_mark.loss_tooltip == "Snapshots lost on Stroke Grid at step 142");
     CHECK(str_mark.loss_tooltip.find("seq ") == std::string::npos);
     CHECK(str_mark.loss_tooltip.find("live:") == std::string::npos);
+    tracker.observe_source_loss(loss_report_from_snapshot_loss("live:stroke_grid", loss, 0, 143));
+    CHECK(tracker.mark_for("tab_str").lost_events == 1);
+    CHECK(tracker.mark_for("tab_str").loss_tooltip == str_mark.loss_tooltip);
 
     // Switching focus to tab_str and back away must NOT clear snapshot loss.
     tracker.set_active_tab("tab_str");
@@ -2712,7 +2715,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(hidden_mark.has_unread_data);
     CHECK(hidden_mark.has_snapshot_loss);
     CHECK(hidden_mark.loss_tooltip.find("2 snapshots lost") != std::string::npos);
-    CHECK(hidden_mark.loss_tooltip.find("step 4") != std::string::npos);
+    CHECK(hidden_mark.loss_tooltip.find("step ") == std::string::npos);
     CHECK(hidden_mark.loss_tooltip.find("99") == std::string::npos);
 
     // Selecting tab_b clears unread immediately while preserving snapshot loss on the selected tab.

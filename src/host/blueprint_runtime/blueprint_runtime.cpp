@@ -1718,7 +1718,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             }
         } else {
             const std::string clean_info = caliper_alive::sanitize_view_header_info(view.data.info);
-            const auto fresh = caliper_alive::query_panel_header_freshness(view.data.id);
+            const auto fresh = view.live_header && !view.held_sources && !view.preview
+                ? caliper_alive::query_panel_header_freshness(view.data.id) : std::nullopt;
             const float avail_w = right - left;
             if (fresh && !fresh->step_text.empty() && avail_w > 0.0f) {
                 std::string tail;
@@ -4000,7 +4001,9 @@ void BlueprintRuntime::draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLo
         }
         if (!e->view.data.state.ready()) break;
         const std::string clean_info = caliper_alive::sanitize_view_header_info(e->view.data.info);
-        const auto fresh = caliper_alive::query_panel_header_freshness(e->view.data.id);
+        const auto fresh = history_ && history_->frame_cursor().live && !e->view.held_sources &&
+                !blueprint_preview_ && pv == previews_.end()
+            ? caliper_alive::query_panel_header_freshness(e->view.data.id) : std::nullopt;
         const float right = b.x - std::round(8.0f * s);
         const float avail_w = right - left;
         if (fresh && !fresh->step_text.empty() && avail_w > 0.0f) {
@@ -4745,6 +4748,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             ImGui::PopStyleVar(2);
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
+            e.view.live_header = history_ && history_->frame_cursor().live && !blueprint_preview_;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown,
 #ifndef __EMSCRIPTEN__

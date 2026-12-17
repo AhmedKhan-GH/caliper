@@ -268,6 +268,7 @@ struct BlueprintPanelView {
     std::optional<PanelProgress> progress;
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position
     bool show_title = true;         // false for a tab, whose label carries it
+    bool live_header = false;       // the displayed cursor permits a live stamp
     bool preview = false;           // drawn from a preview: the strip says so
     bool added = false;             // a panel the previewed blueprint adds: a dashed bronze frame
     BlueprintSelection* selection = nullptr;   // the runtime's selection, which a shift-drag sets

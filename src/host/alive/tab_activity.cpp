@@ -70,6 +70,7 @@ SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
     SourceLossReport report;
     report.source_key = std::string(source_key);
     report.loss_seq = loss.seq;
+    report.subscription = loss.sub;
     report.dropped_count = dropped_count;
     report.at_step = at_step;
     report.detail = std::string(detail);
@@ -85,11 +86,10 @@ SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
 bool TabActivityTracker::apply_loss_state(LossState& state,
                                           const SourceLossReport& report,
                                           std::uint64_t* added_events) {
-    const bool seq_advanced = report.loss_seq > state.last_loss_seq;
+    const bool seq_advanced = (report.subscription && report.subscription != state.last_subscription) ||
+        report.loss_seq > state.last_loss_seq;
     const bool drops_advanced = report.dropped_count > state.last_dropped_count;
-    const bool step_advanced =
-        report.at_step.has_value() && (!state.last_step.has_value() || *report.at_step != *state.last_step);
-    if (!seq_advanced && !drops_advanced && !step_advanced) {
+    if (!seq_advanced && !drops_advanced) {
         if (added_events) *added_events = 0;
         return false;
     }
@@ -100,17 +100,13 @@ bool TabActivityTracker::apply_loss_state(LossState& state,
         state.last_dropped_count = report.dropped_count;
     }
     if (seq_advanced) {
+        state.last_subscription = report.subscription;
         state.last_loss_seq = report.loss_seq;
         if (delta == 0) {
             delta = 1;
         }
     }
-    if (step_advanced) {
-        state.last_step = report.at_step;
-        if (delta == 0) {
-            delta = 1;
-        }
-    }
+    state.last_step = report.at_step;
     state.events += delta;
     if (!report.detail.empty()) {
         state.detail = report.detail;
