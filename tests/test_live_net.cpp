@@ -159,12 +159,12 @@ public:
     }
 
     // Wait for a protocol event, independent of display and device speed.
-    bool fence() {
+    bool fence(int attempt) {
         auto done = std::make_shared<std::promise<bool>>();
         auto result = done->get_future();
         call([&](FakeProducer& f) {
             const uint32_t nonce = ++f.fence_nonce_;
-            if (f.send(wire::Ping{nonce})) {
+            if (f.attempts_ == attempt && f.conn == f.attempt_conn_ && f.send(wire::Ping{nonce})) {
                 f.fence_conn_ = f.conn;
                 f.pong_received_ = done;
             } else {
@@ -2560,7 +2560,7 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
         series.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
         f.send(series);
     });
-    REQUIRE(p.fence());
+    REQUIRE(p.fence(1));
     caliper_core_live_poll(core);
     caliper_core_frame(core);
     CHECK(view_status(core, "loss").updates == 1);
@@ -2577,11 +2577,11 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     CHECK(caliper_core_live_window_latencies(core, nullptr, nullptr, 0) == 0);
 
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    REQUIRE(p.fence());
+    REQUIRE(p.fence(1));
     const auto sample = caliper_live_rtt_ms(core);
     REQUIRE(sample.has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    REQUIRE(p.fence());
+    REQUIRE(p.fence(1));
     CHECK(caliper_live_rtt_ms(core) == sample);
 
     auto reconnected_ping = p.next_ping(2);
@@ -2590,8 +2590,8 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
         f.close(CALIPER_NET_CLOSE_GOING_AWAY);
         return true;
     }));
-    // A second request or its close settles the peer wait. A connect failure
-    // before the peer sees a request is visible only in the viewer diagnostic.
+    // The second attempt's PING or close settles the peer wait. A failure
+    // before the peer sees the request is visible in the viewer diagnostic.
     while (reconnected_ping.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         REQUIRE(caliper_core_live_poll(core) >= 0);
         const std::string problem = net->problem();
@@ -2604,10 +2604,10 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     CHECK(next != first);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    REQUIRE(p.fence());
+    REQUIRE(p.fence(2));
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{next}); });
-    REQUIRE(p.fence());
+    REQUIRE(p.fence(2));
     CHECK(caliper_live_rtt_ms(core).has_value());
     caliper_core_live_detach(core);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
