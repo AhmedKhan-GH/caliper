@@ -1039,6 +1039,12 @@ private:
         sessions_json_ = Json::array();
         if (!client_->connect(url_.ws_url, &err)) return fail_final("cannot connect to " + url_.display + ": " + err);
         bool open = false;
+        const char* local_failure = nullptr;
+        auto close_on_timeout = [&](uint16_t code, const char* reason) {
+            local_failure = reason;
+            set_problem(reason);
+            client_->close(code, reason);
+        };
         auto hello_sent = std::make_shared<caliper_net::SendReceipt>();
         while (!stop_) {
             std::vector<caliper_net::Event> events = client_->poll(kPollMs);
@@ -1064,8 +1070,10 @@ private:
                         sw.set("name", "caliper-app");
                         sw.set("version", CALIPER_VERSION_PRODUCT);
                         h.software = sw;
-                        if (!send(h, hello_sent) && client_->state() == Client::State::Open)
+                        if (!send(h, hello_sent) && client_->state() == Client::State::Open) {
+                            local_failure = "protocol error: could not send HELLO";
                             protocol_error("could not send HELLO");
+                        }
                         std::lock_guard<std::mutex> g(mu_);
                         connected_ = true;
                         break;
@@ -1082,7 +1090,7 @@ private:
                         const bool attached = session_seen_on_connection_;
                         session_seen_on_connection_ = false;
                         *attached_here = attached;
-                        return on_closed(e, open);
+                        return on_closed(e, open, local_failure);
                     }
                     default:
                         break;
@@ -1094,11 +1102,11 @@ private:
             if (!welcomed_) {
                 const auto sent = hello_sent->sent_ms();
                 if (sent && now - *sent >= CALIPER_NET_HANDSHAKE_TIMEOUT_MS)
-                    client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, caliper_net::kPeerHandshakeTimeout);
+                    close_on_timeout(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, caliper_net::kPeerHandshakeTimeout);
             } else if (heartbeat_.expired_after_input(now, CALIPER_NET_PONG_TIMEOUT_MS, [&] {
                            return client_->snapshot_input();
                        })) {
-                client_->close(CALIPER_NET_CLOSE_IDLE_TIMEOUT, caliper_net::kPeerPongTimeout);
+                close_on_timeout(CALIPER_NET_CLOSE_IDLE_TIMEOUT, caliper_net::kPeerPongTimeout);
             } else if (heartbeat_.due(now, CALIPER_NET_PING_INTERVAL_MS)) {
                 heartbeat_.send_ping([&](SharedBytes frame, const auto& receipt) {
                     return client_->send(std::move(frame), receipt);
@@ -1131,7 +1139,7 @@ private:
     }
 
     // The connection ended. True when the source should not reconnect.
-    bool on_closed(const caliper_net::Event& e, bool was_open) {
+    bool on_closed(const caliper_net::Event& e, bool was_open, const char* local_failure) {
         {
             std::lock_guard<std::mutex> g(mu_);
             connected_ = false;
@@ -1148,13 +1156,21 @@ private:
         if (e.code == CALIPER_NET_CLOSE_UNSUPPORTED_MAJOR)
             return fail_final("the server speaks another major version of the protocol");
         if (e.code == CALIPER_NET_CLOSE_ROLE_REFUSED) return fail_final("the server does not take viewers");
-        const bool peer_timeout = e.initiated_here && (e.code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT ||
-                                                      e.code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
-        if (peer_timeout) set_problem(e.reason);
         bool ever;
         {
             std::lock_guard<std::mutex> g(mu_);
             ever = ever_attached_;
+        }
+        if (local_failure && e.initiated_here) {
+            // ws.cpp retains the local close or reports the transport failure.
+            // It does not adopt the peer's reply text after a local close.
+            std::string why = std::string(local_failure) + " (WebSocket close code " + std::to_string(e.code);
+            if (!e.reason.empty() && e.reason != local_failure) why += ": " + e.reason;
+            why += ")";
+            if (!ever) return fail_final(why);
+            set_problem(why + " Reconnecting.");
+            bye_reason_.clear();
+            return false;
         }
         if (!ever) {
             std::string why = problem();
@@ -1178,12 +1194,8 @@ private:
                 why += ": " + reason;
             return fail_final(why);
         }
-        if (peer_timeout) {
-            set_problem(e.reason + " Reconnecting.");
-        } else {
-            set_problem(bye_reason_.empty() ? "disconnected (code " + std::to_string(e.code) + "); reconnecting"
-                                            : "the producer said goodbye (" + bye_reason_ + "); reconnecting");
-        }
+        set_problem(bye_reason_.empty() ? "disconnected (code " + std::to_string(e.code) + "); reconnecting"
+                                        : "the producer said goodbye (" + bye_reason_ + "); reconnecting");
         bye_reason_.clear();
         return false;
     }

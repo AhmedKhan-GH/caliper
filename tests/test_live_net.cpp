@@ -88,6 +88,7 @@ public:
     bool drop_on_hello = false;
     bool malformed_upgrade = false;
     bool answer_pings = true;
+    std::shared_future<void> hold_welcome;
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -490,6 +491,10 @@ private:
         if (auto* hh = std::get_if<wire::Hello>(&m)) {
             ++hellos;
             hello_caps = hh->capabilities;
+            if (hold_welcome.valid()) {
+                hold_welcome.wait();
+                return;
+            }
             if (drop_on_hello) {
                 server_.reset();   // Destroy the transport without a WebSocket close frame.
                 conn = 0;
@@ -2232,6 +2237,22 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         CHECK(why.find("without a close frame") != std::string::npos);
         CHECK(why.find("the server closed") == std::string::npos);
         CHECK(log.has(why));
+    }
+    SUBCASE("a local WELCOME timeout survives an incomplete peer close") {
+        // Destruction also releases the producer if an assertion fails.
+        std::promise<void> release_peer;
+        p.hold_welcome = release_peer.get_future().share();
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        do {
+            caliper_core_live_poll(core);
+            std::this_thread::yield();
+        } while (status(core).client_alive);
+
+        CHECK(log.has("The peer did not complete the handshake."));
+        CHECK(log.has("WebSocket close code 1006"));
+        CHECK(log.has("the peer did not complete the close"));
+        release_peer.set_value();
     }
     SUBCASE("the peer quotes the request target before attachment") {
         p.close_on_hello = "refused /v3/stream?token=" + p.token;
