@@ -2359,7 +2359,8 @@ end }
     fast.set_piece("maps", "maps", script);
     slow.set_piece("detail", "detail", script);
     auto& pen = *p.control;
-    bool reverse = false, omit_slow = false, rejoining = false;
+    bool reverse = false, omit_slow = false, rejoining = false, titled = false;
+    constexpr ImU32 previous_fill = IM_COL32(23, 191, 137, 255);
     constexpr float detail_x = 270;
     ImVec2 inspect;
     bool emit = false;
@@ -2373,6 +2374,7 @@ end }
         frame.params["gain"] = gain;
         frame.cursor.has_history = true;
         frame.cursor.steps = {10, 12, 20};
+        frame.held_mark_in_chrome = titled && panel == "detail";
         return frame;
     };
     auto draw = [&](int previous, int wanted, bool miss = false) {
@@ -2393,12 +2395,15 @@ end }
         pen.stage(places);
         for (auto& [panel, place] : places) {
             auto& out = outputs.at(panel);
-            if (rejoining && panel == "detail" && place.mark_previous && !place.publishing()) {
+            const bool held_detail = rejoining && panel == "detail" && place.mark_previous && !place.publishing();
+            if (held_detail) {
                 // The final placement supplies the retained step even without the early output.
                 out.shown_step.reset();
                 out.kept_last_good_frame = false;
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, previous_fill);
             }
             place.commit(out, input(panel));
+            if (held_detail) ImGui::PopStyleColor();
             REQUIRE_MESSAGE(out.error.ok(), out.error.message);
             if (miss || out.published) {
                 const auto* shown = UiLivePanel::linked_frame(panel == "detail" ? slow : fast, ImGui::GetFrameCount());
@@ -2511,6 +2516,8 @@ end }
     }
     SUBCASE("All visible members change together") { upload.ready = true; }
     SUBCASE("A hidden sibling returns before the group can publish the held selection") {
+        SUBCASE("A title owns the Previous indication") { titled = true; }
+        SUBCASE("A titleless panel draws the Previous indication in its body") {}
         omit_slow = true;
         surface.until([&] { return draw(10, 20); });
         CHECK_FALSE(surface.drew(0xFF228844));
@@ -2523,6 +2530,7 @@ end }
         surface.until([&] { return draw(10, 20); });
         CHECK(surface.drew(0xFF228844, detail_x));
         CHECK_FALSE(surface.drew(0xFF3366AA, detail_x));
+        CHECK(surface.drew(previous_fill, detail_x) == !titled);
         maps_upload.ready = true;
     }
     SUBCASE("A stopped sibling keeps its body and rejoins at the current result") {

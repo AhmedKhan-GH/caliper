@@ -685,6 +685,8 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         out.shown_step = panel->shown_.output.shown_step;
         out.held_mark = true;
         out.held_stage = {caliper::LoadStageId::frame, "Previous"};
+    }
+    if (mark_previous && !held_mark_in_chrome) {
         const auto* label = out.held_stage.label.c_str();
         const auto pad = ImGui::GetStyle().FramePadding;
         const auto size = ImGui::CalcTextSize(label);
@@ -1019,6 +1021,7 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     out.frames = frames_;
     if (placement && !hidden && !out.error_card && !stopped) {
         placement->panel = this;
+        placement->held_mark_in_chrome = input.held_mark_in_chrome;
         placement->anchor = UiPieceReplay::reserve(anchor, min, clip, surface);
         if (shown_.sources && shown_.pixels.fits(placement->anchor)) {
             placement->fallback = rejoining ? Placement::Fallback::previous : Placement::Fallback::current;

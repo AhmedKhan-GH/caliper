@@ -48,6 +48,7 @@ public:
         enum class Fallback { none, current, previous };
         Fallback fallback = Fallback::none;
         bool uploaded = false;
+        bool held_mark_in_chrome = false;
         bool publish = false;
         bool placed = false;
     };
