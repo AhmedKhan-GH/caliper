@@ -797,13 +797,14 @@ copies = [
 # websockets 15.0.1: "open_timeout=10" seconds across connect and upgrade.
 # https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
 [limit.ws_connect_timeout_ms]
-summary = "Default opening timeout in milliseconds for the C++ WebSocket client, including TCP connect and HTTP upgrade."
+summary = "Default WebSocket opening timeout in milliseconds for the native and direct WebAssembly clients, including TCP connect and HTTP upgrade."
 source = "websockets 15.0.1 open_timeout defaults to 10 s for the complete opening exchange."
 status = "active"
 class = "wait"
 value = 10000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int connect_timeout_ms = (?P<value>\d+)\);' },
+    { file = "web/wasm/src/net_source.cpp", pattern = 'int kWebSocketOpenTimeoutMs = (?P<value>\d+);' },
 ]
 
 # websockets 15.0.1: "close_timeout=10" seconds, after queued local output.

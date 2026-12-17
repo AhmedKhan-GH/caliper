@@ -159,7 +159,7 @@ private:
     bool send(std::vector<uint8_t>& frame);
     template <class M> bool send_msg(const M& m);
     bool transmitted(uint64_t end) const;
-    void peer_timeout(unsigned short code, const char* reason);
+    void fail_connection(unsigned short code, const char* reason);
     void subscribe(View& v);
     void resubscribe(View& v);
     void set_state(const std::string& s);
@@ -168,6 +168,7 @@ private:
     Callbacks cb_;
     int socket_ = 0;
     bool welcomed_ = false, closed_ = false, ended_ = false;
+    const char* local_failure_ = nullptr;
     std::string state_ = "connecting";
     std::string session_id_, script_;
     uint64_t start_unix_ms_ = 0;
@@ -176,6 +177,7 @@ private:
     bool views_changed_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, next_nonce_ = 1;
     uint64_t bytes_queued_ = 0;
+    std::optional<double> opening_deadline_;
     std::optional<uint64_t> hello_end_;
     std::optional<double> handshake_deadline_;
     double next_ping_ms_ = 0;

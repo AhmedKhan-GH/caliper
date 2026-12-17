@@ -74,6 +74,7 @@ export class SocketClient implements StreamClient {
   private ended = false;
   private retries = 0;
   private _nextRetryDelayMs: number | null = null;
+  private localFailure: string | null = null;
   private bytesQueued = 0;
   private helloEnd: number | null = null;
   private handshakeDeadline: number | null = null;
@@ -270,6 +271,7 @@ export class SocketClient implements StreamClient {
     this.stopTimers();
     this.ready = false;
     this.welcomed = false;
+    this.localFailure = null;
     this.bytesQueued = 0;
     this.helloEnd = null;
     this.handshakeDeadline = null;
@@ -301,14 +303,22 @@ export class SocketClient implements StreamClient {
       // 3.2 draft: scenes, so that the producer lists its scene views; audio only when explicitly opted in.
       const caps = [CAP.controls, CAP.selection, CAP.textParams, CAP.interpretation, CAP.finishedRuns, CAP_SCENES];
       if (this.wantAudio) caps.push(CAP_AUDIO);
-      this.helloEnd = this.send({
-        type: 'hello', role: 'viewer', capabilities: caps, software: { name: 'caliper-view', version: VERSION },
-      });
+      try {
+        this.helloEnd = this.send({
+          type: 'hello', role: 'viewer', capabilities: caps, software: { name: 'caliper-view', version: VERSION },
+        });
+      } catch {
+        this.helloEnd = null;
+      }
+      if (this.helloEnd === null) {
+        this.failConnection(ws, 'Could not send HELLO.');
+        return;
+      }
       this.startTimers();
       if (wasReconnecting) emit(this.listeners, 'onStatus', this.state);
     };
     ws.onmessage = (ev) => {
-      if (ws !== this.ws) return;
+      if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
       if (!(ev.data instanceof ArrayBuffer)) {
         ws.close(CLOSE.unsupportedData);
         return;
@@ -321,6 +331,7 @@ export class SocketClient implements StreamClient {
       this.ready = false;
       this.stopTimers();
       if (this.closedByUs) return;
+      if (this.localFailure) console.warn('caliper-view:', this.localFailure, `WebSocket close code ${ev.code}`);
       if (this.ended || FINAL_CODES.has(ev.code)) {
         this.ended = true;
         this.setState('ended');
@@ -349,6 +360,7 @@ export class SocketClient implements StreamClient {
       const now = performance.now();
       // The browser reports bytes still queued. Locate the end of each tracked
       // frame even when later messages are still in the queue.
+      // Inbound frames become observable only in their message callbacks.
       const transmitted = this.bytesQueued - ws.bufferedAmount;
       if (!this.welcomed) {
         if (this.helloEnd !== null && transmitted >= this.helloEnd) {
@@ -356,7 +368,7 @@ export class SocketClient implements StreamClient {
           this.handshakeDeadline = now + LIMITS.handshakeTimeoutMs;
         }
         if (this.handshakeDeadline !== null && now >= this.handshakeDeadline) {
-          ws.close(CLOSE.handshakeTimeout, 'The peer did not complete the handshake.');
+          this.failConnection(ws, 'The peer did not complete the handshake.', CLOSE.handshakeTimeout);
         }
       } else if (this.ping) {
         if (this.ping.deadline === null && transmitted >= this.ping.end) {
@@ -364,7 +376,7 @@ export class SocketClient implements StreamClient {
           this.ping.deadline = now + LIMITS.pongTimeoutMs;
         }
         if (this.ping.deadline !== null && now >= this.ping.deadline) {
-          ws.close(CLOSE.idleTimeout, 'The peer did not answer the ping.');
+          this.failConnection(ws, 'The peer did not answer the ping.', CLOSE.idleTimeout);
         }
       } else if (now >= this.nextPingAt) {
         const nonce = this.nextNonce;
@@ -373,6 +385,12 @@ export class SocketClient implements StreamClient {
         if (end !== null) this.ping = { nonce, end, deadline: null };
       }
     }, 1000);
+  }
+
+  private failConnection(ws: WebSocket, reason: string, code?: number): void {
+    this.localFailure = reason;
+    if (code === undefined) ws.close();
+    else ws.close(code, reason);
   }
 
   private stopTimers(): void {

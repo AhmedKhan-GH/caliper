@@ -14,10 +14,11 @@ class PeerSocket {
   binaryType = '';
   onopen?: () => void;
   onmessage?: (event: { data: ArrayBuffer }) => void;
-  onclose?: (event: { code: number }) => void;
+  onclose?: (event: { code: number; reason?: string }) => void;
   sent: Message[] = [];
   failSend = false;
   holdOutput = false;
+  holdClose = false;
   bufferedAmount = 0;
   lastClose: { code: number; reason: string } | null = null;
 
@@ -30,10 +31,14 @@ class PeerSocket {
     if (this.holdOutput) this.bufferedAmount += bytes.byteLength;
     this.sent.push(decode(bytes) as Message);
   }
-  close(code: number, reason = ''): void {
-    this.readyState = 3;
+  close(code: number = CLOSE.normal, reason = ''): void {
     this.lastClose = { code, reason };
-    this.onclose?.({ code });
+    if (this.holdClose) this.readyState = 2;
+    else this.finishClose(code, reason);
+  }
+  finishClose(code: number, reason = ''): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
   }
   receive(message: Message): void {
     this.onmessage?.({ data: Uint8Array.from(encode(message)).buffer });
@@ -391,6 +396,26 @@ test('Socket Waits for HELLO Transmission Before the WELCOME Deadline', (t) => {
   });
 });
 
+test('Socket Reports HELLO Send Failure Without Starting the WELCOME Wait', (t) => {
+  const timers = withFakeTimers(t);
+  const diagnostic = t.mock.method(console, 'warn', () => {});
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.failSend = true;
+  peer.holdClose = true;
+  peer.onopen?.();
+  assert.ok(peer.lastClose);
+  assert.equal(peer.sent.length, 0);
+  assert.equal(timers.intervals.size, 0);
+  peer.finishClose(1006, 'untrusted peer text');
+  assert.deepEqual(diagnostic.mock.calls.map((call) => call.arguments), [
+    ['caliper-view:', 'Could not send HELLO.', 'WebSocket close code 1006'],
+  ]);
+  assert.equal(client.reconnecting, true);
+});
+
 test('Socket Heartbeat Stays Open Before Attachment and Requires the Matching Pong', (t) => {
   const timers = withFakeTimers(t);
   let now = 0;
@@ -435,6 +460,40 @@ test('Socket Heartbeat Stays Open Before Attachment and Requires the Matching Po
   assert.deepEqual(peer.lastClose, {
     code: CLOSE.idleTimeout, reason: 'The peer did not answer the ping.',
   });
+});
+
+test('Socket Deadline Cannot Use a PONG Callback Delivered After Close Starts', (t) => {
+  const timers = withFakeTimers(t);
+  const diagnostic = t.mock.method(console, 'warn', () => {});
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.onopen?.();
+  peer.receive({ type: 'welcome', role: 'hub', capabilities: [], minor: 2 });
+  const timer = timers.intervals.values().next().value;
+  assert.ok(timer);
+
+  now += LIMITS.pingIntervalMs;
+  timer.fn();
+  const ping = peer.sent.at(-1);
+  assert.ok(ping?.type === 'ping');
+  timer.fn();
+
+  now += LIMITS.pongTimeoutMs;
+  peer.holdClose = true;
+  timer.fn();
+  assert.deepEqual(peer.lastClose, {
+    code: CLOSE.idleTimeout, reason: 'The peer did not answer the ping.',
+  });
+  peer.receive({ type: 'pong', nonce: ping.nonce });
+  peer.finishClose(1006);
+  assert.deepEqual(diagnostic.mock.calls.map((call) => call.arguments), [
+    ['caliper-view:', 'The peer did not answer the ping.', 'WebSocket close code 1006'],
+  ]);
+  assert.equal(client.reconnecting, true);
 });
 
 test('Socket Reconnects Indefinitely After Initial Failures With Capped Backoff', (t) => {
