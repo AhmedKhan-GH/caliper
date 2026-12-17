@@ -318,6 +318,13 @@ bool UiLivePanel::busy() const {
     return phase == Generation::Loading || phase == Generation::Drawing || candidate_.pixels.valid();
 }
 
+std::optional<bool> UiLivePanel::compiled() const {
+    if (!worker_ || stopped) return std::nullopt;
+    const auto phase = worker_->phase.load();
+    if (phase == Generation::Failed) return std::nullopt;
+    return phase != Generation::Loading;
+}
+
 bool UiLivePanel::ready_to_publish() const {
     return candidate_.pixels.valid() || (worker_ && worker_->phase.load() == Generation::Complete);
 }

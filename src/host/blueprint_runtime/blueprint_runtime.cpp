@@ -4261,27 +4261,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
-    if (ui_states_->live && ViewLoading::project()) {
-        std::int64_t total_ui = 0;
-        std::int64_t compiled_ui = 0;
-        for (const auto& lp : layout_.panels) {
-            if (!is_ui_panel(lp)) continue;
-            ++total_ui;
-            const auto hit = ui_states_->hosts.find(lp.id);
-            if (hit != ui_states_->hosts.end() && hit->second) {
-                const auto oit = ui_states_->outputs.find(lp.id);
-                const bool output_ready = oit != ui_states_->outputs.end() &&
-                    (oit->second.frames > 0 || oit->second.empty_state || oit->second.error_card || !oit->second.loading);
-                bool ready = hit->second->frames_drawn() > 0 || output_ready;
-#ifndef __EMSCRIPTEN__
-                ready = ready || !hit->second->busy();
-#endif
-                if (ready) ++compiled_ui;
-            }
-        }
-        if (total_ui > 0) ViewLoading::note_live_ui_pieces(compiled_ui, total_ui);
-    }
-
 #ifdef __EMSCRIPTEN__
     const std::size_t browser_panels = ui_states_->live ? std::count_if(layout_.panels.begin(), layout_.panels.end(),
         [&](const BlueprintLayoutPanel& lp) {
@@ -4294,6 +4273,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }) : 0;
 #endif
 
+    std::vector<std::string> live_compiles;
     auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
         auto is_live = [&](const std::string& binding) -> bool {
             const std::string src_id = binding.substr(0, binding.find('.'));
@@ -4756,7 +4736,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 #endif
                              panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed, &live_display_budget,
-                             &ui_panel_cache_key, &make_panel_ui_frame_input, &apply_panel_output](
+                             &ui_panel_cache_key, &make_panel_ui_frame_input, &apply_panel_output, &live_compiles](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
@@ -4805,6 +4785,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         caliper_ui::UiFrameLimits lim;
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
+                        if (live && ViewLoading::project()) live_compiles.push_back(panel_id);
                     }
 #ifdef __EMSCRIPTEN__
                     // A GPU copy can finish between slices. Collect it for the next draw
@@ -5500,6 +5481,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     for (const auto& [panel, entry] : scenes_->entities)
         if (entry->view) entry->view->refresh_key_colors();
     ui_states_->scene_host.flush_key_masks();
+    std::int64_t compiled = 0;
+    std::int64_t eligible = 0;
+    for (const auto& panel : live_compiles) {
+        if (const auto* host = ui_panel_host(panel)) {
+            if (const auto ready = host->compiled()) {
+                ++eligible;
+                if (*ready) ++compiled;
+            }
+        }
+    }
+    ViewLoading::note_live_ui_pieces(compiled, eligible);
     if (any_mouse_released && !any_mouse_down) {
         ui_states_->last_interacted_control = false;
         ui_states_->last_interacted_ui_panel.clear();
