@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <caliper/embed.h>
+#include <caliper/services/ui_v1.h>
 
 #include "gfx/vulkan_surface.h"
 #include "instrument_process/service_proxy.h"
@@ -16,6 +17,7 @@
 #include <imgui.h>
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -55,6 +57,35 @@ size_t open_descriptors() {
     size_t count = 0;
     for ([[maybe_unused]] const auto& entry : fs::directory_iterator("/proc/self/fd")) ++count;
     return count;
+}
+
+auto process_test_core(const fs::path& data) {
+    fs::create_directories(data / "app");
+    CaliperCoreDesc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.renderer = CALIPER_RENDERER_DEFAULT;
+    const auto data_dir = (data / "app").string();
+    desc.data_dir = data_dir.c_str();
+    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> core(caliper_core_create(&desc),
+                                                                      caliper_core_shutdown);
+    REQUIRE(core);
+    return core;
+}
+
+DeviceIds process_test_device_ids() {
+    std::string error;
+    auto storage = caliper_producer_linux::CudaStorage::create(0, &error);
+    INFO(error);
+    REQUIRE(storage);
+    DeviceIds ids{};
+    {
+        gfx::VulkanSurface offscreen;
+        auto device = gfx::make_vulkan_device(storage->uuid(), &error, false, &offscreen);
+        REQUIRE(device);
+        REQUIRE(device_ids(*device, ids));
+    }
+    REQUIRE(storage->close(&error));
+    return ids;
 }
 
 // Reads one whole reply as the app session does, with its descriptor or -1.
@@ -388,33 +419,13 @@ TEST_CASE("instrument surface: two devices share a slot through an opaque descri
     REQUIRE(storage->close(&error));
 }
 
-TEST_CASE("instrument process: startup service approval and parent watch") {
+TEST_CASE("instrument surface: the child ends when the app ends") {
     // The orphaned child comes to this process, thus the test can read its exit status.
     REQUIRE(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
     const auto data = caliper_test::unique_temp_path("instrument-surface");
-    fs::create_directories(data / "app");
     {
-        CaliperCoreDesc desc{};
-        desc.struct_size = sizeof(desc);
-        desc.renderer = CALIPER_RENDERER_DEFAULT;
-        const auto data_dir = (data / "app").string();
-        desc.data_dir = data_dir.c_str();
-        std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> core(caliper_core_create(&desc),
-                                                                              caliper_core_shutdown);
-        REQUIRE(core);
-
-        std::string error;
-        auto storage = caliper_producer_linux::CudaStorage::create(0, &error);
-        INFO(error);
-        REQUIRE(storage);
-        DeviceIds ids{};
-        {
-            gfx::VulkanSurface offscreen;
-            auto device = gfx::make_vulkan_device(storage->uuid(), &error, false, &offscreen);
-            REQUIRE(device);
-            REQUIRE(device_ids(*device, ids));
-        }
-        REQUIRE(storage->close(&error));
+        auto core = process_test_core(data);
+        const DeviceIds ids = process_test_device_ids();
 
         int frames[2], pipe_fds[2];
         REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, frames) == 0);
@@ -455,60 +466,28 @@ TEST_CASE("instrument process: startup service approval and parent watch") {
         child_socket.reset();
         helper_input.reset();
 
+        // The child sends started only after its parent watch starts.
         DescriptorReader descriptors;
-        int expected_exit = EXIT_SUCCESS;
-        SUBCASE("the child ends when the app ends") {
-            // The child sends started only after its parent watch starts.
-            for (bool started = false; !started;) {
-                int fd = -1;
-                const auto reply = receive(app_socket.fd, descriptors, fd);
-                CHECK(fd == -1);
-                if (fd >= 0) close(fd);
-                switch (reply.kind) {
-                case ReplyKind::service: {
-                    const Request accept{Kind::accept_service};
-                    REQUIRE(send(app_socket.fd, &accept, sizeof(accept), MSG_NOSIGNAL) == sizeof(accept));
-                    break;
-                }
-                case ReplyKind::started:
-                    started = true;
-                    break;
-                default:
-                    FAIL("Unexpected reply from the instrument host: " << reply.text);
-                }
-            }
-            // The frame socket stays open, thus only the parent watch can end the child.
-        }
-        SUBCASE("the app closes at the first service request") {
+        for (bool started = false; !started;) {
             int fd = -1;
             const auto reply = receive(app_socket.fd, descriptors, fd);
-            Fd transferred(fd);
-            REQUIRE(fd == -1);
-            REQUIRE_MESSAGE(reply.kind == ReplyKind::service, reply.text);
-            CHECK(std::string(reply.text) == CALIPER_UI_V1);
-            SUBCASE("no acknowledgment") {}
-            SUBCASE("a partial acknowledgment") {
+            CHECK(fd == -1);
+            if (fd >= 0) close(fd);
+            switch (reply.kind) {
+            case ReplyKind::service: {
                 const Request accept{Kind::accept_service};
-                REQUIRE(send(app_socket.fd, &accept, sizeof(accept.kind), MSG_NOSIGNAL) == sizeof(accept.kind));
-                expected_exit = EXIT_FAILURE;
+                REQUIRE(send(app_socket.fd, &accept, sizeof(accept), MSG_NOSIGNAL) == sizeof(accept));
+                break;
             }
-            SUBCASE("an invalid acknowledgment") {
-                const Request unexpected{Kind::frame};
-                REQUIRE(send(app_socket.fd, &unexpected, sizeof(unexpected), MSG_NOSIGNAL) == sizeof(unexpected));
-                expected_exit = EXIT_FAILURE;
+            case ReplyKind::started:
+                started = true;
+                break;
+            default:
+                FAIL("Unexpected reply from the instrument host: " << reply.text);
             }
-            REQUIRE(shutdown(app_socket.fd, SHUT_WR) == 0);
-            if (expected_exit == EXIT_FAILURE) {
-                const auto fault = receive(app_socket.fd, descriptors, fd);
-                Fd fault_descriptor(fd);
-                CHECK(fd == -1);
-                CHECK(fault.kind == ReplyKind::fault);
-            }
-            // Keep the parent alive until the child closes its socket.
-            char extra = 0;
-            REQUIRE(descriptors.receive(app_socket.fd, &extra, sizeof(extra)) == 0);
         }
 
+        // The frame socket stays open, thus only the parent watch can end the child.
         helper_release.reset();
         int reaped = 0, host_status = -1;
         while (reaped < 2) {
@@ -519,7 +498,90 @@ TEST_CASE("instrument process: startup service approval and parent watch") {
             if (pid != helper) host_status = status;
         }
         REQUIRE(WIFEXITED(host_status));
-        CHECK(WEXITSTATUS(host_status) == expected_exit);
+        CHECK(WEXITSTATUS(host_status) == 0);
+    }
+    std::error_code ignored;
+    fs::remove_all(data, ignored);
+}
+
+TEST_CASE("instrument process: app close at the first startup service request") {
+    const auto data = caliper_test::unique_temp_path("instrument-startup");
+    {
+        auto core = process_test_core(data);
+        const DeviceIds ids = process_test_device_ids();
+        // Declare the child before the sockets, which close first if an assertion fails.
+        struct Child {
+            pid_t pid = -1;
+
+            bool reap(int& status) {
+                pid_t result;
+                do { result = waitpid(pid, &status, 0); } while (result < 0 && errno == EINTR);
+                if (result != pid) return false;
+                pid = -1;
+                return true;
+            }
+
+            ~Child() {
+                int status = 0;
+                if (pid > 0) reap(status);
+            }
+        } child;
+        int frames[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, frames) == 0);
+        Fd app_socket(frames[0]), child_socket(frames[1]);
+        auto server = service::Server::start(app_socket.fd);
+        REQUIRE(server);
+
+        const std::string host = CALIPER_TEST_INSTRUMENT_HOST;
+        const std::string manifest = std::string(CALIPER_TEST_INSTRUMENTS_DIR) + "/hello_world.caliper.toml";
+        std::vector<std::string> args{host, std::to_string(getpid()), format_ids(ids),
+                                      manifest, "ai.caliperapp.hello-world", data.string()};
+        std::vector<char*> argv;
+        for (auto& arg : args) argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        posix_spawn_file_actions_t actions;
+        REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
+        const int duplicated = posix_spawn_file_actions_adddup2(&actions, child_socket.fd, STDIN_FILENO);
+        const int spawned = duplicated == 0
+            ? posix_spawn(&child.pid, host.c_str(), &actions, nullptr, argv.data(), environ)
+            : duplicated;
+        posix_spawn_file_actions_destroy(&actions);
+        REQUIRE(spawned == 0);
+        child_socket.reset();
+
+        DescriptorReader descriptors;
+        int fd = -1;
+        const auto reply = receive(app_socket.fd, descriptors, fd);
+        Fd transferred(fd);
+        REQUIRE(fd == -1);
+        REQUIRE_MESSAGE(reply.kind == ReplyKind::service, reply.text);
+        CHECK(std::string(reply.text) == CALIPER_UI_V1);
+
+        int expected_exit = EXIT_SUCCESS;
+        SUBCASE("no acknowledgment") {}
+        SUBCASE("a partial acknowledgment") {
+            const Request accept{Kind::accept_service};
+            REQUIRE(send(app_socket.fd, &accept, sizeof(accept.kind), MSG_NOSIGNAL) == sizeof(accept.kind));
+            expected_exit = EXIT_FAILURE;
+        }
+        SUBCASE("an invalid acknowledgment") {
+            const Request unexpected{Kind::frame};
+            REQUIRE(send(app_socket.fd, &unexpected, sizeof(unexpected), MSG_NOSIGNAL) == sizeof(unexpected));
+            expected_exit = EXIT_FAILURE;
+        }
+        REQUIRE(shutdown(app_socket.fd, SHUT_WR) == 0);
+        if (expected_exit == EXIT_FAILURE) {
+            const auto fault = receive(app_socket.fd, descriptors, fd);
+            Fd fault_descriptor(fd);
+            CHECK(fd == -1);
+            CHECK(fault.kind == ReplyKind::fault);
+        }
+        char extra = 0;
+        CHECK(descriptors.receive(app_socket.fd, &extra, sizeof(extra)) == 0);
+        int status = 0;
+        REQUIRE(child.reap(status));
+        REQUIRE(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == expected_exit);
     }
     std::error_code ignored;
     fs::remove_all(data, ignored);
