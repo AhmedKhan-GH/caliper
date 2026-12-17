@@ -539,6 +539,13 @@ struct BlueprintPage::Impl {
         return panel != nullptr && panel->closable.value_or(true);
     }
 
+    static ImRect remove_bounds(const BlueprintPanelFrame& f, const BlueprintLook& look) {
+        const bool strip = f.header.GetHeight() >= 1.0f;
+        const float side = strip ? f.header.GetHeight() : std::round(22.0f * look.text_scale);
+        const ImVec2 corner = strip ? ImVec2(f.header.Max.x, f.header.Min.y) : ImVec2(f.rect.Max.x, f.rect.Min.y);
+        return ImRect(ImVec2(corner.x - side, corner.y), ImVec2(corner.x, corner.y + side));
+    }
+
     // The × on a panel's strip, at its right end (a tab's panel, whose tab
     // carries the title, at its top right corner), drawn while the pointer
     // is over the panel; a click removes the panel after the frame is drawn,
@@ -548,10 +555,7 @@ struct BlueprintPage::Impl {
         if (f.preview || !can_remove(f.id)) return;
         const BlueprintLook L = house_blueprint_look();
         const float s = L.text_scale;
-        const bool strip = f.header.GetHeight() >= 1.0f;
-        const float side = strip ? f.header.GetHeight() : std::round(22.0f * s);
-        const ImVec2 corner = strip ? ImVec2(f.header.Max.x, f.header.Min.y) : ImVec2(f.rect.Max.x, f.rect.Min.y);
-        const ImRect x(ImVec2(corner.x - side, corner.y), ImVec2(corner.x, corner.y + side));
+        const ImRect x = remove_bounds(f, L);
         items["remove:" + f.id] = x;
         if (building()) builder->claim_canvas(BlueprintRect{x.Min.x, x.Min.y, x.GetWidth(), x.GetHeight()});
         // The cursor stays after the button: moving it back past the panel's
@@ -1337,6 +1341,10 @@ struct BlueprintPage::Impl {
     // content would otherwise cover, the app's panel overlay (the approval
     // cards' mark), then the inline surface.
     void install_overlay() {
+        runtime->set_header_right([this](const BlueprintPanelFrame& f) {
+            if (!f.preview && can_remove(f.id)) return remove_bounds(f, house_blueprint_look()).Min.x;
+            return f.header.Max.x;
+        });
         runtime->set_overlay([this](const BlueprintPanelFrame& f) {
             if (f.id == focused)
                 ImGui::GetWindowDrawList()->AddRect(f.rect.Min, f.rect.Max, sternbild::col::bronze, 0.0f, 0, 1.0f);

@@ -170,7 +170,9 @@ struct BlueprintPanelFrame {
     ImRect content;    // under the band, inside the padding
     bool preview = false;
     std::string notice;   // the notice that the strip showed, as drawn; empty when none
+    ImRect header_text;   // title strip before any right-hand control
     ImRect deferred_info; // right side of a native UI strip, drawn after the displayed frame is chosen
+    bool header_has_notice = false;
 };
 
 // The height of a panel's title strip: 0 for a tab, whose tab carries the
@@ -307,7 +309,8 @@ struct BlueprintPanelView {
 // state. `textures` makes the panel's texture when it has none. Returns the
 // panel's frame.
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& look, BlueprintTextures& textures,
-                               float band = 0.0f);
+                               float band = 0.0f,
+                               const std::function<float(const BlueprintPanelFrame&)>& header_right = {});
 
 // The event of a pick or a selection (`type` "pick" or "select") in the
 // scene panel `panel_id`, which draws the live scene `scene`, from the scene
@@ -381,6 +384,8 @@ public:
     void clear_selection() { selection_ = {}; }
     void set_reserve(std::function<float(const BlueprintPanelFrame&)> reserve) { reserve_ = std::move(reserve); }
     void set_overlay(std::function<void(const BlueprintPanelFrame&)> overlay) { overlay_ = std::move(overlay); }
+    // Right edge of title text when a page owns a control in the strip.
+    void set_header_right(std::function<float(const BlueprintPanelFrame&)> right) { header_right_ = std::move(right); }
 
     // Brings the panels up to date with the blueprint and the source: resolves
     // and prepares the ones that changed. draw() does it for the panels it
@@ -651,6 +656,7 @@ private:
     std::string empty_hint_;
     std::function<float(const BlueprintPanelFrame&)> reserve_;
     std::function<void(const BlueprintPanelFrame&)> overlay_;
+    std::function<float(const BlueprintPanelFrame&)> header_right_;
     caliper_builder::EventSink* events_ = nullptr;
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;

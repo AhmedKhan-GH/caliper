@@ -113,7 +113,7 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 
 // The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
 // frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
-// then the stage, and never the step. It covers the strip's info while the hold lasts.
+// then the stage. If the step itself has no room, omit the mark rather than show a partial step.
 void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
                           const caliper::LoadStage& stage, const BlueprintLook& L) {
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
@@ -124,7 +124,7 @@ void draw_held_title_mark(ImDrawList* dl, const ImRect& header, const std::strin
         const std::string head = "Step " + std::to_string(*step);
         const std::string dot_gap = "  \xC2\xB7  ";
         for (const std::string& candidate : {head + dot_gap + stage.description(), head + dot_gap + stage.label, head}) {
-            if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == head) {
+            if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left) {
                 text = candidate;
                 break;
             }
@@ -1721,7 +1721,7 @@ std::optional<std::int64_t> displayed_ui_step(const caliper_ui::UiPanelDrawOutpu
 }  // namespace
 
 BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect& rect, const BlueprintLook& L, BlueprintTextures& textures,
-                               float band) {
+                               float band, const std::function<float(const BlueprintPanelFrame&)>& header_right) {
     BlueprintPanelFrame f;
     if (caliper_load::file) load_frame().panel();
     f.id = view.data.id;
@@ -1738,14 +1738,19 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     const BlueprintPanelBands bands = blueprint_panel_bands(rect, L, view.show_title, band, view.data.primitive);
     const float hh = bands.header.GetHeight();
     f.header = bands.header;
+    f.header_text = f.header;
+    if (hh > 0.0f && header_right)
+        f.header_text.Max.x = std::clamp(header_right(f), f.header.Min.x, f.header.Max.x);
+    const bool reserved = f.header_text.Max.x < f.header.Max.x;
     const float pad = std::round(8.0f * s);
     if (hh > 0.0f) {
         dl->AddRectFilled(f.header.Min, f.header.Max, L.plate);
         dl->AddRectFilled(ImVec2(rect.Min.x, f.header.Max.y - 1.0f), ImVec2(rect.Max.x, f.header.Max.y),
                           view.preview ? L.accent : L.rule_faint);
     }
+    if (reserved) dl->PushClipRect(f.header_text.Min, f.header_text.Max, true);
     const float tag_w = view.preview && hh > 0.0f ? preview_tag_width(L) + std::round(12.0f * s) : 0.0f;
-    const float avail = rect.GetWidth() - 2.0f * pad - tag_w;
+    const float avail = f.header_text.GetWidth() - 2.0f * pad - tag_w;
     const std::string title = hh > 0.0f ? fit_text(L.ui, L.ui_size, view.data.title, avail) : std::string();
     const ImVec2 ts = text_size(L.ui, L.ui_size, title);
     if (!title.empty())
@@ -1760,8 +1765,9 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     // data it keeps.
     const PanelState& notice = view.data.notice.ready() ? view.command_notice : view.data.notice;
     const bool held = !notice.ready();
+    f.header_has_notice = hh > 0.0f && view.data.state.ready() && held;
     if (hh > 0.0f && view.data.state.ready()) {
-        const float left = title_end + 14.0f * s, right = rect.Max.x - pad;
+        const float left = title_end + 14.0f * s, right = f.header_text.Max.x - pad;
         if (held) {
             const std::string line = notice.label + "  " + notice.detail;
             const std::string info = fit_text(L.mono, L.mono_size, line, right - left);
@@ -1782,6 +1788,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             }
         }
     }
+
+    if (reserved) dl->PopClipRect();
 
     // The band an overlay keeps free under the strip, then the content.
     f.band = bands.band;
@@ -5036,20 +5044,20 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 e.view.command_notice = {PanelStateKind::error, command + " was refused",
                                          error.message.empty() ? error.code : error.message};
             }
-            BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band, header_right_);
             ui_states_->drawn_notices[lp.id] = f.notice;
 #ifndef __EMSCRIPTEN__
             if (f.deferred_info.GetWidth() > 0.0f) {
-                deferred_ui_info.push_back({ImGui::GetWindowDrawList(), f.deferred_info, f.header,
+                deferred_ui_info.push_back({ImGui::GetWindowDrawList(), f.deferred_info, f.header_text,
                     ImGui::GetCurrentWindow()->ClipRect, lp.id, e.view.data.title, e.view.data.info,
                     e.view.live_header && !e.view.preview});
             }
 #endif
             // The held mark takes the strip's info place only while the strip shows no notice.
             if (!e.view.defer_header_info && e.view.data.primitive == blueprint::Primitive::ui &&
-                f.header.GetHeight() > 0.0f && f.notice.empty())
+                f.header.GetHeight() > 0.0f && !f.header_has_notice)
                 if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && !uo->running)
-                    draw_held_title_mark(ImGui::GetWindowDrawList(), f.header, e.view.data.title,
+                    draw_held_title_mark(ImGui::GetWindowDrawList(), f.header_text, e.view.data.title,
                                          displayed_ui_step(&*uo), uo->held_stage, L);
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
@@ -5532,7 +5540,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const auto it = ui_states_->outputs.find(header.panel);
         const auto* output = drawn_native_pieces.count(header.panel) && it != ui_states_->outputs.end()
             ? &it->second : nullptr;
-        header.list->PushClipRect(header.clip.Min, header.clip.Max);
+        ImRect clip = header.clip;
+        clip.ClipWith(header.strip);
+        header.list->PushClipRect(clip.Min, clip.Max);
         if (output && output->held_mark && !output->running) {
             draw_held_title_mark(header.list, header.strip, header.title, displayed_ui_step(output),
                                  output->held_stage, L);

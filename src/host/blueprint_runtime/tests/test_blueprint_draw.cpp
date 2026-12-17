@@ -431,6 +431,64 @@ std::string extract_text_in_rect(const ImDrawData* dd, const ImRect& region, con
 
 }  // namespace
 
+TEST_CASE("blueprint panel title text leaves room for Remove panel") {
+    HeadlessDrawUi ui;
+    BlueprintPanelView view;
+    view.data.id = "evidence";
+    view.data.title = "Stroke Evidence";
+    view.data.info = "Evaluation";
+    view.data.primitive = blueprint::Primitive::ui;
+    view.ui = [](const ImRect&, const BlueprintLook&) { return true; };
+    view.defer_header_info = true;
+    const auto remove_left = [](const BlueprintPanelFrame& frame) {
+        return frame.header.Max.x - frame.header.GetHeight();
+    };
+
+    ui.frame([&](const ImRect& area) {
+        const auto open = draw_blueprint_panel(view, area, ui.look, *ui.textures);
+        const auto removable = draw_blueprint_panel(view, area, ui.look, *ui.textures, 0.0f, remove_left);
+        REQUIRE(removable.header.GetHeight() > 0.0f);
+        CHECK(open.header_text.Max.x == open.header.Max.x);
+        CHECK(removable.header.Max.x == open.header.Max.x);
+        CHECK(removable.header_text.Max.x == remove_left(removable));
+        CHECK(removable.deferred_info.GetWidth() > 0.0f);
+        CHECK(removable.deferred_info.Max.x < removable.header_text.Max.x);
+        CHECK(removable.content.Max.x == open.content.Max.x);
+        CHECK(removable.content.Min.y == open.content.Min.y);
+    });
+
+    ui.frame([&](const ImRect& area) {
+        const ImRect compact(area.Min, ImVec2(area.Min.x + 1.0f, area.Max.y));
+        view.command_notice = {PanelStateKind::error, "Evaluation refused", {}};
+        const auto frame = draw_blueprint_panel(view, compact, ui.look, *ui.textures, 0.0f, remove_left);
+        CHECK(frame.header_text.GetWidth() == 0.0f);
+        CHECK(frame.header_has_notice);
+        CHECK(frame.deferred_info.GetWidth() == 0.0f);
+    });
+
+    BlueprintPanelFrame notice;
+    ui.frame([&](const ImRect& area) {
+        notice = draw_blueprint_panel(view, area, ui.look, *ui.textures, 0.0f, remove_left);
+    });
+    CHECK(notice.notice.find("Evaluation refused") != std::string::npos);
+    CHECK(notice.deferred_info.GetWidth() == 0.0f);
+    const ImRect button(ImVec2(remove_left(notice), notice.header.Min.y), notice.header.Max);
+    CHECK(extract_text_in_rect(ImGui::GetDrawData(), button, ui.look).empty());
+
+    view.show_title = false;
+    ui.frame([&](const ImRect& area) {
+        bool asked_about_strip = false;
+        const auto tab = draw_blueprint_panel(view, area, ui.look, *ui.textures, 0.0f,
+            [&](const BlueprintPanelFrame& frame) {
+                asked_about_strip = true;
+                return remove_left(frame);
+            });
+        CHECK_FALSE(asked_about_strip);
+        CHECK(tab.header.GetHeight() == 0.0f);
+        CHECK_FALSE(tab.header_has_notice);
+    });
+}
+
 TEST_CASE("load progress uses the last duration and keeps measured fill during an unknown wait") {
     using caliper::LoadStageId;
     using caliper::LoadUnits;
