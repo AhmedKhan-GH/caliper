@@ -10,6 +10,7 @@
 namespace caliper_gfx {
 
 struct VulkanDevice;
+struct VulkanSurface;
 
 // A retained buffer created on this Vulkan device. The exporting pool owns both handles.
 struct VulkanBufferView {
@@ -62,7 +63,7 @@ struct VulkanDevice {
 
 private:
     friend std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>&,
-                                                            std::string*, bool);
+                                                            std::string*, bool, VulkanSurface*);
     bool make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage,
                      const ExternalBuffer* ext, std::string* error);
     VkPhysicalDeviceMemoryProperties memory_{};

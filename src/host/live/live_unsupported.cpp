@@ -1,3 +1,4 @@
+#if !defined(__linux__) || !defined(CALIPER_HAVE_VULKAN)
 // The host uses these renderer and attachment stubs on platforms that lack
 // live rendering. The POSIX client and reader have a separate headless target.
 #include "live/live_attach.h"
@@ -80,3 +81,4 @@ std::vector<Attachment::Event> Attachment::take_events() { return {}; }
 void Attachment::refresh_status(bool) {}
 
 }  // namespace caliper_live
+#endif

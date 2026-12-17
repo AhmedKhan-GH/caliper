@@ -2234,6 +2234,9 @@ void draw_texture_overlay(CaliperCore* core, CaliperLiveViewsState* S, View& v) 
         ImGuiIO& io = ImGui::GetIO();
         // A CPU payload's copy, or the MTLBuffer the v1.2 view still imports.
         const bool live_buf = v.tex_cpu && (v.tex_cpu == v.tex_copy.data() ||
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+                                            (tv->slot && tv->slot.get() == v.tex_buf) ||
+#endif
                                             (tv->alloc && tv->alloc_buf == v.tex_buf));
         const uint8_t* cpu = live_buf ? v.tex_cpu : nullptr;
         tv->drawn_by_live = ev;

@@ -3,7 +3,7 @@
 // caliper-blueprint-shot, of the runtime's GPU tests and of panel.render.
 //
 // BlueprintOffscreen owns a renderer's offscreen canvas (Metal on macOS, Vulkan on
-// Windows, as `caliper shot` uses) and its own ImGui, ImPlot and ImPlot3D
+// Linux and Windows, as `caliper shot` uses) and its own ImGui, ImPlot and ImPlot3D
 // contexts in the house style. It opens no window. It needs none of the app's
 // page machinery: the seam is HostRenderer's canvas, which `caliper shot`
 // also draws through, and nothing of the instrument page.
@@ -52,6 +52,11 @@ public:
     // a test that makes its own backend of the graphics layer; null when it has none.
     void* native_device() const;
     void* native_queue() const;
+    // Returns the graphics layer opener for this canvas. The caller owns the
+    // Metal backend or borrows the canvas renderer's Vulkan backend on Linux.
+    // For an unsupported renderer, the opener is empty. The canvas must outlive
+    // the opener and its graphics resources.
+    BlueprintRuntime::SceneLayer scene_layer() const;
     const BlueprintLook& look() const { return look_; }
     BlueprintTextures& textures() { return *textures_; }
 

@@ -380,6 +380,75 @@
           "outputs": []
         }
       ]
+    },
+    {
+      "name": "region_mask",
+      "test_only": false,
+      "fast_math": false,
+      "sources": [
+        "compute/region_mask.wgsl"
+      ],
+      "outputs": [
+        "wgsl",
+        "msl",
+        "spirv"
+      ],
+      "hand_written": {},
+      "pairs": [],
+      "msl_version": "2.4",
+      "spirv_version": "1.3",
+      "metal_vertex_buffer_base": 16,
+      "bindings": [
+        {
+          "group": 0,
+          "binding": 6,
+          "name": "mask",
+          "type": "StorageReadWrite",
+          "stages": [
+            "compute"
+          ],
+          "size": 4,
+          "storage_format": null,
+          "msl_index": 0,
+          "dynamic": false
+        },
+        {
+          "group": 3,
+          "binding": 3,
+          "name": "region_keys",
+          "type": "Storage",
+          "stages": [
+            "compute"
+          ],
+          "size": 4,
+          "storage_format": null,
+          "msl_index": 1,
+          "dynamic": false
+        }
+      ],
+      "entries": [
+        {
+          "name": "caliper_region_mask",
+          "stage": "compute",
+          "workgroup_size": [
+            64,
+            1,
+            1
+          ],
+          "uses": [
+            [
+              0,
+              6
+            ],
+            [
+              3,
+              3
+            ]
+          ],
+          "inputs": [],
+          "outputs": []
+        }
+      ]
     }
   ],
   "uniforms": {

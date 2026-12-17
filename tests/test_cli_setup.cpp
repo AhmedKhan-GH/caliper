@@ -455,6 +455,25 @@ TEST_CASE("cli setup: probe_setup_environment detects CLI symlink states and ove
     CHECK(s_valid.cli_link_path == cli_link.string());
 }
 
+#ifdef __linux__
+TEST_CASE("cli setup: probe_setup_environment finds the CLI of a Linux package prefix") {
+    // scripts/install_linux_package.sh --prefix: the app is also the CLI, with no link in ~/.local/bin.
+    TempDir t("linux-prefix");
+    const fs::path prefix = t.path / "opt" / "caliper";
+    const fs::path installer = prefix / "share" / "caliper" / "install.sh";
+    const fs::path app = prefix / "bin" / "caliper";
+    const fs::path home = t.path / "home";
+    fs::create_directories(home);
+    write_text(installer, "#!/bin/sh\nexit 0\n", true);
+    write_text(app, "#!/bin/sh\nexit 0\n", true);
+
+    const SetupEnvironmentState state =
+        probe_setup_environment((t.path / "rt").string(), installer.string(), home.string());
+    CHECK(state.cli_link_path == app.string());
+    CHECK(state.has_cli);
+}
+#endif
+
 TEST_CASE("cli setup: probe_setup_environment and run_setup report probed modules and paths") {
     TempDir t("probe");
     const fs::path py = t.path / "venv" / "bin" / "python";

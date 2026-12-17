@@ -26,8 +26,14 @@
 // creation order. Every GPU resource here (the bridge texture, the MTLBuffer
 // import) is released through the process TensorBridge — by view_remove, by a
 // recreate, or by caliper_core_shutdown BEFORE the renderer is unbound.
+namespace caliper_host { class VulkanSlotFrame; }
 namespace caliper_embed_views {
 struct TensorView {
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    // A local Vulkan texture has no bridge allocation. Its owner pins the
+    // shared slot for hover. Each UI submission also retains this owner.
+    std::shared_ptr<caliper_host::VulkanSlotFrame> slot;
+#endif
     std::string                    name;
     CaliperTextureId tex = 0;          // the bridge's public id == ImTextureID
     bool             mapped = false;   // 2-D f32 colormapped vs (H,W,4) u8

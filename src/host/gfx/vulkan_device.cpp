@@ -1,9 +1,10 @@
-#include "gfx/vulkan_device.h"
+#include "gfx/vulkan_surface.h"
 
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace caliper_gfx {
 namespace {
@@ -36,6 +37,11 @@ VulkanDevice::~VulkanDevice() {
 
 std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
                                                  std::string* error, bool validation) {
+    return make_vulkan_device(uuid, error, validation, nullptr);
+}
+
+std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
+                                                 std::string* error, bool validation, VulkanSurface* display) {
     // This version of volk loads instance functions into global variables. Serialize
     // that step and retain the entry points that a device needs after creation.
     static std::mutex loader;
@@ -57,7 +63,12 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instance.pApplicationInfo = &app;
     const char* layer = "VK_LAYER_KHRONOS_validation";
-    const char* debug = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    std::vector<const char*> names;
+    if (display && display->window) {
+        if (!display->create || !display->count || !display->extensions)
+            return reject("Vulkan needs the window surface extensions and creation callback.");
+        names.assign(display->extensions, display->extensions + display->count);
+    }
     VkDebugUtilsMessengerCreateInfoEXT callback{};
     if (validation) {
         callback.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
@@ -69,10 +80,12 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
         callback.pfnUserCallback = report;
         callback.pUserData = d->validation_messages.get();
         instance.pNext = &callback;
-        instance.enabledLayerCount = instance.enabledExtensionCount = 1;
+        instance.enabledLayerCount = 1;
         instance.ppEnabledLayerNames = &layer;
-        instance.ppEnabledExtensionNames = &debug;
+        names.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
+    instance.enabledExtensionCount = static_cast<uint32_t>(names.size());
+    instance.ppEnabledExtensionNames = names.data();
     VkResult r = vkCreateInstance(&instance, nullptr, &d->instance);
     if (r != VK_SUCCESS) return reject("Vulkan could not create the instance.", r);
     volkLoadInstanceOnly(d->instance);
@@ -84,6 +97,17 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
             return reject("The Vulkan validation callback is unavailable.");
         r = vkCreateDebugUtilsMessengerEXT(d->instance, &callback, nullptr, &d->messenger_);
         if (r != VK_SUCCESS) return reject("Vulkan could not start validation.", r);
+    }
+
+    // The renderer takes ownership only after the device and queue are ready.
+    struct PendingSurface {
+        VkInstance instance;
+        VkSurfaceKHR handle = VK_NULL_HANDLE;
+        ~PendingSurface() { if (handle) vkDestroySurfaceKHR(instance, handle, nullptr); }
+    } surface{d->instance};
+    if (display && display->window) {
+        r = display->create(d->instance, display->window, &surface.handle);
+        if (r != VK_SUCCESS) return reject("Vulkan could not create the window surface.", r);
     }
 
     uint32_t n = 0;
@@ -120,9 +144,18 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
         return false;
     };
     if (!supports(host)) return reject("The matched device lacks VK_EXT_external_memory_host.");
-    const char* enabled[] = {host, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-                             VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
-    d->external_fd = supports(enabled[1]) && supports(enabled[2]);
+    std::vector<const char*> enabled{host};
+    d->external_fd = supports(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+                     supports(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    if (d->external_fd) {
+        enabled.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        enabled.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    }
+    if (surface.handle) {
+        if (!supports(VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+            return reject("The matched device lacks VK_KHR_swapchain.");
+        enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
     VkPhysicalDeviceExternalMemoryHostPropertiesEXT alignment{};
     alignment.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
     VkPhysicalDeviceProperties2 props{};
@@ -135,8 +168,19 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, nullptr);
     std::vector<VkQueueFamilyProperties> families(n);
     vkGetPhysicalDeviceQueueFamilyProperties(d->physical, &n, families.data());
-    while (d->family < n && !(families[d->family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++d->family;
-    if (d->family == n) return reject("The matched Vulkan device has no compute queue.");
+    VkQueueFlags required = VK_QUEUE_COMPUTE_BIT;
+    if (display) required |= VK_QUEUE_GRAPHICS_BIT;
+    for (; d->family < n; ++d->family) {
+        if ((families[d->family].queueFlags & required) != required) continue;
+        if (!surface.handle) break;
+        VkBool32 present = VK_FALSE;
+        r = vkGetPhysicalDeviceSurfaceSupportKHR(d->physical, d->family, surface.handle, &present);
+        if (r != VK_SUCCESS) return reject("Vulkan could not query presentation support.", r);
+        if (present) break;
+    }
+    if (d->family == n)
+        return reject(display ? "No Vulkan queue supports all required graphics and compute operations."
+                              : "The matched Vulkan device has no compute queue.");
     const float priority = 1;
     VkDeviceQueueCreateInfo queue{};
     queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -147,14 +191,24 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     create.queueCreateInfoCount = 1;
     create.pQueueCreateInfos = &queue;
-    create.enabledExtensionCount = d->external_fd ? 3 : 1;
-    create.ppEnabledExtensionNames = enabled;
+    create.enabledExtensionCount = static_cast<uint32_t>(enabled.size());
+    create.ppEnabledExtensionNames = enabled.data();
+    VkPhysicalDeviceFeatures features{};
+    if (display) {
+        VkPhysicalDeviceFeatures available{};
+        vkGetPhysicalDeviceFeatures(d->physical, &available);
+        features.independentBlend = available.independentBlend;
+        features.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
+        features.shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats;
+        create.pEnabledFeatures = &features;
+    }
     r = vkCreateDevice(d->physical, &create, nullptr, &d->device);
     if (r != VK_SUCCESS) return reject("Vulkan could not create the matched compute device.", r);
     volkLoadDeviceTable(&d->vk, d->device);
     if (!d->vk.vkGetMemoryHostPointerPropertiesEXT)
         return reject("Vulkan could not load the external memory query.");
     d->vk.vkGetDeviceQueue(d->device, d->family, 0, &d->queue);
+    if (display) display->surface = std::exchange(surface.handle, VK_NULL_HANDLE);
     return d;
 }
 

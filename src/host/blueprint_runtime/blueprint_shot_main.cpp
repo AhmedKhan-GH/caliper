@@ -20,11 +20,6 @@
 
 #include "export_service.h"
 
-#if defined(__APPLE__)
-#include "gfx/metal_backend.h"
-#include "gfx/shaders/generated/programs_metal.h"
-#endif
-
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -217,29 +212,14 @@ int main(int argc, char** argv) {
             runtime->set_instrument_state(
                 session ? &session->values() : &local_values,
                 session ? &session->history() : &local_history);
-#if defined(__APPLE__)
-            if (canvas->native_device() && canvas->native_queue()) {
-                runtime->set_scene_layer([dev = canvas->native_device(), q = canvas->native_queue()](
-                                             std::unique_ptr<caliper_gfx::Backend>* owned,
-                                             caliper_gfx::Backend** gfx,
-                                             const caliper_gfx::ProgramDesc** programs,
-                                             std::string* err) {
-                    *owned = caliper_gfx::make_metal_backend(dev, q);
-                    if (!*owned) {
-                        if (err) *err = "no Metal backend";
-                        return false;
-                    }
-                    *gfx = owned->get();
-                    *programs = caliper_gfx::shaders::kMetalPrograms;
-                    return true;
-                });
-            }
-#endif
+            if (auto layer = canvas->scene_layer()) runtime->set_scene_layer(std::move(layer));
             runtime->set_blueprint(parsed.blueprint);
             runtime->tabs() = tabs;
         });
-        if (!canvas->render(frames, [&](const ImRect& area) { runtime->draw(area, canvas->look()); }, &rgba, &why))
+        if (!canvas->render(frames, [&](const ImRect& area) { runtime->draw(area, canvas->look()); }, &rgba, &why)) {
+            canvas->with_context([&] { runtime.reset(); });
             return fail(why);
+        }
         for (const auto& p : parsed.blueprint.panels)
             if (const PreparedPanel* pp = runtime->prepared(p.id)) {
                 for (const auto& b : pp->bounds) bounds.push_back(p.id + ": " + b);

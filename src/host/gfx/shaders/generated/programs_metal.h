@@ -11,6 +11,7 @@
 #include "gfx/shaders/generated/colormap_texture_msl.h"
 #include "gfx/shaders/generated/fill_texture_msl.h"
 #include "gfx/shaders/generated/key_mask_msl.h"
+#include "gfx/shaders/generated/region_mask_msl.h"
 
 namespace caliper_gfx::shaders {
 
@@ -23,6 +24,8 @@ inline constexpr ProgramDesc kMetalPrograms[kProgramCount] = {
      kProgramDescriptions[2].bindings, kProgramDescriptions[2].binding_count, nullptr, kFillTextureMsl, nullptr, 0, false},
     {"key_mask", kProgramDescriptions[3].entries, kProgramDescriptions[3].entry_count,
      kProgramDescriptions[3].bindings, kProgramDescriptions[3].binding_count, nullptr, kKeyMaskMsl, nullptr, 0, false},
+    {"region_mask", kProgramDescriptions[4].entries, kProgramDescriptions[4].entry_count,
+     kProgramDescriptions[4].bindings, kProgramDescriptions[4].binding_count, nullptr, kRegionMaskMsl, nullptr, 0, false},
 };
 
 }  // namespace caliper_gfx::shaders

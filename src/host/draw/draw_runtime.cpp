@@ -6,6 +6,9 @@
 // the frame-budget warning and the removal of a hung program.
 #include "draw/draw_runtime.h"
 #include "draw/draw_runtime_impl.h"
+#if defined(__linux__)
+#include "gfx/shaders/generated/programs_vulkan.h"
+#endif
 
 #include <caliper_builder/programs/sandbox.h>
 
@@ -447,7 +450,7 @@ void put_u32(std::uint8_t* at, std::uint32_t v) { std::memcpy(at, &v, 4); }
 std::uint32_t step_u32(std::int64_t s) { return s < 0 ? 0u : s > 0xffffffffll ? 0xffffffffu : std::uint32_t(s); }
 
 // One binding of a pass: what the prelude, the header or the piece names at (group, binding).
-enum class Object { view, selection, key_mask, linear, nearest, colormaps, params, counts, slot, buffer, target, pick_uniform, pick_polygon, pick_keys, none };
+enum class Object { view, selection, key_mask, linear, nearest, colormaps, params, counts, slot, buffer, target, pick_uniform, pick_polygon, pick_keys, region_keys, none };
 
 }  // namespace
 
@@ -501,7 +504,7 @@ void release_objects(DrawRuntime::Impl& m) {
     for (auto& t : m.targets)
         if (t.tex) g.release(t.tex);
     m.targets.clear();
-    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts, &m.empty_key_mask, &m.pick_uniform, &m.pick_polygon, &m.pick_keys})
+    for (gfx::Buffer* b : {&m.view, &m.selection, &m.params, &m.counts, &m.empty_key_mask, &m.pick_uniform, &m.pick_polygon, &m.pick_keys, &m.region_keys})
         if (*b) {
             g.release(*b);
             *b = {};
@@ -511,6 +514,8 @@ void release_objects(DrawRuntime::Impl& m) {
     m.pick_key_values.clear();
     m.pick_secondary_keys.clear();
     m.region_pass.reset();
+    m.region_mask_pass.reset();
+    m.region_key_bytes = 0;
     if (m.linear) g.release(m.linear);
     if (m.nearest) g.release(m.nearest);
     if (m.colormaps) g.release(m.colormaps);
@@ -698,7 +703,8 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
             case cp::kBindingSelection: *type = gfx::BindingType::Storage; return Object::selection;
             case cp::kBindingKeyMask:
                 if (!m.uses_key_mask) return Object::none;
-                *type = p.entry == "caliper_pick_region" ? gfx::BindingType::StorageReadWrite : gfx::BindingType::Storage;
+                *type = p.entry == "caliper_pick_region" || p.entry == "caliper_region_mask"
+                        ? gfx::BindingType::StorageReadWrite : gfx::BindingType::Storage;
                 return Object::key_mask;
             case cp::kBindingLinear: *type = gfx::BindingType::Sampler; return Object::linear;
             case cp::kBindingNearest: *type = gfx::BindingType::Sampler; return Object::nearest;
@@ -714,6 +720,13 @@ Object object_at(const DrawRuntime::Impl& m, const cs::DrawPass& p, std::uint32_
         if (binding == 0) { *type = gfx::BindingType::Uniform; return Object::pick_uniform; }
         if (binding == 1) { *type = gfx::BindingType::Storage; return Object::pick_polygon; }
         if (binding == 2) { *type = gfx::BindingType::Storage; return Object::pick_keys; }
+        if (binding == 3 && m.region_mask_pass) {
+            const auto& passes = m.piece.draw->passes;
+            if (&p == &passes[*m.region_pass]) *type = gfx::BindingType::StorageReadWrite;
+            else if (&p == &passes[*m.region_mask_pass]) *type = gfx::BindingType::Storage;
+            else return Object::none;
+            return Object::region_keys;
+        }
     }
     if (group == cp::kGroupInputs) {
         if (binding == 0) {
@@ -754,6 +767,7 @@ std::uint32_t storage_size(const DrawRuntime::Impl& m, Object o, std::size_t ind
         case Object::selection: return cp::kSelectedBytes;
         case Object::key_mask: return 16;
         case Object::pick_polygon: return 8;
+        case Object::region_keys:
         case Object::pick_keys: return 4;
         case Object::slot: return m.slots[index].texture ? 0u : m.slots[index].layout.stride;
         case Object::buffer: return m.buffers[index].stride;
@@ -796,10 +810,9 @@ std::string merge_msl(const std::vector<std::string>& texts) {
 #endif
 
 
-// Compiles one composed pass with caliper-wgsl and its bounds checks, checks its reflection
-// (Check Order 6 and 7), and fills the pass's MSL, entries and bindings with the stages and
-// the Metal indices that the compiler gave. Each reflected binding must be one that the
-// header declares, with the header's type.
+// Compiles one composed pass with caliper-wgsl and its bounds checks, then checks its reflection
+// (Check Order 6 and 7). Each reflected binding must match the pass header. Vulkan gets one
+// SPIR-V module per entry. Metal gets one merged MSL source.
 Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c, DrawRuntime::Impl::PassSlot* out) {
     const std::string where = pass_where(k);
     const cs::DrawPass& p = m.piece.draw->passes[k];
@@ -866,9 +879,14 @@ Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c,
         reflection.bindings.push_back(r);
         raw.push_back(b);
     }
-    if (m.region_pass && k == *m.region_pass)
-        for (auto& binding : reflection.bindings)
-            if (binding.group == 0 && binding.binding == cp::kBindingKeyMask) binding.write = false;
+    if (m.region_pass && k == *m.region_pass) {
+        for (auto& binding : reflection.bindings) {
+            const bool host_output = m.region_mask_pass
+                ? binding.group == 3 && binding.binding == 3 && binding.name == "caliper_region_keys"
+                : binding.group == 0 && binding.binding == cp::kBindingKeyMask;
+            if (host_output) binding.write = false;
+        }
+    }
     if (Verdict v = cp::check_piece_reflection(m.piece, cp::Half::draw, k, reflection); !v.ok()) return v;
 
     for (std::size_t i = 0; i < raw.size(); ++i) {
@@ -904,21 +922,36 @@ Verdict compile_pass(DrawRuntime::Impl& m, std::size_t k, const cp::Composed& c,
         entries.emplace_back(p.vertex ? *p.vertex : "caliper_fullscreen", CALIPER_WGSL_STAGE_VERTEX);
         entries.emplace_back(p.fragment, CALIPER_WGSL_STAGE_FRAGMENT);
     }
+    const bool vulkan = std::strcmp(m.gfx->caps().backend, "vulkan") == 0;
+    const auto translate = vulkan ? caliper_wgsl_translate_spirv : caliper_wgsl_translate_msl;
     std::vector<std::string> texts;
     for (const auto& [name, stage] : entries) {
-        caliper_wgsl_buffer text{};
-        if (caliper_wgsl_translate_msl(module, name.c_str(), stage, &text, &error) != CALIPER_WGSL_OK) {
+        caliper_wgsl_buffer code{};
+        if (translate(module, name.c_str(), stage, &code, &error) != CALIPER_WGSL_OK) {
             Verdict v = refusal(cp::kProgramCompileFailed,
-                                "Draw pass " + std::to_string(k) + " does not translate to MSL at " + name + ": " +
+                                "Draw pass " + std::to_string(k) + " does not translate to " +
+                                    (vulkan ? "SPIR-V" : "MSL") + " at " + name + ": " +
                                     (error.message ? error.message : "the translation failed"),
                                 where);
             caliper_wgsl_error_free(&error);
             return v;
         }
-        texts.emplace_back(reinterpret_cast<const char*>(text.data), text.size);
-        caliper_wgsl_buffer_free(&text);
-        out->names.push_back(name);
         gfx::EntryDesc e;
+        if (vulkan) {
+            if (!code.data || code.size == 0 || code.size > UINT32_MAX || code.size % sizeof(std::uint32_t)) {
+                caliper_wgsl_buffer_free(&code);
+                return refusal(cp::kProgramCompileFailed,
+                               "Draw pass " + std::to_string(k) + " has invalid SPIR-V bytes at " + name + ".", where);
+            }
+            auto& words = out->spirv.emplace_back(code.size / sizeof(std::uint32_t));
+            std::memcpy(words.data(), code.data, code.size);
+            e.spirv = words.data();
+            e.spirv_bytes = std::uint32_t(code.size);
+        } else {
+            texts.emplace_back(reinterpret_cast<const char*>(code.data), code.size);
+        }
+        caliper_wgsl_buffer_free(&code);
+        out->names.push_back(name);
         e.stage = stage == CALIPER_WGSL_STAGE_VERTEX ? gfx::kStageVertex
                   : stage == CALIPER_WGSL_STAGE_FRAGMENT ? gfx::kStageFragment
                                                          : gfx::kStageCompute;
@@ -1061,6 +1094,7 @@ bool rebuild_groups(DrawRuntime::Impl& m) {
                     case Object::pick_uniform: e.buffer = m.pick_uniform; break;
                     case Object::pick_polygon: e.buffer = m.pick_polygon; break;
                     case Object::pick_keys: e.buffer = m.pick_keys; break;
+                    case Object::region_keys: e.buffer = m.region_keys; break;
                     case Object::linear: e.sampler = m.linear; break;
                     case Object::nearest: e.sampler = m.nearest; break;
                     case Object::colormaps: e.texture = m.bound_colormaps; break;
@@ -1368,12 +1402,36 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
         cs::DrawPass region;
         region.kind = cs::PassKind::compute;
         region.entry = "caliper_pick_region";
+#if defined(__linux__)
+        // Naga 30 cannot emit a checked indexed atomic in SPIR-V. On Vulkan the composed pass
+        // reads the piece's inputs with checked access and writes one key per item. The
+        // built-in region_mask pass then sets the selection bits.
+        if (std::strcmp(m.gfx->caps().backend, "vulkan") == 0) {
+            region.entry = "caliper_pick_region_keys";
+            m.piece.draw->passes.push_back(region);
+            m.region_mask_pass = m.piece.draw->passes.size();
+            region.entry = "caliper_region_mask";
+        }
+#endif
         m.piece.draw->passes.push_back(region);
     }
     m.passes.resize(m.piece.draw->passes.size());
     for (std::size_t k = 0; k < m.passes.size(); ++k) {
         Impl::PassSlot& s = m.passes[k];
         s.label = instance.program + " " + pass_where(k);
+#if defined(__linux__)
+        if (m.region_mask_pass && *m.region_mask_pass == k) {
+            const auto& desc = gfx::shaders::kVulkanPrograms[std::size_t(gfx::shaders::ProgramId::region_mask)];
+            s.names.emplace_back(desc.entries[0].name);
+            s.bindings.assign(desc.bindings, desc.bindings + desc.binding_count);
+            s.program = m.gfx->create_program(desc);
+            if (!s.program)
+                return refuse(refusal(cp::kProgramLayerRefused,
+                                      "The graphics layer refused the region mask program: " + m.gfx->last_error(),
+                                      pass_where(k)));
+            continue;
+        }
+#endif
         const cp::Composed composed = cp::compose_draw(m.piece, resolved, k, m.region_pass && k == *m.region_pass);
         if (!composed.verdict.ok()) return refuse(composed.verdict);
         s.wgsl = composed.text;
@@ -1411,6 +1469,14 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
             return refuse(refusal(cp::kProgramLayerRefused, "The graphics layer refused the empty key mask: " +
                                                                g.last_error()));
         m.bound_key_mask = m.empty_key_mask;
+        if (m.region_mask_pass) {
+            // The bind groups need a buffer before the first selection sizes it.
+            m.region_key_bytes = sizeof(std::uint32_t);
+            m.region_keys = g.create_buffer({m.region_key_bytes, gfx::kStorage, false, "region keys"});
+            if (!m.region_keys)
+                return refuse(refusal(cp::kProgramLayerRefused, "The graphics layer refused the region keys: " +
+                                                                   g.last_error()));
+        }
         m.pick_uniform = make_buffer(g, sizeof(Impl::PickUniform), gfx::kUniform | gfx::kCopyDst, "pick uniform");
         m.pick_polygon = make_buffer(g, 2048 * 8, gfx::kStorage | gfx::kCopyDst, "pick polygon");
         m.pick_keys = make_buffer(g, 16, gfx::kStorage | gfx::kCopyDst, "pick keys");
@@ -2208,6 +2274,24 @@ bool DrawRuntime::encode_region(gfx::Frame* frame, std::uint32_t kind, const std
     for (const auto& slot : m.slots)
         if (slot.id == m.piece.draw->pick->resource) count = slot.count;
     if (!count) return false;
+    const std::uint64_t bytes = std::uint64_t(count) * sizeof(std::uint32_t);
+    if (m.region_mask_pass && m.region_key_bytes != bytes) {
+        // The mask pass reads arrayLength(region_keys), thus the buffer holds exactly the keys of
+        // this selection and never the keys of an older, larger one. Like the other pick objects,
+        // the keys are not part of the piece's draw memory.
+        const auto keys = m.gfx->create_buffer({bytes, gfx::kStorage, false, "region keys"});
+        if (!keys) {
+            stop(m, cp::kProgramLayerRefused,
+                 "Stopped " + m.instance.program + ": the graphics layer refused the region keys: " +
+                     m.gfx->last_error(),
+                 int(*m.region_pass));
+            return false;
+        }
+        m.gfx->release(m.region_keys);
+        m.region_keys = keys;
+        m.region_key_bytes = bytes;
+        m.groups_dirty = true;
+    }
     auto& pass = m.passes[*m.region_pass];
     if (!pass.pipelines[0] || (m.groups_dirty && !rebuild_groups(m))) return false;
     const auto x = std::min(256u, (count + 63u) / 64u);
@@ -2217,6 +2301,10 @@ bool DrawRuntime::encode_region(gfx::Frame* frame, std::uint32_t kind, const std
     if (!m.gfx->write_buffer(m.pick_uniform, 0, &m.pick_values, sizeof(m.pick_values))) return false;
     if (!polygon.empty() && !m.gfx->write_buffer(m.pick_polygon, 0, polygon.data(), polygon.size() * 8)) return false;
     frame->dispatch(pass.pipelines[0], {pass.groups.data(), pass.groups.size()}, {}, x, y, 1);
+    if (m.region_mask_pass) {
+        const auto& mask = m.passes[*m.region_mask_pass];
+        frame->dispatch(mask.pipelines[0], {mask.groups.data(), mask.groups.size()}, {}, x, y, 1);
+    }
     return true;
 }
 

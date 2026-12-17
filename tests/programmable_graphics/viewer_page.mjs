@@ -1,5 +1,5 @@
 // Browser verifier for viewer_driver.py. The app serves the instrument page in Chromium.
-// In programs mode, verify the scene programs' draw state and sample ten rendered frames.
+// In programs mode, verify the scene programs' draw state and compare the drawn panels with their backgrounds.
 // In not-open mode, read the banner and the state of every panel.
 // In session mode, read both states in the same tab. The driver sends the link
 // and then the instrument change signal on standard input.
@@ -36,7 +36,7 @@ export function installPanelPixelProbe({ rectKey, tolerance }) {
     lastFrame = window.caliperBlueprint.debugState().page.frames;
     sample = (canvas, panels) => {
       const result = read(canvas, panels);
-      if (--count === 0) {
+      if (count === undefined || --count === 0) {
         sample = null;
         resolve(result);
       }
@@ -75,8 +75,33 @@ export function installPanelPixelProbe({ rectKey, tolerance }) {
         return counts;
       });
     },
-    afterDraw: (read) => nextFrames(1, read),
+    afterDraw: (read) => nextFrames(undefined, read),
   };
+}
+
+// Record the adapter that creates the page module's WebGPU device.
+function installAdapterProbe() {
+  if (!globalThis.GPUAdapter) return;
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    const device = await requestDevice.apply(this, args);
+    const { vendor, architecture, device: id, description, isFallbackAdapter } = this.info;
+    window.__viewerAdapter = { vendor, architecture, device: id, description, isFallbackAdapter };
+    return device;
+  };
+}
+
+async function readLinuxAdapter(page, project) {
+  const adapter = await page.evaluate(() => window.__viewerAdapter ?? null);
+  const hardware = project === 'webgpu';
+  const matches = hardware
+    ? adapter?.vendor === 'nvidia' && adapter.isFallbackAdapter === false
+    : adapter?.isFallbackAdapter === true && /swiftshader/i.test(adapter.architecture);
+  if (!matches) {
+    const expected = hardware ? 'a hardware NVIDIA adapter' : 'the SwiftShader adapter';
+    throw new Error(`Expected ${expected}, got ${JSON.stringify(adapter)}`);
+  }
+  return adapter;
 }
 
 async function readPrograms(page, out) {
@@ -85,10 +110,13 @@ async function readPrograms(page, out) {
     return programs.length >= 2 && programs.every((p) => (p.draw?.state === 'running' && p.frames >= 1) ||
       p.draw?.state === 'stopped' || p.draw?.state === 'refused' || p.state === 'refused');
   }, null, { timeout: 0 });
-  out.counts = await page.evaluate(() => window.__panelPixels.measure(10, ['digits', 'matrix']));
   out.programs = await page.evaluate(() => window.caliperBlueprint.debugState().page.programs.map((p) => ({
     id: p.id, panel: p.panel, state: p.state, module: p.draw?.state, code: p.code, frames: p.frames,
   })));
+  // A refused or stopped program ends the wait. The driver reports its state without another draw.
+  if (out.programs.every((p) => p.module === 'running')) {
+    out.counts = await page.evaluate(() => window.__panelPixels.measure(undefined, ['digits', 'matrix']));
+  }
 }
 
 async function readNotOpen(page, out) {
@@ -159,10 +187,14 @@ async function main() {
   const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
   const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
   const session = process.argv.includes('--session');
+  const linux = process.platform === 'linux';
   const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
   const flags = {
-    webgpu: ['--enable-unsafe-webgpu', '--use-angle=metal'],
-    swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader'],
+    webgpu: linux
+      ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=vulkan', '--disable-vulkan-surface']
+      : ['--enable-unsafe-webgpu', '--use-angle=metal'],
+    swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader',
+      ...(linux ? ['--use-webgpu-adapter=swiftshader'] : [])],
   }[project];
   const input = arg('url') ? null : createInterface({ input: process.stdin, crlfDelay: Infinity });
   const messages = input?.[Symbol.asyncIterator]();
@@ -182,6 +214,7 @@ async function main() {
     page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
+    if (linux && mode !== 'not-open') await page.addInitScript(installAdapterProbe);
     const stopped = waitForStoppedPage(page);
     const verify = (operation) => Promise.race([operation, stopped]);
     const response = await verify(page.goto(url, { timeout: 0 }));
@@ -190,13 +223,14 @@ async function main() {
       await verify(readNotOpen(page, out));
     } else {
       await verify(readPrograms(page, out));
-      if (verifySession) out.session = await verifySession(instrument, true);
+      if (linux) out.adapter = await verify(readLinuxAdapter(page, project));
+      if (verifySession) out.session = await verify(verifySession(instrument, true));
       if (mode === 'session') {
         emit({ ...out, console: lines.slice(-20) });
         result = { project, mode: 'not-open' };
         if ((await verify(messages.next())).value !== 'not-open') return;
         await verify(readNotOpen(page, result));
-        result.session = await verifySession(instrument, false);
+        result.session = await verify(verifySession(instrument, false));
         if (result.session.snapshots <= out.session.snapshots) {
           throw new Error('The open browser session did not read another snapshot');
         }
