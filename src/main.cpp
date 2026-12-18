@@ -3690,7 +3690,7 @@ private:
 #ifdef __APPLE__
         if (live_.attached() && !live_url_.empty()) {
             if (auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(live_.core()))) {
-                in.net_pending = net->pending();
+                in.net_attachment = net->attachment_state();
                 in.net_problem = net->problem();
             }
         }

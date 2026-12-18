@@ -387,7 +387,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     // 1. Gather live stream attachment, controls, step, and view statuses.
     bool attached = in.attached;
     bool producer_alive = in.producer_alive;
-    bool live_pending = in.live_pending;
+    bool pending_attachment = in.live_pending;
     std::string live_session = in.live_session;
     std::string run_state = in.live_run_state;
     bool has_step = in.live_step.has_value();
@@ -400,7 +400,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         attached = in.live->attached();
         const auto& st = in.live->status();
         producer_alive = attached && st.alive;
-        live_pending = attached && st.pending;
+        pending_attachment = attached && st.pending;
         live_session = attached ? st.session : std::string();
         core = attached ? in.live->core() : nullptr;
         reported_views = st.updates > 0 || st.views > 0;
@@ -419,14 +419,18 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         }
     }
 
-    const bool pending_attachment = live_pending || in.net_pending;
+    using NetAttachment = caliper_live::NetSource::AttachmentState;
+    if (in.net_attachment) {
+        pending_attachment = *in.net_attachment == NetAttachment::pending;
+        producer_alive = attached && *in.net_attachment == NetAttachment::attached;
+    }
     // Transport liveness can precede the first network producer attachment.
     if (is_network && pending_attachment) producer_alive = false;
     if ((run_state.empty() || run_state == "none") && attached) {
-        if (producer_alive && !live_pending && reported_views) {
+        if (producer_alive && !pending_attachment && reported_views) {
             run_state = "running";
         } else if (in.live && !is_network) {
-            if (live_pending) run_state = "starting";
+            if (pending_attachment) run_state = "starting";
             else if (!producer_alive) run_state = "finished";
         }
     }
@@ -733,21 +737,21 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             : in.managed_run_error);
         if (!producer_alive || current_producer) run_state = eff_managed_state;
     }
-    const std::string lower_problem = to_lower_ascii(in.net_problem);
-    const bool problem_mentions_reconnect = lower_problem.find("reconnect") != std::string::npos;
+    const bool source_reconnecting = in.net_attachment == NetAttachment::reconnecting;
     const bool explicit_terminal = is_ended_run_state(run_state);
     const bool initial_remote_connect = is_remote_stream && attached && pending_attachment &&
         !saw_producer_alive_in_session_ && !explicit_terminal;
     const bool initial_launch_in_progress = initial_remote_connect ||
-        (!saw_producer_alive_in_session_ && !problem_mentions_reconnect &&
+        (!saw_producer_alive_in_session_ && !source_reconnecting &&
          ((!is_remote_stream && app_launch_inflight) || managed_starting ||
           (launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended())));
     const bool net_reconnecting =
-        is_network && attached && !producer_alive && !managed_ended && !explicit_terminal &&
-        !initial_launch_in_progress && (problem_mentions_reconnect || pending_attachment);
+        is_network && attached && !producer_alive &&
+        (source_reconnecting ||
+         (pending_attachment && !managed_ended && !explicit_terminal && !initial_launch_in_progress));
     // Infer a terminal state only after the network retry route has been checked.
     if (is_network && attached && !producer_alive && !pending_attachment && !net_reconnecting &&
-        (saw_producer_alive_in_session_ || !in.net_problem.empty()) &&
+        (in.net_attachment == NetAttachment::ended || saw_producer_alive_in_session_) &&
         (run_state.empty() || run_state == "none")) {
         run_state = "finished";
     }
@@ -763,7 +767,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
            (attached && pending_attachment && !producer_alive))));
 
     HeartbeatInput hb;
-    hb.run_state = run_state.empty() ? std::string("none") : run_state;
+    // A control report describes training. A retry describes the connection that carried it.
+    hb.run_state = (net_reconnecting || run_state.empty()) ? std::string("none") : run_state;
     hb.attached = attached;
     hb.producer_alive = producer_alive;
     hb.has_step = has_step;
@@ -774,17 +779,16 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     heartbeat_snap_ = heartbeat_.update(hb);
 
     const bool conn_ended =
-        !launch_active && !net_reconnecting &&
+        !producer_alive && !launch_active && !net_reconnecting &&
         (managed_ended || (is_network && explicit_terminal) ||
-         (attached && !producer_alive && !pending_attachment));
-    const bool connection_alive = producer_alive && !(is_network && explicit_terminal);
+         (attached && !pending_attachment));
     ConnectionInput ci;
     if (!is_remote_stream && in.device) {
         ci = connection_from_host_device(*in.device,
                                          attached,
                                          is_network,
                                          is_local_managed,
-                                         connection_alive,
+                                         producer_alive,
                                          pending_attachment,
                                          conn_ended,
                                          in.net_problem,
@@ -799,7 +803,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         ci.attached = attached;
         ci.is_network_stream = is_network;
         ci.is_local_managed_run = is_local_managed;
-        ci.producer_alive = connection_alive;
+        ci.producer_alive = producer_alive;
         ci.pending = pending_attachment;
         ci.ended = conn_ended;
         ci.starting = launch_active;

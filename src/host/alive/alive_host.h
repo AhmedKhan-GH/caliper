@@ -25,6 +25,7 @@
 #include "alive/view_header_format.h"
 #include "device_query.h"
 #include "live/live_controls.h"
+#include "live/live_net_source.h"
 
 #include <caliper_builder/session/program_host.h>
 
@@ -80,7 +81,7 @@ struct AliveHostFrameInput {
     // Live stream attachment (when non-null, stream state and views are read from it).
     const caliper_live::Attachment* live = nullptr;
     std::string live_url;
-    bool net_pending = false;
+    std::optional<caliper_live::NetSource::AttachmentState> net_attachment;
     std::string net_problem;
 
     // Optional fallback live stream inputs used when live == nullptr (headless unit tests).

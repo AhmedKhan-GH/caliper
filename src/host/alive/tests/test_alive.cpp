@@ -43,6 +43,7 @@ extern char** environ;
 
 namespace fs = std::filesystem;
 using namespace caliper_alive;
+using NetAttachment = caliper_live::NetSource::AttachmentState;
 
 namespace {
 
@@ -3074,7 +3075,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     ssh_remote.live_url = "ws://127.0.0.1:8765/v3/stream?token=secret1";
     ssh_remote.live_session = "ssh-remote-sess-1";
     ssh_remote.attached = true;
-    ssh_remote.net_pending = true;
+    ssh_remote.net_attachment = NetAttachment::pending;
     ssh_remote.producer_alive = false;
     ssh_remote.program_statuses = in.program_statuses;
     host.sync(ssh_remote);
@@ -3089,7 +3090,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
 
     ssh_remote.steady_now_ns = 21 * kNsPerSec;
     ssh_remote.wall_now_ns += 1 * kNsPerSec;
-    ssh_remote.net_pending = false;
+    ssh_remote.net_attachment = NetAttachment::attached;
     ssh_remote.producer_alive = true;
     ssh_remote.live_run_state = "running";
     ssh_remote.live_step = 5;
@@ -3129,7 +3130,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.steady_now_ns = 23 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
     remote.producer_alive = false;
-    remote.net_pending = true;
+    remote.net_attachment = NetAttachment::reconnecting;
     remote.net_problem = "reconnecting to server";
     host.sync(remote);
 
@@ -3142,7 +3143,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.steady_now_ns = 24 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
     remote.producer_alive = true;
-    remote.net_pending = false;
+    remote.net_attachment = NetAttachment::attached;
     remote.net_problem.clear();
     remote.live_step = std::nullopt;
     remote.live_views.clear();
@@ -3278,7 +3279,7 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
     in.attached = true;
     in.producer_alive = true;
     in.live_pending = true;
-    in.net_pending = true;
+    in.net_attachment = NetAttachment::pending;
     in.live_session = "external";
     in.net_problem = "the server holds no live session yet";
     host.sync(in);
@@ -3288,7 +3289,8 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
 
     SUBCASE("A terminal failure ends the initial wait") {
         in.producer_alive = false;
-        in.live_pending = in.net_pending = false;
+        in.live_pending = false;
+        in.net_attachment = NetAttachment::ended;
         in.net_problem = "the stream connection failed";
         host.sync(in);
         CHECK(host.heartbeat().run_state == "finished");
@@ -3296,7 +3298,8 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
         CHECK_FALSE(host.launch_log().has_launch());
     }
     SUBCASE("The first view attaches and a lost connection can retry") {
-        in.live_pending = in.net_pending = false;
+        in.live_pending = false;
+        in.net_attachment = NetAttachment::attached;
         in.net_problem.clear();
         in.live_views = {ObservedLiveView{"loss", 7, 9, 0, std::nullopt}};
         host.sync(in);
@@ -3305,6 +3308,7 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
         CHECK(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
 
         in.producer_alive = false;
+        in.net_attachment = NetAttachment::reconnecting;
         in.net_problem = "disconnected; reconnecting";
         in.live_views.clear();
         host.sync(in);
@@ -3312,7 +3316,16 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
         CHECK(host.connection().state == ConnectionRouteState::reconnecting);
         CHECK(host.connection().tooltip == "Reconnecting to example.test:8765");
 
+        // The new hub can answer with no sessions before admitting another producer.
+        in.net_problem = "the server holds no live session yet";
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "disconnected");
+        CHECK(host.connection().state == ConnectionRouteState::reconnecting);
+        CHECK(host.connection().tooltip == "Reconnecting to example.test:8765");
+
         in.producer_alive = true;
+        in.net_attachment = NetAttachment::attached;
+        in.live_session = "replacement";
         in.net_problem.clear();
         host.sync(in);
         CHECK(host.heartbeat().run_state == "idle");
@@ -3326,6 +3339,7 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
         CHECK(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
 
         in.producer_alive = false;
+        in.net_attachment = NetAttachment::ended;
         in.live_views.clear();
         SUBCASE("The source closes without a retry") {
             in.net_problem = "the server closed the connection";
@@ -3338,6 +3352,39 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
         CHECK(host.heartbeat().run_state == "finished");
         CHECK(host.connection().state == ConnectionRouteState::ended);
         CHECK_FALSE(host.launch_log().has_launch());
+    }
+    SUBCASE("A finished managed model keeps its live connection until exit") {
+        caliper_host::DeviceInfo device;
+        device.kind = CALIPER_DEV_METAL;
+        device.name = "Apple M4 Max";
+        in.device = &device;
+        in.live_url = "ws://127.0.0.1:8765/v3/stream";
+        in.live_session = "managed-session";
+        in.managed_run_id = in.attached_managed_run_id = "child";
+        in.managed_run_state = in.live_run_state = "running";
+        in.live_pending = false;
+        in.net_attachment = NetAttachment::attached;
+        in.net_problem.clear();
+        in.live_step = 9;
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "running");
+        CHECK(host.connection().state == ConnectionRouteState::local);
+
+        in.live_step = 10;
+        host.sync(in);
+        REQUIRE(host.launch_log().first_step_arrived());
+        in.managed_run_state = in.live_run_state = "finished";
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "finished");
+        CHECK(host.heartbeat().step == 10);
+        CHECK(host.connection().state == ConnectionRouteState::local);
+
+        in.producer_alive = false;
+        in.net_attachment = NetAttachment::ended;
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "finished");
+        CHECK(host.heartbeat().step == 10);
+        CHECK(host.connection().state == ConnectionRouteState::ended);
     }
 }
 

@@ -747,6 +747,13 @@ public:
         return !ever_attached_ && !failed_;
     }
 
+    AttachmentState attachment_state() const override {
+        std::lock_guard<std::mutex> g(mu_);
+        if (failed_ || ended_) return AttachmentState::ended;
+        if (attached_) return AttachmentState::attached;
+        return ever_attached_ ? AttachmentState::reconnecting : AttachmentState::pending;
+    }
+
     std::string problem() const override {
         std::lock_guard<std::mutex> g(mu_);
         return problem_;
