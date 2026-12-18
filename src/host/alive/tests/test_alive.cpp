@@ -3222,6 +3222,55 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     fs::remove_all(tmp, ec);
 }
 
+TEST_CASE("AliveHost: external local attachment leaves the next managed launch independent") {
+    AliveHost host;
+    AliveHostFrameInput in;
+    in.attached = true;
+    in.live_pending = true;
+    in.live_session = "local-script";
+    host.sync(in);
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK_FALSE(host.launch_log().has_launch());
+
+    in.live_pending = false;
+    in.producer_alive = true;
+    in.live_views = {ObservedLiveView{"loss", 1, 9, 0, std::nullopt}};
+    host.sync(in);
+    CHECK(host.connection().state == ConnectionRouteState::local);
+    CHECK(host.heartbeat().step == 9);
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+
+    in.attached = false;
+    in.producer_alive = false;
+    in.live_session.clear();
+    in.live_views.clear();
+    host.sync(in);
+    CHECK(host.connection().state == ConnectionRouteState::disconnected);
+    CHECK_FALSE(host.launch_log().has_launch());
+
+    in.app_launch_inflight = true;
+    host.sync(in);
+    REQUIRE(host.launch_log().should_show_content_bar());
+    in.app_launch_inflight = false;
+    in.app_launch_owns_managed_run = true;
+    in.managed_run_id = "managed-child";
+    in.managed_run_state = "running";
+    in.attached_managed_run_id = in.managed_run_id;
+    in.attached = true;
+    in.producer_alive = true;
+    in.live_session = "managed-session";
+    in.live_step = 9;
+    host.sync(in);
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().should_show_content_bar());
+
+    in.live_step = 10;
+    host.sync(in);
+    CHECK(host.launch_log().first_step_arrived());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+}
+
 TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and workspace switch") {
     AliveHost& host = alive_host();
     host.reset();

@@ -643,10 +643,6 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             last_sparkline_updates_ = 0;
             last_sparkline_count_ = 0;
         }
-        if (!is_remote_stream && !settled_without_child && !launch_log_.has_launch() &&
-            !has_step && (live_pending || in.net_pending)) {
-            launch_log_.note_launch_started(steady_now, backend_label);
-        }
     } else if (!attached) {
         last_live_session_.clear();
         launch_control_baseline_.reset();
