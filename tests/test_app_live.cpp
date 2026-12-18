@@ -503,10 +503,29 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
                       app_env(env, t, script, t.str(""))));
     REQUIRE(has_metal(app));
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
-    REQUIRE_MESSAGE(app_says(app, "[ui] page live"), app.text);
+    constexpr char attached_prefix[] = "[live] attached: ";
+    const auto unexpected_attach = [&] {
+        const auto first_event = app.text.find(attached_prefix);
+        return app.text.find("[live] attach failed:") != std::string::npos ||
+               (first_event != std::string::npos &&
+                app.text.find(attached_prefix, first_event + sizeof attached_prefix - 1) != std::string::npos);
+    };
+    const auto wait_for_step = [&](auto ready) {
+        const bool reached = eventually(app, [&] { return unexpected_attach() || ready(); });
+        REQUIRE_MESSAGE(!unexpected_attach(), "Unexpected live attachment or refusal\n" << app.text);
+        REQUIRE_MESSAGE(script_stop(app).empty(), app.text);
+        return reached;
+    };
+    REQUIRE_MESSAGE(wait_for_step([&] { return app.text.find("[ui] page live\n") != std::string::npos; }), app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
     const auto token = start_token(app);
-    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn.entropy") == 1; }));
+    // The attach log can still show the endpoint and pid zero. The catalog identifies the producer.
+    const std::string first_session = "attention-" + std::to_string(first.pid);
+    REQUIRE_MESSAGE(wait_for_step([&] {
+        const auto live = live_entries(port, token);
+        const auto entry = live.find("live:attn.entropy");
+        return entry != live.end() && entry->second["origin"].value("session", std::string()) == first_session;
+    }), app.text);
     // The first Home visit starts instrument.list. Hold that scan until the
     // Detach button release takes effect and cancels the queued URL.
     {
@@ -514,34 +533,33 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
         caliper_workspace::WorkspaceLock edit(t.str("ws"), ec);
         REQUIRE_MESSAGE(!ec, ec.message());
         REQUIRE(std::ofstream(t.str("held")).good());
-        script_touches(app, t.str("detached"));
+        REQUIRE_MESSAGE(wait_for_step([&] { return fs::exists(t.str("detached")); }),
+                        "The app exited before the Detach marker\n" << app.text);
     }
-    const std::string second_attach = "[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")";
-    const auto second_attached = [&] { return app.text.find(second_attach) != std::string::npos; };
     // A surviving request can open Live before the script confirms Landing.
-    const bool finished = eventually(app, [&] {
-        return second_attached() || app.text.find("[ui] done\n") != std::string::npos;
-    });
-    REQUIRE_MESSAGE(!second_attached(), "The pending stream attached after Detach\n" << app.text);
-    REQUIRE_MESSAGE(script_stop(app).empty(), app.text);
+    const bool finished = wait_for_step([&] { return app.text.find("[ui] done\n") != std::string::npos; });
     REQUIRE_MESSAGE(finished && !app.eof && !app.exited(), "The app exited before the idle check\n" << app.text);
     REQUIRE_MESSAGE(fs::exists(t.str("idle")), "The script completed without the idle and Landing marker\n" << app.text);
     CHECK(live_entries(port, token).empty());
     // The script has finished, so missing evidence fails here. The initial URL
     // can also defer during startup. Require the deferral after Enter and before F5.
-    const std::string first_producer = ": attention_train.py (pid " + std::to_string(first.pid) + ")";
-    const auto attached = app.text.find("[live] attached" + first_producer);
+    const auto attached = app.text.find(attached_prefix);
+    REQUIRE_MESSAGE(attached != std::string::npos, app.text);
+    const auto label = attached + sizeof attached_prefix - 1;
+    const auto label_end = app.text.find('\n', label);
+    REQUIRE_MESSAGE(label_end != std::string::npos, app.text);
+    const std::string first_detach = "[live] detached: " + app.text.substr(label, label_end - label) + '\n';
     const auto enter = app.text.find("[ui] pressed enter\n", attached);
     const auto deferred = app.text.find("[live] stream request deferred\n", enter);
     const auto f5 = app.text.find("[ui] pressed f5\n", enter);
-    const auto detached = app.text.find("[live] detached" + first_producer, attached);
+    const auto detached = app.text.find(first_detach, attached);
     const auto clicked = app.text.find("[ui] clicked page:detach\n");
     CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked &&
                    clicked != std::string::npos),
                   "Expected first attach, Enter, stream deferral, F5, first detach, and Detach click confirmation in order");
     REQUIRE_MESSAGE(app.stop(), "The app exited before test shutdown\n" << app.text);
     CHECK_MESSAGE(app.wait() == 0, app.text);
-    CHECK_MESSAGE(!second_attached(), app.text);
+    CHECK_MESSAGE(!unexpected_attach(), "Unexpected live attachment or refusal\n" << app.text);
     for (Proc* producer : {&first, &second}) {
         producer->stop();
         CHECK(producer->wait() == 0);
