@@ -3397,6 +3397,68 @@ bind = { y = "loss" }
     fs::remove_all(tmp);
 }
 
+TEST_CASE("AliveHost: saved tabs isolate owned evaluation revisions and losses") {
+    AliveHost host;
+    const fs::path tmp = fresh_test_dir("alive_owned_tabs");
+    const fs::path blueprint = tmp / "scan.blueprint.toml";
+    write_bytes(blueprint, R"toml(caliper_blueprint = 4
+[instrument]
+title = "Scan"
+[[source]]
+id = "scan"
+catalog = "live:eval.reply.scan"
+history = 64
+[[panel]]
+id = "scan_panel"
+primitive = "series"
+bind = { y = "scan" }
+)toml");
+    AliveHostFrameInput in;
+    in.workspace_dir = (tmp / ".").u8string();
+    // Share the saved text and mtime to exercise the instrument identity in the cache.
+    in.tabs = {{"scan_a", blueprint.string()}, {"scan_b", blueprint.string()}};
+    in.active_tab_id = "other";
+    in.attached = in.producer_alive = true;
+    in.live_session = "scan-session";
+    const auto wire = [&](const std::string& tab) {
+        const auto owner = fs::canonical(tmp).u8string() + '\0' + "saved:" + tab;
+        return "eval.owned." + caliper_builder::evaluation_lane(owner, "scan", true);
+    };
+    const std::string a = wire("scan_a"), b = wire("scan_b");
+    REQUIRE(a != b);
+    in.live_views = {ObservedLiveView{a, 1, 9, 0, std::nullopt},
+                     ObservedLiveView{b, 1, 9, 0, std::nullopt}};
+    host.sync(in);
+    CHECK_FALSE(host.tabs().mark_for("scan_a").has_unread_data);
+    CHECK_FALSE(host.tabs().mark_for("scan_b").has_unread_data);
+
+    SUBCASE("First tab receives a revision and second tab receives the loss") {
+        in.live_views = {ObservedLiveView{a, 2, 10, 0, std::nullopt}};
+        host.sync(in);
+        CHECK(host.tabs().mark_for("scan_a").has_unread_data);
+        CHECK_FALSE(host.tabs().mark_for("scan_b").has_unread_data);
+
+        in.live_views = {ObservedLiveView{b, 1, 9, 1, caliper_live::SnapshotLoss{1u, 75u}}};
+        host.sync(in);
+        CHECK_FALSE(host.tabs().mark_for("scan_b").has_unread_data);
+        CHECK_FALSE(host.tabs().mark_for("scan_a").has_snapshot_loss);
+        CHECK(host.tabs().mark_for("scan_b").has_snapshot_loss);
+    }
+    SUBCASE("Second tab receives a revision and first tab receives the loss") {
+        in.live_views = {ObservedLiveView{b, 2, 10, 0, std::nullopt}};
+        host.sync(in);
+        CHECK(host.tabs().mark_for("scan_b").has_unread_data);
+        CHECK_FALSE(host.tabs().mark_for("scan_a").has_unread_data);
+
+        in.live_views = {ObservedLiveView{a, 1, 9, 1, caliper_live::SnapshotLoss{1u, 75u}}};
+        host.sync(in);
+        CHECK_FALSE(host.tabs().mark_for("scan_a").has_unread_data);
+        CHECK_FALSE(host.tabs().mark_for("scan_b").has_snapshot_loss);
+        CHECK(host.tabs().mark_for("scan_a").has_snapshot_loss);
+    }
+    fs::remove_all(tmp);
+}
+
 TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and workspace switch") {
     AliveHost& host = alive_host();
     host.reset();

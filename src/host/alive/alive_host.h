@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #if defined(CALIPER_WITH_ALIVE) && CALIPER_WITH_ALIVE
@@ -158,7 +159,7 @@ private:
 
     static std::optional<PanelHeaderFreshness> query_singleton_panel_freshness(std::string_view panel_id);
 
-    std::vector<std::string> cached_live_sources_for_blueprint(const std::string& blueprint_path);
+    std::vector<std::string> cached_live_sources_for_blueprint(const AliveTabSpec& tab, const std::string& workspace);
 
     bool has_synced_ = false;
     bool build_mode_ = false;
@@ -195,7 +196,7 @@ private:
     std::map<std::string, std::uint64_t, std::less<>> series_history_updates_;
     std::map<std::string, EvalRequestWatch> eval_watches_;
     std::vector<std::string> last_bound_panel_ids_;
-    std::map<std::string, CachedTabSources> tab_source_cache_;
+    std::map<std::tuple<std::string, std::string, std::string>, CachedTabSources> tab_source_cache_;
     std::map<std::string, std::vector<std::string>> bound_tab_sources_;
 };
 

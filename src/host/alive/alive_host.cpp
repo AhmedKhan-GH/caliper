@@ -219,9 +219,10 @@ std::vector<std::string> extract_blueprint_live_sources(const caliper_builder::b
     std::set<std::string> all_keys;
     for (const auto& src : bp.sources) {
         if (src.catalog && starts_with_sv(*src.catalog, "live:")) {
-            all_keys.insert(*src.catalog);
+            const auto& catalog = src.evaluation_catalog.empty() ? *src.catalog : src.evaluation_catalog;
+            all_keys.insert(catalog);
             if (!src.history.has_value() || *src.history != 0) {
-                dynamic_keys.insert(*src.catalog);
+                dynamic_keys.insert(catalog);
             }
         }
     }
@@ -336,14 +337,15 @@ void AliveHost::reset() {
     bound_tab_sources_.clear();
 }
 
-std::vector<std::string> AliveHost::cached_live_sources_for_blueprint(const std::string& blueprint_path) {
-    if (blueprint_path.empty()) return {};
+std::vector<std::string> AliveHost::cached_live_sources_for_blueprint(const AliveTabSpec& tab,
+                                                                    const std::string& workspace) {
     std::error_code ec;
-    const auto ftime = std::filesystem::last_write_time(std::filesystem::u8path(blueprint_path), ec);
+    const auto ftime = std::filesystem::last_write_time(std::filesystem::u8path(tab.blueprint_path), ec);
     if (ec) return {};
     const auto ticks = static_cast<std::uint64_t>(ftime.time_since_epoch().count());
 
-    const auto it = tab_source_cache_.find(blueprint_path);
+    const auto key = std::make_tuple(tab.blueprint_path, workspace, tab.tab_id);
+    const auto it = tab_source_cache_.find(key);
     if (it != tab_source_cache_.end() && it->second.has_mtime && it->second.mtime_ticks == ticks) {
         return it->second.live_sources;
     }
@@ -352,12 +354,14 @@ std::vector<std::string> AliveHost::cached_live_sources_for_blueprint(const std:
     entry.has_mtime = true;
     entry.mtime_ticks = ticks;
 
-    std::ifstream file(std::filesystem::u8path(blueprint_path), std::ios::binary);
+    std::ifstream file(std::filesystem::u8path(tab.blueprint_path), std::ios::binary);
     if (file.is_open()) {
         std::ostringstream ss;
         ss << file.rdbuf();
-        const auto parsed = caliper_builder::blueprint::parse_toml(ss.str());
+        auto parsed = caliper_builder::blueprint::parse_toml(ss.str());
         if (parsed.ok()) {
+            if (!workspace.empty())
+                caliper_builder::scope_evaluation_sources(parsed.blueprint, workspace, tab.tab_id, 0);
             entry.live_sources = extract_blueprint_live_sources(parsed.blueprint);
         }
     }
@@ -365,7 +369,7 @@ std::vector<std::string> AliveHost::cached_live_sources_for_blueprint(const std:
     if (tab_source_cache_.size() > 256) {
         tab_source_cache_.clear();
     }
-    const auto res = tab_source_cache_.insert_or_assign(blueprint_path, std::move(entry));
+    const auto res = tab_source_cache_.insert_or_assign(key, std::move(entry));
     return res.first->second.live_sources;
 }
 
@@ -808,9 +812,17 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     if (!in.active_tab_id.empty()) {
         tabs_.set_active_tab(in.active_tab_id);
     }
+    std::string tab_workspace;
+    if (in.session) {
+        tab_workspace = in.session->workspace();
+    } else if (!in.tabs.empty() && !in.workspace_dir.empty()) {
+        // The session's store uses a canonical workspace even while the worker is busy.
+        std::error_code ec;
+        tab_workspace = std::filesystem::canonical(std::filesystem::u8path(in.workspace_dir), ec).u8string();
+    }
     for (const auto& tab : in.tabs) {
         if (tab.tab_id.empty() || tab.blueprint_path.empty()) continue;
-        std::vector<std::string> live_srcs = cached_live_sources_for_blueprint(tab.blueprint_path);
+        std::vector<std::string> live_srcs = cached_live_sources_for_blueprint(tab, tab_workspace);
         const auto bit = bound_tab_sources_.find(tab.tab_id);
         if (bit == bound_tab_sources_.end() || bit->second != live_srcs) {
             bound_tab_sources_[tab.tab_id] = live_srcs;
