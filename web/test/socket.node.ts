@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { RECONNECT_BASE_MS, RECONNECT_CAP_MS, SocketClient } from '../src/client/socket.js';
 import type { ConnectionState } from '../src/client/stream.js';
 import { decode, encode, MessageError } from '../src/protocol/codec.js';
-import { CAP, CAP_AUDIO, CLOSE, KIND_AUDIO, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message, type SnapshotMsg } from '../src/protocol/messages.js';
+import { CAP, CAP_AUDIO, CLOSE, KIND_AUDIO, LIMITS, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message, type SnapshotMsg } from '../src/protocol/messages.js';
 
 // Exercise the public client through encoded peer frames without a network.
 class PeerSocket {
@@ -14,9 +14,13 @@ class PeerSocket {
   binaryType = '';
   onopen?: () => void;
   onmessage?: (event: { data: ArrayBuffer }) => void;
-  onclose?: (event: { code: number }) => void;
+  onclose?: (event: { code: number; reason?: string }) => void;
   sent: Message[] = [];
   failSend = false;
+  holdOutput = false;
+  holdClose = false;
+  bufferedAmount = 0;
+  lastClose: { code: number; reason: string } | null = null;
 
   constructor() {
     PeerSocket.current = this;
@@ -24,9 +28,18 @@ class PeerSocket {
   }
   send(bytes: Uint8Array): void {
     if (this.failSend) throw new Error('Socket send failed');
+    if (this.holdOutput) this.bufferedAmount += bytes.byteLength;
     this.sent.push(decode(bytes) as Message);
   }
-  close(code: number): void { this.readyState = 3; this.onclose?.({ code }); }
+  close(code: number = CLOSE.normal, reason = ''): void {
+    this.lastClose = { code, reason };
+    if (this.holdClose) this.readyState = 2;
+    else this.finishClose(code, reason);
+  }
+  finishClose(code: number, reason = ''): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
   receive(message: Message): void {
     this.onmessage?.({ data: Uint8Array.from(encode(message)).buffer });
   }
@@ -355,6 +368,133 @@ function withFakeTimers(t: TestContext) {
 
   return { timeouts, intervals, scheduledDelays, fireNextTimeout };
 }
+
+test('Socket Waits for HELLO Transmission Before the WELCOME Deadline', (t) => {
+  const timers = withFakeTimers(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.holdOutput = true;
+  peer.onopen?.();
+  assert.equal(peer.sent.at(-1)?.type, 'hello');
+  const timer = timers.intervals.values().next().value;
+  assert.ok(timer);
+
+  now += LIMITS.handshakeTimeoutMs;
+  timer.fn();
+  assert.equal(peer.lastClose, null);
+  peer.holdOutput = false;
+  peer.bufferedAmount = 0;
+  timer.fn();
+  now += LIMITS.handshakeTimeoutMs;
+  timer.fn();
+  assert.deepEqual(peer.lastClose, {
+    code: CLOSE.handshakeTimeout, reason: 'The peer did not complete the handshake.',
+  });
+});
+
+test('Socket Reports HELLO Send Failure Without Starting the WELCOME Wait', (t) => {
+  const timers = withFakeTimers(t);
+  const diagnostic = t.mock.method(console, 'warn', () => {});
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.failSend = true;
+  peer.holdClose = true;
+  peer.onopen?.();
+  assert.ok(peer.lastClose);
+  assert.equal(peer.sent.length, 0);
+  assert.equal(timers.intervals.size, 0);
+  peer.finishClose(1006, 'untrusted peer text');
+  assert.deepEqual(diagnostic.mock.calls.map((call) => call.arguments), [
+    ['caliper-view:', 'Could not send HELLO.', 'WebSocket close code 1006'],
+  ]);
+  assert.equal(client.reconnecting, true);
+});
+
+test('Socket Heartbeat Stays Open Before Attachment and Requires the Matching Pong', (t) => {
+  const timers = withFakeTimers(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.onopen?.();
+  peer.receive({ type: 'welcome', role: 'hub', capabilities: [], minor: 2 });
+  const timer = timers.intervals.values().next().value;
+  assert.ok(timer);
+
+  peer.holdOutput = true;
+  now += LIMITS.pingIntervalMs;
+  timer.fn();
+  const first = peer.sent.at(-1);
+  assert.ok(first?.type === 'ping');
+  // A later PONG remains queued when the earlier PING leaves.
+  peer.receive({ type: 'ping', nonce: first.nonce });
+  const later = peer.sent.at(-1);
+  assert.ok(later?.type === 'pong');
+
+  now += LIMITS.pongTimeoutMs;
+  timer.fn();
+  assert.equal(peer.lastClose, null);
+  peer.bufferedAmount = encode(later).byteLength;
+  timer.fn();
+  now += LIMITS.pongTimeoutMs;
+  peer.receive({ type: 'pong', nonce: first.nonce });
+  peer.holdOutput = false;
+  peer.bufferedAmount = 0;
+  timer.fn();
+
+  const second = peer.sent.at(-1);
+  assert.ok(second?.type === 'ping');
+  assert.notEqual(second.nonce, first.nonce);
+  timer.fn();
+  peer.receive({ type: 'pong', nonce: first.nonce });
+  now += LIMITS.pongTimeoutMs;
+  timer.fn();
+  assert.deepEqual(peer.lastClose, {
+    code: CLOSE.idleTimeout, reason: 'The peer did not answer the ping.',
+  });
+});
+
+test('Socket Deadline Cannot Use a PONG Callback Delivered After Close Starts', (t) => {
+  const timers = withFakeTimers(t);
+  const diagnostic = t.mock.method(console, 'warn', () => {});
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = new SocketClient('ws://localhost/v3/stream');
+  t.after(() => client.close());
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.onopen?.();
+  peer.receive({ type: 'welcome', role: 'hub', capabilities: [], minor: 2 });
+  const timer = timers.intervals.values().next().value;
+  assert.ok(timer);
+
+  now += LIMITS.pingIntervalMs;
+  timer.fn();
+  const ping = peer.sent.at(-1);
+  assert.ok(ping?.type === 'ping');
+  timer.fn();
+
+  now += LIMITS.pongTimeoutMs;
+  peer.holdClose = true;
+  timer.fn();
+  assert.deepEqual(peer.lastClose, {
+    code: CLOSE.idleTimeout, reason: 'The peer did not answer the ping.',
+  });
+  peer.receive({ type: 'pong', nonce: ping.nonce });
+  peer.finishClose(1006);
+  assert.deepEqual(diagnostic.mock.calls.map((call) => call.arguments), [
+    ['caliper-view:', 'The peer did not answer the ping.', 'WebSocket close code 1006'],
+  ]);
+  assert.equal(client.reconnecting, true);
+});
 
 test('Socket Reconnects Indefinitely After Initial Failures With Capped Backoff', (t) => {
   const timers = withFakeTimers(t);

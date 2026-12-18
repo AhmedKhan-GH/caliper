@@ -87,11 +87,12 @@ features:
 
   - id: SPC-10
     title: Data View
-    status: planned
+    status: shipped
     scope: core
     summary: The Data view is a node graph in build mode of sources, derived sources with their transforms and each panel's slots, where dragging binds a source to a slot as a command.
     depends_on: [SPC-07]
     sprint: "3.2"
+    docs: docs/builder/node-editor.md
     issue: null
 
   - id: SPC-11

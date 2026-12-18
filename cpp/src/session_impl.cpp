@@ -639,7 +639,7 @@ void SessionImpl::ensure_net_started_locked(int listen_port, const std::string& 
     net_ = std::make_unique<NetSender>(listen_port, token_, build_identity_json_locked(), build_software_json(),
                                        std::move(assets), max_connections, series_retain_,
                                        CALIPER_NET_HANDSHAKE_TIMEOUT_MS, CALIPER_NET_PING_INTERVAL_MS,
-                                       CALIPER_NET_IDLE_TIMEOUT_MS);
+                                       CALIPER_NET_PONG_TIMEOUT_MS);
     net_->enable_controls(allow_control_);
     net_->enable_programs(programs_enabled_);
     net_->enable_interventions(interventions_enabled_);

@@ -1131,7 +1131,8 @@ void Hub::Impl::on_producer_message(Peer& p, wire::DecodeResult& r, wire::Messag
         producer_control_reply(s, *cr);
     } else if (auto* pi = std::get_if<wire::Ping>(&m)) {
         send(p.conn, wire::Pong{pi->nonce});
-    } else if (std::holds_alternative<wire::Pong>(m)) {
+    } else if (auto* pong = std::get_if<wire::Pong>(&m)) {
+        p.heartbeat.pong(pong->nonce);
     } else if (std::holds_alternative<wire::Bye>(m)) {
         close(p.conn, CALIPER_NET_CLOSE_NORMAL, "bye");
     } else if (auto* er = std::get_if<wire::Error>(&m)) {

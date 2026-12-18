@@ -10,7 +10,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M1, Agent-Built Instruments | Live scene panels, controls, run control, and events over Caliper MCP in blueprint-based instruments | Done | [#25](https://github.com/sternbild-org/caliper/pull/25) |
 | M2, GPU Programs | Agent-written WGSL over live tensors, stages, sandbox, first ablation | Done | [#27](https://github.com/sternbild-org/caliper/pull/27) |
 | M3, Instrument Building | Tensor-derived entities, operators, shared state, time cursor, annotations and all control kinds in blueprint-based instruments | Done | [#28](https://github.com/sternbild-org/caliper/pull/28) |
-| M4, Hosted Runs | Start, pause, stop, and fork of a hosted model run from Caliper App and over Caliper MCP, where a fork starts from a kept checkpoint with other parameters | Done | [#26](https://github.com/sternbild-org/caliper/pull/26) |
+| M4, Hosted Runs | Start, pause, and stop of hosted model runs in Caliper App and through Caliper MCP | Done | [#26](https://github.com/sternbild-org/caliper/pull/26) |
 | M5, Programmable Graphics | Pieces with a derive half in the run and a draw half in the viewer, written by the agent, in Caliper App and Caliper Web | Done | [#34](https://github.com/sternbild-org/caliper/pull/34) |
 | M6, Graphics Consolidation | Library scene pieces, typed resources, instrument parity, and removal of the built-in draw route | Done | [#42](https://github.com/sternbild-org/caliper/pull/42) |
 | M7, Derivation Catalog | Model probes, SAELens and circuit-tracer dictionaries, example indexes, and attribution graphs as library pieces and commands | Done | [#45](https://github.com/sternbild-org/caliper/pull/45), [#51](https://github.com/sternbild-org/caliper/pull/51) |
@@ -23,21 +23,21 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M14, On-the-Spot Generation | Instrument-design page, examples that are not chart grids, question-only agent briefs, offscreen self-check before first display, UI lint, and fresh agents that build instruments that are not chart grids from new questions | Done | [#178](https://github.com/sternbild-org/caliper/pull/178), [#179](https://github.com/sternbild-org/caliper/pull/179), [#180](https://github.com/sternbild-org/caliper/pull/180), [#192](https://github.com/sternbild-org/caliper/pull/192), [#205](https://github.com/sternbild-org/caliper/pull/205) |
 | M16, Stable Diffusion Demo | Demo Manager (started early), and the site hero's demo in Caliper App on a real Stable Diffusion 1.5 run: the U-Net in 3D, cross-attention word attribution, and LoRA fine-tune and fork, as an optional external example in its own repository | Done | [#164](https://github.com/sternbild-org/caliper/pull/164), [#170](https://github.com/sternbild-org/caliper/pull/170), [#209](https://github.com/sternbild-org/caliper/pull/209), [#213](https://github.com/sternbild-org/caliper/pull/213), [#224](https://github.com/sternbild-org/caliper/pull/224), [caliper-stable-diffusion#1](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/1), [caliper-stable-diffusion#2](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/2), [caliper-stable-diffusion#3](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/3), [caliper-stable-diffusion#4](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/4), [caliper-stable-diffusion#5](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/5), [caliper-stable-diffusion#6](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/6), [caliper-stable-diffusion#7](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/pull/7) |
 | M17, Saved Instruments | Saved and editable instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`). The beta checks these features on its hallmark instruments | Done | [#240](https://github.com/sternbild-org/caliper/pull/240), [#242](https://github.com/sternbild-org/caliper/pull/242), [#243](https://github.com/sternbild-org/caliper/pull/243), [#244](https://github.com/sternbild-org/caliper/pull/244), [#245](https://github.com/sternbild-org/caliper/pull/245), [#246](https://github.com/sternbild-org/caliper/pull/246), [#247](https://github.com/sternbild-org/caliper/pull/247), [#248](https://github.com/sternbild-org/caliper/pull/248), [#252](https://github.com/sternbild-org/caliper/pull/252), [#254](https://github.com/sternbild-org/caliper/pull/254), [#259](https://github.com/sternbild-org/caliper/pull/259), [#261](https://github.com/sternbild-org/caliper/pull/261) |
-| Beta | Three MNIST hallmark instruments (Class Separation, Stroke Evidence, Spatial Robustness), Caliper Web as a second window on the app session, the GB10 remote session from M32 part one, staged loading with views that update in place, the start screen, a clean install, and the docs | In progress | |
+| Beta | Three MNIST hallmark instruments (Class Separation, Stroke Evidence, Spatial Robustness), Caliper Web as a second window on the app session, the GB10 remote session from M32 part one, staged loading with views that update in place, the start screen, the Node Editor, a clean install, and the docs | In progress | |
 | M15, Custom Interface Layer | Unified `canvas`/`plot`/`scene` vector drawing, host-owned gestures (`drag`, `brush`, `lasso`), same-frame linked hover and selection, `anim` motion, free `ui.area` layout, host-loaded furniture modules, a host loading gate for complete source steps, gesture replay and gallery in `blueprint.check`, exemplar rebuilds, and blueprint format cleanup. The beta continues its loading gate as the staged loading surface | In progress | |
 | M27, Responsive App | Kept instrument runtimes, background preparation, a pipeline cache, a finished state for hosted runs, scan jobs, stage model coverage, the start-up path, a latency record, documentation, and founder review. The beta takes in scan jobs that keep the previous complete result and the staged loading surface for project open and run start | In progress | |
 | M22, Browser Parity | Everything above in Caliper Web, with parity per component. The beta takes in Caliper Web as a second window on the app session for the hallmark instruments, drawn by the C++ runtime compiled to WebAssembly | In progress | |
-| M29, UI Pieces Off the UI Thread | Private piece contexts and complete frames, native piece threads with Stop and Restart, and browser slices with the same controls. The Beta takes in all three parts | Planned | |
-| M28, Browser Session Control | The browser window that opens from Caliper App does all that the app window does for the same session. It has three parts, and the beta takes in all three | Planned | |
-| M32, Remote Sessions | A person watches and steers a remote training run from Caliper App or Caliper Web. Part one is in the Beta. A person trains the MNIST model with CUDA on an NVIDIA GB10 that runs Linux. On a Mac, the person watches the live run in Caliper App and Caliper Web over an SSH tunnel. Part two adds a relay service with sign-in and share links after the Beta. | Planned | |
+| M29, UI Pieces Off the UI Thread | Private piece contexts, replay of complete frames, and Stop and Restart controls for live UI pieces in Caliper App and Caliper Web | Done | [#401](https://github.com/sternbild-org/caliper/pull/401) |
+| M28, Browser Session Control | Commands, events, approval cards, and instrument tabs for the browser window that shares the Caliper App session | In progress | |
+| M32, Remote Sessions | A person watches and steers a remote training run from Caliper App or Caliper Web. Part one is in the Beta. A person trains the MNIST model with CUDA on an NVIDIA GB10 that runs Linux. On a Mac, the person watches the live run in Caliper App and Caliper Web over an SSH tunnel. After the Beta, part two will let people sign in through a relay and share a link to a training run. | Planned | |
 | M23, Training Debugger | Checkpoint policies and pins, restart, rewind, and fork from any recorded step, a tree of all runs and their variants, a parent and its fork side by side, the Runs panel with run start, stop, and fork in both windows, training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
 | M26, Code Cleanup | In two parts. Part one removes causes of faults: an audit of check scripts and test code (`HYG-13`) and host modules with one direction of dependency. Part two is mechanical: large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), and fewer overlapping concepts (`HYG-14`) | Planned | |
 | M31, GPU Continuous Integration | The full GPU and real-model gate runs in CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs report CTest skips for unavailable GPU support with a notice | Planned | |
 | M18, Time Axis | Recordings and timelines for any logged data and model tensors: save and reopen a recording, several timelines, and scrubbing across all streams | Planned | |
-| M19, Node Editor | A node editor for building and wiring instruments | Planned | |
+| M19, Node Editor | The Graph view for blueprint edits in Caliper App | In the Beta | |
 | M20, Compiled WebAssembly Modules | Sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work (graph layout, live t-SNE or UMAP, clustering, nearest-neighbour search, computational geometry) in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`) | Planned | |
 | M30, Browser Producer | A very small producer that runs in the web page. A small model, such as the MNIST network, trains in the browser on WebGPU with an established library (ONNX Runtime Web training or TensorFlow.js) and sends its tensors to the Caliper Web runtime in the same page, with no Python process and no Caliper App. It is for small models only, and a page without WebGPU shows a recorded run | Planned | |
-| M21, World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action, MSAA (`REN-29`), and thick lines and ribbons (`REN-30`) in the scene view | Planned | |
+| M34, Cloud Streaming | Offscreen views from M13, Caliper Web from M22, and the M32 part two relay for production models on commercial GPUs. M34 follows completion of M22. Per-panel data, video, or plain output for consumer devices | Planned | |
 | M24, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M25, Library Completion | Other shapes as library pieces | Planned | |
 | M33, Multimodal Data | Instruments for sound, voice, and other data beyond images and tokens: audio waveforms and spectrograms, speech and voice models, time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments | Planned | |
@@ -46,13 +46,13 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 
 The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs came before GPU programs because each later demo starts its own run. M5 through M8 completed in order: programmable graphics, library scene pieces, the derivation catalog, and live steering. M9 (UI Piece Runtime) and M10 (Packaged Install) then completed, and M11 through M14 and M16 followed.
 
-The Beta is the current target. It gathers the work in progress into one result that Caliper can show with confidence: the three MNIST hallmark instruments in Caliper App and in Caliper Web, with staged loading, views that update in place, a start screen, a clean install, and the docs. The Beta takes in parts of M15, M17, M22, M27, and M32, and each of those milestones names its part. Their remaining parts stay planned. M28 (Browser Session Control) and M29 (UI Pieces Off the UI Thread) are also on the beta path. The founder approved both on 6 December 2026. M28 starts after all three parts of M29 merge.
+The Beta is the current target. It gathers the work in progress into one result that Caliper can show with confidence: the three MNIST hallmark instruments in Caliper App and in Caliper Web, with staged loading, views that update in place, a start screen, a clean install, and the docs. The Beta takes in parts of M15, M17, M22, M27, and M32, and each of those milestones names its part. Their remaining parts stay planned. The Beta includes M19 (Node Editor). M29 (UI Pieces Off the UI Thread) is complete. M28 (Browser Session Control) is in progress for the Beta.
 
-Part two of M32 (Remote Sessions) comes first after the Beta. M23 (Training Debugger) follows it. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the modules of Caliper App one direction of dependency. The rest of M27 then follows, before M18.
+Part two of M32 (Remote Sessions) comes first after the Beta. M23 (Training Debugger) follows it directly. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the modules of Caliper App one direction of dependency. The rest of M27 then follows, before M18.
 
 M31 (GPU Continuous Integration) follows the Beta closely, alongside part one of M26 (Code Cleanup). M31 adds the full GPU and real-model gate to CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs can skip CTest suites when the runner lacks the required GPU support. The CTest summary reports these skips with a notice.
 
-M18 through M21 then run in numerical order. M30 (Browser Producer) follows M20, because it builds on the browser runtime of M28 and the compiled modules of M20. They complete recordings and timelines, the node editor, compiled WebAssembly modules, and the world-model playground ([Direction](direction.md)). The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
+After the Beta, M18 adds recordings and timelines. M20 then adds compiled WebAssembly modules. See [Product Direction](direction.md). M30 (Browser Producer) follows M20. It uses the browser runtime from M28 and the compiled modules from M20. The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. After the rest of M22 (Browser Parity), M34 (Cloud Streaming) comes next. M24 and M25 follow M34.
 
 M33 (Multimodal Data) comes after M24 and M25. Its audio views use the timelines of M18 and the image sequences of M24.
 
@@ -80,9 +80,9 @@ M1 lets an agent build a live instrument on an active script through Caliper MCP
 
 ## Hosted Runs
 
-M4 lets a person or an agent start a model run from Caliper App, with no custom script. A run can be paused and stopped, and a review card states exactly what runs before it starts. A person or an agent can fork a run from a kept checkpoint with other parameters, and the fork starts as a new run.
+M4 lets a person or an agent start, pause, and stop a hosted model run. The model runner in Caliper App starts the run. In the Ask and Accept edits modes, a review card shows the script, arguments, and parameters before the run starts.
 
-A kept checkpoint holds the model, the optimizer, the step, the parameters, and the interventions. It holds no random generator state and no position in the data, thus a fork does not repeat its parent when it changes nothing. A run whose process has ended cannot be forked. The record of which run came from which lives in memory, and Caliper App loses it when the app restarts. The app shows the instruments of one run at a time. M23 (Training Debugger) takes the rest of the work: checkpoints that a person chooses, restart and rewind, a tree of runs, and a parent and its fork side by side.
+M23 (Training Debugger) will add run forks, checkpoint policies, restart, rewind, and a tree of runs. The current `run.fork` command returns `run.fork_unavailable` before it creates an approval card. See [Managed Runs](../agents/managed-runs.md#fork).
 
 ## GPU Programs
 
@@ -161,32 +161,72 @@ The targets take their measured values from F1 (Load Measurement), which records
 | First project open and start-up | The F1 baseline with progress for all stages | The F1 measurement. Nielsen recommends a percent-done indicator for waits above 10 seconds. |
 | Scrub and gestures | The PR #236 baseline for the same demo and machine | Measurement in PR #236 |
 
-M18 (Time Axis) adds recordings and timelines for any logged data and model tensors, including saving and reopening a recording, several timelines, and scrubbing across all streams. Before Caliper designs its own format, this milestone evaluates whether to adopt or import an existing open recording format and data model. M19 (Node Editor) adds a node editor for building and wiring instruments.
+M18 (Time Axis) adds recordings and timelines for any logged data and model tensors, including saving and reopening a recording, several timelines, and scrubbing across all streams. Before Caliper designs its own format, this milestone evaluates whether to adopt or import an existing open recording format and data model.
+
+M19 (Node Editor) is in the Beta. In Build mode, use the [Graph view](../builder/node-editor.md) to edit a blueprint and its connections.
 
 M20 (Compiled WebAssembly Modules) lets instruments include compiled Rust, C, or C++ WebAssembly modules for irregular CPU-heavy work that neither Luau nor WGSL handles well, such as force-directed graph layout, live t-SNE or UMAP, clustering, nearest-neighbour search, and computational geometry. Each module runs sandboxed near native speed in Caliper App and Caliper Web through an established WebAssembly runtime rather than a custom one. Agents get a managed toolchain through `caliper setup` with cached builds and clear errors, removing the edit-loop bottleneck described in [UI Pieces](../development/ui-pieces.md#guest-webassembly-and-live-c). One exemplar proves the milestone: live layout of an attribution graph with thousands of nodes, or live UMAP on activations, reacting in the same frame as a drag. M20 settles `SPC-21` for first-party use only, and third-party modules wait for the ecosystem phase.
 
 M30 (Browser Producer) lets a small model train in the web page itself. The page runs the training loop on WebGPU with an established library, ONNX Runtime Web training or TensorFlow.js, and sends the tensors of each step to the Caliper Web runtime in the same page. No Python process, server or Caliper App takes part, so a reader can try an instrument with no install. The milestone is for small models, such as the MNIST network. Instruments that need Python evaluation or interventions get browser versions or stay in Caliper App. A page without WebGPU shows a recorded run instead.
 
-M21 (World-Model Playground) shows a world model's predicted frames beside the real frames with a control for the next action as the first demo beyond tensor diagrams, and it adds MSAA (`REN-29`) and thick lines and ribbons (`REN-30`) to the scene view. M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview, and M25 (Library Completion) adds the other shapes as library pieces.
+M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview. M25 (Library Completion) adds the other shapes as library pieces.
 
 M33 (Multimodal Data) extends Caliper beyond images and tokens. Sound and voice come first. An instrument can play the audio of a step and show its waveform and spectrogram. It can also show the activations of a speech or voice model over time. Later parts add time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments. Each part adds the data types, library pieces, and views that its mode needs. Each part also appears in a demo.
 
-M22 (Browser Parity) brings M11 through M21 to Caliper Web with parity per component. M22 is in progress. The Beta takes in Caliper Web as a second window on the session of Caliper App on the same Mac, for the three hallmark instruments. The C++ runtime of the app, compiled to WebAssembly, draws each page, thus the browser and the app share one implementation. The app sends each frame to the page as one complete snapshot. The page needs WebGPU, and a browser without it shows a plate that names the supported browsers. Build mode and edits of saved instruments stay in the app for the Beta. A browser without the app, the other instruments and the other milestones in Caliper Web stay planned and follow the mechanical part of M26.
+M22 (Browser Parity) brings M11 through M20 to Caliper Web with parity per component. M22 is in progress. The Beta takes in Caliper Web as a second window on the session of Caliper App on the same Mac, for the three hallmark instruments. The C++ runtime of the app, compiled to WebAssembly, draws each page, thus the browser and the app share one implementation. The app sends each frame to the page as one complete snapshot. The page needs WebGPU, and a browser without it shows a plate that names the supported browsers. Build mode and edits of saved instruments stay in the app for the Beta. A browser without the app, the other instruments and the other milestones in Caliper Web stay planned and follow the mechanical part of M26.
 
-M29 (UI Pieces Off the UI Thread, `COR-56`) has three parts. Part one gives each UI piece a private context and adds replay of complete frames. Part two runs live pieces on separate threads in Caliper App and adds **Stop** and **Restart**. Part two also removes the live UI piece frame time limit.
+M34 (Cloud Streaming) will let people use the same interface on consumer devices for production models that run on commercial GPUs. It will use the offscreen views from M13, Caliper Web from M22 and the relay from M32 part two. M34 will follow completion of M22 because Data mode requires Caliper Web to draw every instrument.
 
-Part three runs live pieces in slices on the page's main thread in Caliper Web. It adds **Stop** and **Restart** to the browser. Its pull request includes the Web documentation and roadmap changes. If a script loops forever in a non-yieldable C callback, only the browser's unresponsive-page prompt can stop the page. See [Browser Stop and Restart](../development/ui-pieces.md#browser-stop-and-restart).
+Screen size will bound the total view data in each step, regardless of model size. Taps will run only for watched panels. Instrument programs on each GPU will reduce the data during training. If a model spans several GPUs, each GPU will reduce its own shard. Only the small results from the shards will merge.
+
+A headless render node near the compute nodes will use the same C++ runtime to draw views offscreen. The browser will select a mode for each panel automatically. It will use measured bytes per step, frame time, device capability and available bandwidth.
+
+| Mode | Panel Output |
+|---|---|
+| Data | The browser will draw the reduced tensors locally with WebGPU. |
+| Pixels | The render node will draw the panel and stream video. The browser will select Pixels if the device lacks WebGPU or if local drawing costs more than data transfer. |
+| Plain | HTML will show the status, session log and run controls. |
+
+The target baseline for Data is a current browser with WebGPU. On a laptop or desktop, use current Chrome, Edge or Safari. On iPhone 11 or later, use iOS 26 or later. On Android 12 or later, use current Chrome. The device must support WebGPU. Older devices will use Pixels for instrument views.
+
+The NVIDIA H100 and A100 lack a hardware video encoder. Pixels needs a GPU with an encoder, such as the NVIDIA L4 or L40S. Local and Spark sessions will keep the M32 message page when WebGPU is unavailable.
+
+M29 (UI Pieces Off the UI Thread, `COR-56`) is complete. Part one gives each UI piece a private context and adds replay of complete frames. Part two runs live pieces on separate threads in Caliper App and adds **Stop** and **Restart**. Part two also removes the live UI piece frame time limit.
+
+Part three runs live pieces in slices on the page's main thread in Caliper Web. It adds **Stop** and **Restart** to the browser. [#401](https://github.com/sternbild-org/caliper/pull/401) completes the milestone. If a script loops forever in a non-yieldable C callback, only the browser's unresponsive-page prompt can stop the page. See [Browser Stop and Restart](../development/ui-pieces.md#browser-stop-and-restart).
 
 The founder approved M29 on 6 December 2026.
 
-M28 (Browser Session Control, `COR-55`) covers the browser window that a person opens from Caliper App (**Open in Browser**). That window does all that the app window does for the same session. This includes evaluation requests, drawing, and run control (pause, resume, step, and scrub). Run start, stop, and fork from either window belong to M23. The same approval rules apply as in the app, and approval cards show in both windows. Both windows show one shared instrument. Changes reach each window as events, and a reload of the browser window keeps the session. Static pages, such as the docs and site embeds, have no session and send no commands. M28 lands in three parts. Part one is commands from the page and from pieces. Part two is the event channel and the reload cookie. Part three is approval cards and the instrument tabs in the browser. Approved by the founder on 6 December 2026.
+M28 (Browser Session Control, `COR-55`) is in progress. It will extend the browser window that a person opens from Caliper App with **Open in Browser**. The browser will show the shared instrument and send evaluation requests and run controls to the app session. The app and browser will use the same approval rules and show the same approval cards.
+
+Session events and the instrument tabs will keep the app and browser in sync. The browser will keep the session after a reload. Static pages, such as the documentation embeds, have no session and send no commands. Run start, stop, and fork from either window belong to M23.
 
 M32 (Remote Sessions) lets a person watch and steer a training run on another machine. The person uses Caliper App or Caliper Web on their own computer. The current local server listens on loopback and accepts connections only from local processes. M32 has two parts:
 
 - Part one is in the Beta. It connects a Linux producer with CUDA to Caliper App or Caliper Web over an SSH tunnel. The connection passes the same guards as a local connection. The Beta demo uses an NVIDIA GB10 for the MNIST run and a Mac for both viewers.
-- Part two follows the Beta and adds a relay service with sign-in. The relay lets a person connect without an SSH tunnel. Share links open the same live session for a second person.
+- Part two will connect each viewer’s browser to the training run through a relay after the Beta. Viewers will sign in through the relay. The link will work without an SSH tunnel or a desktop app. A share link will still work when the person who shared it closes the laptop.
 
-M23 (Training Debugger) comes after M32. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
+The run will send one data stream to the relay. The relay will forward the same data to each browser and return commands to the run.
+
+When the page loads, Caliper Web will check for WebGPU. Each browser with WebGPU will draw the views with the WebAssembly runtime. The relay will not host an app for each link or render panels. Under M34, Cloud viewers alone can use video from an encoder on a separate render node.
+
+If WebGPU is unavailable, a plain page will explain what is missing. It will list the supported browsers and offer **Open in Caliper App**. Caliper Web will not use a WebGL renderer. Local and Spark sessions will keep this page and will not use video from a server. The relay will count link opens that fail because WebGPU is unavailable. This count will help the team decide whether to change the design.
+
+Each share link will have one role.
+
+| Link Role | Permitted Actions |
+|---|---|
+| **Can view** (default) | Watch the live run, switch tabs, scrub through steps, zoom and inspect the data. |
+| **Can control** | Use all **Can view** actions. Pause or stop the run, change run settings and approve agent actions. |
+| **Owner** | Use all **Can control** actions. Change or revoke share links. |
+
+Each viewer’s tab, step, zoom and inspection choices will stay private. Run controls, settings and approvals will affect everyone. If actions conflict, the last action will take effect. The session log will show each run action and who took it. Everyone in the session will see this log.
+
+After M23 adds saved runs and M18 adds recordings, links will stay valid after a run ends. Viewers will be able to scrub through the recorded run.
+
+An optional later change could show the status line and session log without WebGPU. This page would have no instrument views. Link holders with **Can control** could pause or stop the run and approve agent actions on this page.
+
+M23 (Training Debugger) follows M32 part two directly. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
 
 - Checkpoint policies that the person chooses, such as every N steps, the last K, or the best K by a metric, with pins of the present moment. The app shows the disk cost before the person commits.
 - A checkpoint that holds all the state that decides the next step, so that a fork that changes nothing repeats its parent.
@@ -206,7 +246,11 @@ M31 (GPU Continuous Integration) adds the full GPU and [real-model gate](../deve
 
 Hosted macOS can run native Metal suites when the runner exposes a Metal device. The hosted Build workflow can skip CTest suites that need GPU support the runner lacks, such as PyTorch MPS. Its CTest summary emits a notice in the CI log and lists the skips and their reasons in the job summary.
 
-No items remain deferred outside the numbered sequence. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
+Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
+
+### Scene Rendering
+
+The roadmap includes two planned updates for the scene view. Multisample anti-aliasing (MSAA, `REN-29`) will smooth the edges of shapes. The native and WebGPU renderers will draw thick lines and ribbons with widths in pixels (`REN-30`).
 
 ## Built-In Demos
 
@@ -230,4 +274,4 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | LoRA fine-tune (scheduled fork returns in M23) | Stable Diffusion | Fine-Tune | M16 | Done |
 | Remote session | MNIST | Live view of the GB10 run over an SSH tunnel | M32 part one | Planned |
 | Training debugging | MNIST | Training Debugger | M23 | Planned |
-| Run control, hosted runs and forks, GPU programs, library scene pieces, and UI pieces | MNIST | Not placed yet | M1 to M10 | Gap |
+| Run control, hosted runs, GPU programs, library scene pieces, and UI pieces | MNIST | Not placed yet | M1 to M10 | Gap |

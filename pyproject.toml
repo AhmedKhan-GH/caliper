@@ -98,6 +98,9 @@ sdist.exclude = ["build", "dist", ".venv", "cmake-build-*", "site", "dump"]
 [[tool.scikit-build.overrides]]
 if.platform-system = "^linux$"
 build.targets = ["_netio", "_live", "_producer"]
+# These targets have no key store, thus the configure needs no libsecret headers.
+inherit.cmake.define = "append"
+cmake.define.CALIPER_WITH_SECRET_SERVICE = "OFF"
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"

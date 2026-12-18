@@ -251,7 +251,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_CLOSE_UNSUPPORTED_MAJOR 4001  /* decoding step 3                          */
 #define CALIPER_NET_CLOSE_ROLE_REFUSED      4002  /* the server does not take this role       */
 #define CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT 4003  /* no HELLO (or WELCOME) in time            */
-#define CALIPER_NET_CLOSE_IDLE_TIMEOUT      4004  /* nothing received for IDLE_TIMEOUT_MS     */
+#define CALIPER_NET_CLOSE_IDLE_TIMEOUT      4004  /* no matching PONG in time                 */
 #define CALIPER_NET_CLOSE_SERVER_FULL       4005  /* the server's connection limit            */
 
 /* --- strings used as JSON values ------------------------------------------ */
@@ -354,8 +354,9 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_LIMIT_RATE_HZ       240u         /* larger rates are clamped           */
 #define CALIPER_NET_MAX_QUEUED_EVENTS   256u         /* a producer drops the oldest beyond */
 #define CALIPER_NET_HANDSHAKE_TIMEOUT_MS 10000u
-#define CALIPER_NET_PING_INTERVAL_MS    10000u       /* idle ping interval and native viewer probe interval */
-#define CALIPER_NET_IDLE_TIMEOUT_MS     30000u       /* close after this long without input */
+#define CALIPER_NET_PING_INTERVAL_MS    20000u
+#define CALIPER_NET_PONG_TIMEOUT_MS     20000u
+#define CALIPER_NET_IDLE_TIMEOUT_MS     30000u       /* legacy default for callers */
 /* 3.1 */
 #define CALIPER_NET_MAX_PARAMS          64u          /* parameters of a session            */
 #define CALIPER_NET_MAX_ACTIONS         64u          /* actions of a session               */

@@ -325,19 +325,20 @@ copies = [
 
 [limit.progress_watchdog_default]
 summary = "Default silence window shared by progress watchdogs across C++ and Caliper Py."
-source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS."
+source = "Caliper progress watchdogs retain a 30 s default silence window."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
 env = "CALIPER_WATCHDOG_SILENCE_MS"
 copies = [
+    { file = "src/host/progress_watchdog.h", pattern = 'kProtocolHeartbeatMs = 10000;' },
     { file = "src/host/progress_watchdog.h", pattern = 'inline constexpr int64_t kDefaultSilenceMs = 3 \* kProtocolHeartbeatMs;' },
     { file = "python/caliper/_watchdog.py", pattern = 'DEFAULT_SILENCE_S: float = 3\.0 \* PROTOCOL_HEARTBEAT_S' },
 ]
 
 [limit.acp_silence_watchdog]
 summary = "Silence watchdog for ACP initialization, session setup, and active agent turns."
-source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Progress frames and stderr reset the timer."
+source = "The default silence window is 30 s. Progress frames and stderr reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -350,7 +351,7 @@ copies = [
 
 [limit.mcp_silence_watchdog]
 summary = "Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow."
-source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Socket reads and writes reset the timer."
+source = "The default silence window is 30 s. Socket reads and writes reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -363,7 +364,7 @@ copies = [
 
 [limit.query_silence_watchdog]
 summary = "Silence watchdog for workspace DuckDB queries while progress or chunks advance."
-source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. DuckDB progress and fetched rows reset the timer."
+source = "The default silence window is 30 s. DuckDB progress and fetched rows reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -376,7 +377,7 @@ copies = [
 
 [limit.probe_silence_watchdog]
 summary = "Silence watchdog for model capability probe subprocesses launched by Caliper App."
-source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Child stdout and stderr heartbeats reset the timer."
+source = "The default silence window is 30 s. Child stdout and stderr heartbeats reset the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default_ms = 30000, heartbeats = 3, heartbeat_ms = 10000 }
@@ -386,9 +387,12 @@ copies = [
     { file = "src/host/builder/agent_settings.h", pattern = 'int probe_timeout_ms = caliper_host::clamp_silence_int_ms\(caliper_host::probe_silence_ms\(\)\);' },
 ]
 
+# websockets 15.0.1: "open_timeout=10" seconds for an opening exchange.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
 [limit.wire_handshake_timeout_ms]
-summary = "Maximum wait in milliseconds for a Caliper Net wire-protocol handshake to finish."
-source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Maximum wait in milliseconds for HELLO or WELCOME."
+source = "Caliper Net uses the websockets 15.0.1 opening default of 10 s for HELLO or WELCOME."
 status = "active"
 class = "wait"
 value = 10000
@@ -399,31 +403,50 @@ copies = [
     { file = "src/host/net/hub.h", pattern = 'int handshake_timeout_ms = (?P<value>\d+);' },
 ]
 
+# websockets 15.0.1: "ping_interval=20" seconds on an open link.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
+# https://websockets.readthedocs.io/en/15.0.1/topics/keepalive.html
 [limit.wire_ping_interval_ms]
-summary = "Silence interval in milliseconds before a peer sends a Caliper Net wire-protocol PING."
-source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Interval in milliseconds between PING messages on an open Caliper Net link."
+source = "websockets 15.0.1 ping_interval defaults to 20 s."
 status = "active"
 class = "wait"
-value = 10000
+value = 20000
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_PING_INTERVAL_MS\s+(?P<value>\d+)u' },
-    { file = "python/caliper/_wire_frame.py", pattern = '^PING_INTERVAL_MS = 10_000$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^PING_INTERVAL_MS = 20_000$' },
     { file = "web/src/protocol/messages.ts", pattern = 'pingIntervalMs:\s*(?P<value>\d+),' },
     { file = "src/host/net/hub.h", pattern = 'int ping_interval_ms = (?P<value>\d+);' },
-    { file = "src/host/progress_watchdog.h", pattern = 'kProtocolHeartbeatMs = (?P<value>\d+);' },
+]
+
+# websockets 15.0.1: "ping_timeout=20" seconds after PING goes out.
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/server.html
+# https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
+# https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.3
+[limit.wire_pong_timeout_ms]
+summary = "Maximum wait in milliseconds for the matching PONG after PING leaves the output queue."
+source = "websockets 15.0.1 ping_timeout defaults to 20 s. Caliper Net requires the matching nonce."
+status = "active"
+class = "wait"
+value = 20000
+copies = [
+    { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_PONG_TIMEOUT_MS\s+(?P<value>\d+)u' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^PONG_TIMEOUT_MS = 20_000$' },
+    { file = "web/src/protocol/messages.ts", pattern = 'pongTimeoutMs:\s*(?P<value>\d+),' },
+    { file = "src/host/net/hub.h", pattern = 'int idle_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.wire_idle_timeout_ms]
-summary = "Silence interval in milliseconds before a Caliper Net wire-protocol connection closes with code 4004."
-source = "Caliper Net wire protocol v3 specification in docs/reference/wire-protocol.md."
+summary = "Legacy idle limit in milliseconds. The constant remains available to callers."
+source = "Caliper Net v3 formerly used a 30 s silence limit. Open links now use wire_pong_timeout_ms."
 status = "active"
 class = "wait"
 value = 30000
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_IDLE_TIMEOUT_MS\s+(?P<value>\d+)u' },
-    { file = "python/caliper/_wire_frame.py", pattern = '^IDLE_TIMEOUT_MS = 30_000$' },
+    { file = "python/caliper/_wire_frame.py", pattern = '^IDLE_TIMEOUT_MS = 30_000\b' },
     { file = "web/src/protocol/messages.ts", pattern = 'idleTimeoutMs:\s*(?P<value>\d+),' },
-    { file = "src/host/net/hub.h", pattern = 'int idle_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.wire_action_wait_ms]
@@ -771,13 +794,14 @@ copies = [
 # websockets 15.0.1: "open_timeout=10" seconds across connect and upgrade.
 # https://websockets.readthedocs.io/en/15.0.1/reference/asyncio/client.html
 [limit.ws_connect_timeout_ms]
-summary = "Default opening timeout in milliseconds for the C++ WebSocket client, including TCP connect and HTTP upgrade."
+summary = "Default WebSocket opening timeout in milliseconds for the native and direct WebAssembly clients, including TCP connect and HTTP upgrade."
 source = "websockets 15.0.1 open_timeout defaults to 10 s for the complete opening exchange."
 status = "active"
 class = "wait"
 value = 10000
 copies = [
     { file = "src/host/net/ws.h", pattern = 'int connect_timeout_ms = (?P<value>\d+)\);' },
+    { file = "web/wasm/src/net_source.cpp", pattern = 'int kWebSocketOpenTimeoutMs = (?P<value>\d+);' },
 ]
 
 # websockets 15.0.1: "close_timeout=10" seconds, after queued local output.
@@ -5492,7 +5516,7 @@ copies = [
 
 [limit.py_watchdog_default_silence]
 summary = "Default silence window for shared progress watchdogs in Caliper Py."
-source = "Equals three 10 s heartbeats of the Caliper Net wire protocol (`30 s`) and resets whenever work advances."
+source = "The default silence window is 30 s. Progress resets the timer."
 status = "active"
 class = "wait"
 derive = { rule = "silence_watchdog", default = "30 s", heartbeat = "10 s", missed_heartbeats = 3 }
@@ -5735,7 +5759,7 @@ copies = [
 
 [limit.web_viewer_reconnect_backoff]
 summary = "Exponential reconnect backoff for disconnected browser streams in Caliper JS."
-source = "Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()` and Caliper Net idle timeout."
+source = "Retries indefinitely from 500 ms up to 30 s to match `caliper.connect()`."
 status = "active"
 class = "wait"
 derive = { rule = "exponential_backoff", base = "500 ms", cap = "30 s" }
@@ -7201,7 +7225,7 @@ copies = [
 ]
 
 [limit.web_socket_watchdog_poll_ms]
-summary = "Timer period in milliseconds for checking handshake, ping, and idle timeouts in Caliper JS."
+summary = "Timer period in milliseconds for checking the HELLO and WELCOME exchange and the heartbeat in Caliper JS."
 source = "One-second interval timer in `web/src/client/socket.ts`."
 status = "active"
 class = "tuning"

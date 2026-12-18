@@ -243,6 +243,10 @@ struct EntryDesc {
     const char* name = nullptr;    // the same in the WGSL, the MSL and the SPIR-V
     uint8_t stage = 0;             // one Stage bit
     uint16_t workgroup_size[3] = {1, 1, 1};   // compute entries
+    // Runtime WGSL translation emits a separate SPIR-V module for each entry.
+    // Generated programs can still supply one module in ProgramDesc.
+    const uint32_t* spirv = nullptr;
+    uint32_t spirv_bytes = 0;
 };
 struct ProgramDesc {
     const char* label = nullptr;
@@ -552,7 +556,9 @@ protected:
     virtual bool on_prepare_buffer_write(Serial, std::string*) { return true; }
     virtual void on_write_buffer(uint32_t slot, uint64_t offset, const void* data, uint64_t size,
                                  bool in_use) = 0;
-    virtual void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use) = 0;
+    // False with the reason when the upload failed; the texture then keeps no new contents.
+    virtual bool on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use,
+                                  std::string* error) = 0;
     virtual void* on_mapped(uint32_t slot) = 0;
     // Fills route, bytes_copied and reason; the core sets the handle, path and the stats.
     virtual bool on_import_buffer(uint32_t slot, const ExternalBuffer& ext, ImportResult* r) = 0;

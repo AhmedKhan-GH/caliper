@@ -11,6 +11,7 @@
 #include "caliper/live_net.h"
 #include "machine_budget.h"
 #include "net/json.h"
+#include "net/peer_heartbeat.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -239,9 +240,8 @@ private:
         bool helloed = false;
         bool attached = false;
         bool follows_default = true;
-        bool pinged = false;
         bool closing = false;
-        uint32_t nonce = 0;
+        PeerHeartbeat heartbeat;
         struct QueuedFrame {
             SharedBytes bytes;
             bool scene = false;
@@ -250,6 +250,7 @@ private:
             std::string view;
             uint64_t view_id = 0;
             uint32_t request_id = 0;
+            std::shared_ptr<SendReceipt> receipt = {};
         };
         std::deque<QueuedFrame> control;
         bool views_pending = false;
@@ -306,11 +307,10 @@ private:
     void loop();
     void up_loop();
     int next_timeout_ms();
-    bool xsend(Link& l, const SharedBytes& f);
+    bool xsend(Link& l, const SharedBytes& f, const std::shared_ptr<SendReceipt>& receipt = {});
     void xclose(Link& l, uint16_t code, const std::string& reason);
     size_t xqueued(const Link& l) const;
     bool xopen(const Link& l) const;
-    uint64_t xlast_input(const Link& l) const;
     void wake_all();
     void push_ctl(const char* kind, ConnId c, std::vector<uint8_t> frame = {});
     void set_attached(Link& l, bool on);
@@ -356,7 +356,7 @@ private:
     Json software_;
     size_t retain_;
     int max_conns_;
-    int handshake_ms_, ping_ms_, idle_ms_;
+    int handshake_ms_, ping_ms_, pong_ms_;
     std::map<std::string, Asset> assets_;
 
     mutable std::mutex mu_;

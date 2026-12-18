@@ -598,28 +598,32 @@ def test_handshake_timeout_4003(mode, monkeypatch):
                            close_timeout=None, ping_interval=None) as ws:
             with pytest.raises(ConnectionClosed):
                 await ws.recv()
-            return ws.close_code
+            return ws.close_code, ws.close_reason
     try:
-        assert run(go()) == w.CLOSE_HANDSHAKE_TIMEOUT
+        assert run(go()) == (w.CLOSE_HANDSHAKE_TIMEOUT, "The peer did not complete the handshake.")
     finally:
         server.close()
 
 
-def test_idle_ping_then_4004(mode, monkeypatch):
+@pytest.mark.parametrize("wrong_nonce", [False, True], ids=["no-reply", "wrong-nonce"])
+def test_only_matching_pong_keeps_the_connection(mode, monkeypatch, wrong_nonce):
     monkeypatch.setattr(w, "PING_INTERVAL_MS", 1000)
-    monkeypatch.setattr(w, "IDLE_TIMEOUT_MS", 3000)
+    monkeypatch.setattr(w, "PONG_TIMEOUT_MS", 3000)
     server = caliper.serve()
 
     async def go():
         async with Client(server, answer_ping=False) as c:
-            ping = await c.expect(w.Ping)
-            assert isinstance(ping.nonce, int)
+            first = await c.expect(w.Ping)
+            await c.send(w.Pong(first.nonce))
+            second = await c.expect(w.Ping)
+            assert second.nonce != first.nonce
+            if wrong_nonce:
+                await c.send(w.Pong(first.nonce))
             with pytest.raises(ConnectionClosed):
-                while True:
-                    await c.ws.recv()
-            return c.ws.close_code
+                await c.expect(w.Ping)
+            return c.ws.close_code, c.ws.close_reason
     try:
-        assert run(go()) == w.CLOSE_IDLE_TIMEOUT
+        assert run(go()) == (w.CLOSE_IDLE_TIMEOUT, "The peer did not answer the ping.")
     finally:
         server.close()
 
@@ -2216,50 +2220,204 @@ def test_view_subscribed_while_a_series_ticks_alone(server, device, cadence, mon
 # ---------------------------------------------------------------------------
 # a viewer that sends and never reads
 # ---------------------------------------------------------------------------
-def test_control_queue_is_bounded_for_a_peer_that_never_reads(server):
-    """A viewer floods requests that each get a reply (ATTACH to an unknown
-    session) and PINGs, and reads nothing. The server's control queue for it
-    stays within its limits and the connection is closed with 1008 once they
-    are reached; training calls keep returning throughout."""
+async def _overflow_with_sessions_held(server, show, attach, ping, monkeypatch):
+    """Keep the writer in its first send after WELCOME while the reader fills the queue."""
+    from websockets.asyncio.server import ServerConnection
+
+    blocked = Future()
+    release = Future()
+    retired = Future()
+    peak = 0
+    send = ServerConnection.send
+
+    with monkeypatch.context() as hooks:
+        async def hold_sessions(ws, message, *args, **kwargs):
+            if (ws in server._listener.conns and isinstance(message, bytes)
+                    and w.decode_frame(message).type == w.MsgType.SESSIONS
+                    and not blocked.done() and blocked.set_running_or_notify_cancel()):
+                try:
+                    link, = server.producer.links
+                    handle = link.handle
+                    close = link.close
+
+                    def measure(frame):
+                        nonlocal peak
+                        peak = max(peak, len(link.control))
+                        handle(frame)
+                        peak = max(peak, len(link.control))
+
+                    def record_close():
+                        try:
+                            close()
+                        except BaseException as exc:
+                            retired.set_exception(exc)
+                            raise
+                        retired.set_result(None)
+
+                    hooks.setattr(link, "handle", measure)
+                    hooks.setattr(link, "close", record_close)
+                except BaseException as exc:
+                    blocked.set_exception(exc)
+                    raise
+                blocked.set_result(None)
+                await asyncio.shield(asyncio.wrap_future(release))
+            return await send(ws, message, *args, **kwargs)
+
+        hooks.setattr(ServerConnection, "send", hold_sessions)
+        async with connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                           open_timeout=None, close_timeout=None, max_queue=1) as ws:
+            writer = asyncio.wrap_future(blocked)
+            try:
+                await ws.send(w.encode(w.Hello("viewer", software={"name": "flood", "version": "0"})))
+                assert isinstance(w.decode(await ws.recv()), w.Welcome)
+                peer = asyncio.create_task(ws.recv())
+                try:
+                    done, _ = await asyncio.wait({writer, peer}, return_when=asyncio.FIRST_COMPLETED)
+                    if writer in done:
+                        writer.result()
+                    if peer in done:
+                        peer.result()
+                        pytest.fail("The viewer received a frame before the SESSIONS hold.")
+                finally:
+                    peer.cancel()
+                    await asyncio.gather(peer, return_exceptions=True)
+
+                await ws.send(ping)
+                with pytest.raises(ConnectionClosed) as ended:
+                    while True:
+                        show()
+                        await ws.send(attach)
+                assert ended.value.rcvd is not None and ended.value.rcvd.code == _net.CLOSE_OVERFLOW, ended.value
+            finally:
+                blocked.cancel()
+                release.set_result(None)
+                ws.transport.abort()
+                await ws.wait_closed()
+                await asyncio.gather(writer, return_exceptions=True)
+                if not blocked.cancelled() and blocked.exception() is None:
+                    await asyncio.wrap_future(retired)
+
+    stats = server.stats()
+    return peak, stats["producer"].get("overflow_closed", 0), len(stats["connections"])
+
+
+def test_control_queue_is_bounded_for_a_peer_that_never_reads(server, mode, monkeypatch, request):
+    """A viewer sends requests for an unknown session and PINGs. It reads no
+    application data during the flood. The server closes with code 1008 at the
+    queue cap, and training calls keep returning."""
     limit = _net.MAX_CONTROL_FRAMES
     W = torch.randn(64, 64)
     attach = w.encode(w.Attach("no-such-session"))
     ping = w.encode(w.Ping(7))
 
-    def conns():
-        return {c["id"]: c for c in server.stats()["connections"]}
-
     async def go():
-        ws = await connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
-                           close_timeout=1, max_queue=1)
-        await ws.send(w.encode(w.Hello("viewer", software={"name": "flood", "version": "0"})))
-        peak, closed = 0, False
-        for i in range(4 * limit):
-            caliper.show(W, name="w")                 # the training loop goes on
+        viewer = Client(server, max_queue=1)
+        retired = Future()
+        peak = 0
+        held = False
+        welcomed = False
+        peer_close = None
+        close = _net.Link.close
+
+        def show():
+            return caliper.show(W, name="w", rate=0)
+
+        def record_close(link):
+            if link.p is not server.producer:
+                return close(link)
             try:
-                await ws.send(ping if i % 100 == 0 else attach)
-            except ConnectionClosed:
-                closed = True
-                break
-            if i % 500 == 0:
-                await asyncio.sleep(0)                # let the server's own loop run (Python sender)
-                cs = conns()
-                peak = max([peak] + [c.get("control_frames", 0) for c in cs.values()])
-                if server.stats()["producer"].get("overflow_closed", 0):
-                    closed = True
-                    break
-        # A connection that closes for another reason ends the wait, and the count check fails.
-        while not server.stats()["producer"].get("overflow_closed", 0) and conns():
-            caliper.show(W, name="w")
-            await asyncio.sleep(0.01)
-        n = server.stats()["producer"].get("overflow_closed", 0)
-        # the connection goes away on the server's side
-        while conns():
-            await asyncio.sleep(0.01)
-        left = len(conns())
-        ws.transport.abort()
-        return closed, peak, n, left
-    closed, peak, n, left = run(go())
+                close(link)
+            except BaseException as exc:
+                retired.set_exception(exc)
+                raise
+            retired.set_result(None)
+
+        def pending():
+            nonlocal peak
+            stats = server.stats()
+            connections = stats["connections"]
+            peak = max(peak, max((c["control_frames"] for c in connections), default=0))
+            return bool(connections) and not retired.done() and not stats["producer"].get("overflow_closed", 0)
+
+        async def flood():
+            await viewer.ws.send(ping)
+            while True:
+                caliper.show(W, name="w")
+                # Give the queue observer a turn even when send completes without a drain.
+                await asyncio.create_task(viewer.ws.send(attach))
+
+        with monkeypatch.context() as hooks:
+            hooks.setattr(_net.Link, "close", record_close)
+            async with connect(viewer.url, max_size=None, compression=None, ping_interval=None,
+                               open_timeout=None, close_timeout=None, max_queue=viewer.max_queue) as ws:
+                viewer.ws = ws
+                try:
+                    await ws.send(w.encode(w.Hello("viewer", software={"name": "flood", "version": "0"})))
+                    viewer.welcome = await viewer.expect(w.Welcome)
+                    welcomed = True
+                    await confirm_attachment(viewer)
+                    reply = await viewer.subscribe(1, "w", pump=show)
+                    assert reply.error is None, reply.error
+                    await viewer.expect(w.Snapshot, pump=show)
+
+                    ws.transport.pause_reading()
+                    try:
+                        while pending():
+                            show()
+                            try:
+                                held = await _write_blocked(server)
+                            except (AssertionError, ValueError):
+                                if server.stats()["connections"]:
+                                    raise
+                                break
+                            if held:
+                                break
+                        if held and pending():
+                            sending = asyncio.create_task(flood())
+                            try:
+                                while not sending.done() and pending():
+                                    # Observe native pump rounds even if the client send waits.
+                                    await asyncio.to_thread(server.nio.listen, server.port)
+                                if sending.done():
+                                    sending.result()
+                            finally:
+                                sending.cancel()
+                                await asyncio.gather(sending, return_exceptions=True)
+                    finally:
+                        ws.transport.resume_reading()
+
+                    while True:
+                        await ws.recv()
+                except ConnectionClosed as exc:
+                    peer_close = exc
+                finally:
+                    if peer_close is None:
+                        ws.transport.abort()
+                    await ws.wait_closed()
+                    # An early close may follow native ownership without a delivered WELCOME.
+                    if welcomed or server.counters.get("connections", 0):
+                        await asyncio.wrap_future(retired)
+
+        stats = server.stats()
+        n = stats["producer"].get("overflow_closed", 0)
+        left = len(stats["connections"])
+        received = peer_close.rcvd if peer_close is not None else None
+        outcome = (f"peer close {received.code}: {received.reason}" if received
+                   else f"socket close {viewer.ws.close_code}, peer close cause unknown")
+        request.node.add_report_section(
+            "call", "Native queue outcome",
+            f"Retained control observed: {held}. Peak: {peak}. Overflows: {n}. Links left: {left}. {outcome}.")
+        if n and not held:
+            pytest.fail("The native link reached the cap before backpressure was observed.")
+        if n and received and received.code != _net.CLOSE_OVERFLOW:
+            pytest.fail(f"The native link reached the cap and reported a different close: {outcome}")
+        return peak, n, left
+
+    if mode == "python":
+        peak, n, left = run(_overflow_with_sessions_held(
+            server, lambda: caliper.show(W, name="w"), attach, ping, monkeypatch))
+    else:
+        peak, n, left = run(go())
     assert n == 1 and left == 0
     assert peak <= limit
     assert caliper.show(W, name="w") is False         # still returns at once, nothing attached

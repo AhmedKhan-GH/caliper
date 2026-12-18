@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -155,8 +156,10 @@ private:
 
     View* by_sub(uint32_t sub);
     View* by_id(uint64_t id);
-    void send(const std::vector<uint8_t>& frame);
-    template <class M> void send_msg(const M& m);
+    bool send(std::vector<uint8_t>& frame);
+    template <class M> bool send_msg(const M& m);
+    bool transmitted(uint64_t end) const;
+    void fail_connection(unsigned short code, const char* reason);
     void subscribe(View& v);
     void resubscribe(View& v);
     void set_state(const std::string& s);
@@ -165,6 +168,7 @@ private:
     Callbacks cb_;
     int socket_ = 0;
     bool welcomed_ = false, closed_ = false, ended_ = false;
+    const char* local_failure_ = nullptr;
     std::string state_ = "connecting";
     std::string session_id_, script_;
     uint64_t start_unix_ms_ = 0;
@@ -172,7 +176,17 @@ private:
     std::vector<View> views_;
     bool views_changed_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, next_nonce_ = 1;
-    double last_rx_ms_ = 0.0, last_ping_ms_ = 0.0;
+    uint64_t bytes_queued_ = 0;
+    std::optional<double> opening_deadline_;
+    std::optional<uint64_t> hello_end_;
+    std::optional<double> handshake_deadline_;
+    double next_ping_ms_ = 0;
+    struct PendingPing {
+        uint32_t nonce;
+        uint64_t end;
+        std::optional<double> deadline;
+    };
+    std::optional<PendingPing> ping_;
     uint64_t messages_ = 0, bytes_ = 0;
     caliper_live::StampClock clock_;
     std::vector<uint8_t> out_;        // reused encode buffer

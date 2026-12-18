@@ -24,11 +24,6 @@
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
 
-#if defined(__APPLE__)
-#include "gfx/metal_backend.h"
-#include "gfx/shaders/generated/programs_metal.h"
-#endif
-
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui_piece/ui_piece_input.h"
@@ -1875,6 +1870,7 @@ struct BlueprintRuntime::SceneStates {
     std::unique_ptr<caliper_gfx::Backend> gfx;
     caliper_gfx::Backend* backend = nullptr;
     const caliper_gfx::ProgramDesc* programs = nullptr;
+    ComponentBackendOpener fallback_opener;
     std::map<std::string, caliper_live_views::SceneRectState> by_panel;
     std::map<std::string, std::unique_ptr<EntityPanel>> entities;
     EntityPanel& entity(const std::string& id) {
@@ -2238,8 +2234,8 @@ bool BlueprintRuntime::shared_scene_layer(caliper_gfx::Backend** backend,
             if (core) {
                 if (!caliper_live_views::open_layer(core, "scenes", &scenes_->gfx,
                         &scenes_->backend, &scenes_->programs, why)) return false;
-            } else if (const ComponentBackendOpener& fallback = component_backend_opener()) {
-                if (!fallback(&scenes_->gfx, &scenes_->backend, &scenes_->programs)) return false;
+            } else if (scenes_->fallback_opener) {
+                if (!scenes_->fallback_opener(&scenes_->gfx, &scenes_->backend, &scenes_->programs)) return false;
             } else {
                 return false;
             }
@@ -2915,6 +2911,7 @@ struct BlueprintRuntime::UiPanelStates {
 
 BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures, bool live_pieces)
     : textures_(textures), scenes_(std::make_unique<SceneStates>()), ui_states_(std::make_unique<UiPanelStates>()) {
+    scenes_->fallback_opener = component_backend_opener();
     ui_states_->live = live_pieces;
     ui_states_->scene_host.set_backend_opener(
         [this](caliper_gfx::Backend** out_gfx, const caliper_gfx::ProgramDesc** out_programs) -> bool {
@@ -5439,8 +5436,7 @@ struct OffscreenUiSession::Impl {
          const PreparedUi& data,
          caliper_builder::ValueStore* vals,
          caliper_builder::StepHistorySource* hist,
-         void* native_device,
-         void* native_queue,
+         const BlueprintRuntime::SceneLayer& open_scene_layer,
          std::string workspace_override)
         : blueprint(bp), panel_id(std::move(pid)), ui_data(data), values(vals), history(hist) {
         const std::string workspace = workspace_override.empty() ? current_program_workspace() : workspace_override;
@@ -5501,20 +5497,14 @@ struct OffscreenUiSession::Impl {
         }
         draw_host->reconcile(blueprint);
 
-#if defined(__APPLE__)
-        if (native_device && native_queue) {
-            gfx = caliper_gfx::make_metal_backend(native_device, native_queue);
-            if (gfx) {
-                scene_host.set_backend(gfx.get(), caliper_gfx::shaders::kMetalPrograms);
-                scene_host.set_draw_feed_resolver([this](const std::string& pid_req) {
-                    return draw_host ? draw_host->feed(pid_req) : nullptr;
-                });
-            }
+        caliper_gfx::Backend* backend = nullptr;
+        const caliper_gfx::ProgramDesc* programs = nullptr;
+        if (open_scene_layer && open_scene_layer(&gfx, &backend, &programs, nullptr)) {
+            scene_host.set_backend(backend, programs);
+            scene_host.set_draw_feed_resolver([this](const std::string& pid_req) {
+                return draw_host ? draw_host->feed(pid_req) : nullptr;
+            });
         }
-#else
-        (void)native_device;
-        (void)native_queue;
-#endif
 
         ui_host.set_scene_provider(&scene_host);
         if (resolved.foreign_review.has_value()) {
@@ -5543,10 +5533,9 @@ OffscreenUiSession::OffscreenUiSession(
     const PreparedUi& ui_data,
     caliper_builder::ValueStore* values,
     caliper_builder::StepHistorySource* history,
-    void* native_device,
-    void* native_queue,
+    const BlueprintRuntime::SceneLayer& open_scene_layer,
     std::string workspace)
-    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, native_device, native_queue,
+    : impl_(std::make_unique<Impl>(blueprint, panel_id, ui_data, values, history, open_scene_layer,
                                    std::move(workspace))) {}
 
 OffscreenUiSession::~OffscreenUiSession() = default;

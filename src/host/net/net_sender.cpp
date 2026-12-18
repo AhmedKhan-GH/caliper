@@ -126,7 +126,7 @@ NetSender::NetSender(int port, std::string token, std::string identity_json, std
       max_conns_(max_connections),
       handshake_ms_(handshake_ms),
       ping_ms_(ping_ms),
-      idle_ms_(idle_ms) {
+      pong_ms_(idle_ms) {
     std::string err;
     if (!Json::parse(identity_json.data(), identity_json.size(), &identity_, &err) ||
         !wire::Identity::parse(identity_, &ident_))
@@ -894,8 +894,8 @@ int NetSender::next_timeout_ms() {
     return (int)((wait + 999999ull) / 1000000ull);
 }
 
-bool NetSender::xsend(Link& l, const SharedBytes& f) {
-    return l.upstream ? (client_ && client_->send(f)) : server_->send(l.id, f);
+bool NetSender::xsend(Link& l, const SharedBytes& f, const std::shared_ptr<SendReceipt>& receipt) {
+    return l.upstream ? (client_ && client_->send(f, receipt)) : server_->send(l.id, f, receipt);
 }
 
 void NetSender::xclose(Link& l, uint16_t code, const std::string& reason) {
@@ -910,10 +910,6 @@ size_t NetSender::xqueued(const Link& l) const {
 
 bool NetSender::xopen(const Link& l) const {
     return l.upstream ? (client_ && client_->state() == Client::State::Open) : server_->is_open(l.id);
-}
-
-uint64_t NetSender::xlast_input(const Link& l) const {
-    return l.upstream ? (client_ ? client_->last_input_ms() : 0) : server_->last_input_ms(l.id);
 }
 
 void NetSender::wake_all() {
@@ -1211,7 +1207,6 @@ void NetSender::on_message(Link& l, Event& e) {
         xclose(l, CALIPER_NET_CLOSE_UNSUPPORTED_DATA, "binary frames only");
         return;
     }
-    l.pinged = false;
     wire::Message m;
     const wire::DecodeResult r = wire::decode(e.data.data(), e.data.size(), &m);
     if (r.status == wire::DecodeResult::Status::BadFrame) {
@@ -1247,6 +1242,7 @@ void NetSender::on_message(Link& l, Event& e) {
             return;
         }
         l.helloed = true;
+        l.heartbeat.start(monotonic_ms());
         l.cap_text_params = controls_ && announces(h->capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
         l.cap_interpretation = interpretation_ && announces(h->capabilities, CALIPER_NET_CAP_INTERPRETATION);
         l.cap_controls = controls_ && announces(h->capabilities, CALIPER_NET_CAP_CONTROLS);
@@ -1309,7 +1305,9 @@ void NetSender::on_message(Link& l, Event& e) {
     if (auto* p = std::get_if<wire::Ping>(&m)) {
         l.pong_pending = true;
         l.pong_nonce = p->nonce;
-    } else if (std::holds_alternative<wire::Pong>(m) || std::holds_alternative<wire::Unknown>(m)) {
+    } else if (auto* pong = std::get_if<wire::Pong>(&m)) {
+        l.heartbeat.pong(pong->nonce);
+    } else if (std::holds_alternative<wire::Unknown>(m)) {
     } else if (auto* a = std::get_if<wire::Attach>(&m)) {
         l.follows_default = false;
         if (a->session && *a->session != ident_.id) {
@@ -1458,18 +1456,23 @@ void NetSender::timers() {
 }
 
 void NetSender::timer(Link& l, uint64_t now) {
-    if (l.closing) return;
+    // The pump owns the close for an overflow already found during dispatch.
+    if (l.overflow || l.closing || !xopen(l)) return;
     if (!l.helloed) {
         if (now - l.opened_ms >= (uint64_t)handshake_ms_)
-            xclose(l, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, "no hello");
+            xclose(l, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, kPeerHandshakeTimeout);
         return;
     }
-    const uint64_t idle = now - xlast_input(l);
-    if (idle >= (uint64_t)idle_ms_) {
-        xclose(l, CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
-    } else if (idle >= (uint64_t)ping_ms_ && !l.pinged) {
-        queue(l, wire::Ping{++l.nonce});
-        l.pinged = true;
+    if (l.heartbeat.expired_after_input(now, pong_ms_, [&] {
+            return l.upstream ? client_->snapshot_input() : server_->snapshot_input(l.id);
+        })) {
+        xclose(l, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
+    } else if (l.heartbeat.due(now, ping_ms_)) {
+        l.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
+            if (!push_control(l, std::move(frame))) return false;
+            l.control.back().receipt = receipt;
+            return true;
+        });
     }
 }
 
@@ -1482,6 +1485,7 @@ void NetSender::pump(Link& l, bool final) {
     const uint64_t now = now_ns();
     while (final || xqueued(l) < kRoom) {
         SharedBytes f;
+        std::shared_ptr<SendReceipt> receipt;
         std::string eval_id;
         bool terminal = false, sending_views = false;
         if (l.pong_pending) {
@@ -1512,6 +1516,7 @@ void NetSender::pump(Link& l, bool final) {
         } else if (!l.control.empty()) {
             Link::QueuedFrame qf = std::move(l.control.front());
             l.control.pop_front();
+            receipt = std::move(qf.receipt);
             terminal = qf.terminal;
             if (!qf.coalesce_key.empty()) {
                 auto it = l.coalesced.find(qf.coalesce_key);
@@ -1540,7 +1545,8 @@ void NetSender::pump(Link& l, bool final) {
             break;
         }
         const auto start = caliper_load::file && !eval_id.empty() ? caliper_load::now() : 0;
-        if (!xsend(l, f)) {
+        if (!xsend(l, f, receipt)) {
+            if (receipt) l.heartbeat.discard_ping();
             if (terminal) xclose(l, kCloseOverflow, "cannot send required outcome");
             break;
         }
@@ -1653,7 +1659,7 @@ void NetSender::up_loop() {
         std::string err;
         bool ok = client_->connect(url, &err);
         const ConnId cid = next_up_id_++;
-        const uint64_t t0 = monotonic_ms();
+        auto hello_sent = std::make_shared<SendReceipt>();
         bool helloed = false, closed = !ok;
         bool announced_full_occlusion = false;
         while (ok && !closed && !up_stop_.load()) {
@@ -1669,17 +1675,20 @@ void NetSender::up_loop() {
                     announced_full_occlusion = announces(h.capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
                     h.software = software_;
                     h.session = hello_id;
-                    if (SharedBytes b = encode_message(h)) client_->send(b);
-                } else if (e.type == T::Message && !helloed) {
+                    const SharedBytes frame = encode_message(h);
+                    if (client_->state() == Client::State::Open && (!frame || !client_->send(frame, hello_sent))) {
+                        err = "could not send HELLO to the hub";
+                        client_->close(CALIPER_NET_CLOSE_PROTOCOL_ERROR, err);
+                    }
+                } else if (e.type == T::Message && !helloed && err.empty()) {
                     wire::Message m;
                     const wire::DecodeResult r = wire::decode(e.data.data(), e.data.size(), &m);
-                    auto* w = r.ok() ? std::get_if<wire::Welcome>(&m) : nullptr;
+                    auto* w = e.binary && r.ok() ? std::get_if<wire::Welcome>(&m) : nullptr;
                     wire::Identity got;
                     if (!w || w->role != CALIPER_NET_ROLE_HUB || !wire::Identity::parse(w->session, &got)) {
                         err = "the hub's first message was not a WELCOME with a session";
-                        client_->close(CALIPER_NET_CLOSE_PROTOCOL_ERROR, "no welcome");
-                        closed = true;
-                        break;
+                        client_->close(CALIPER_NET_CLOSE_PROTOCOL_ERROR, err);
+                        continue;
                     }
                     helloed = true;
                     up_session_ = got.id;
@@ -1691,7 +1700,7 @@ void NetSender::up_loop() {
                     l.upstream = true;
                     l.helloed = true;
                     l.follows_default = false;
-                    l.opened_ms = monotonic_ms();
+                    l.heartbeat.start(monotonic_ms());
                     l.cap_text_params = controls_ && announces(w->capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
                     l.cap_interpretation =
                         interpretation_ && announces(w->capabilities, CALIPER_NET_CAP_INTERPRETATION);
@@ -1720,15 +1729,16 @@ void NetSender::up_loop() {
                     if (it != links_.end()) on_message(it->second, e);
                 } else if (e.type == T::Closed) {
                     closed = true;
-                    err = e.reason.empty() ? "closed with " + std::to_string(e.code) : e.reason;
+                    if (!e.reason.empty()) err = e.reason;
+                    else if (err.empty()) err = "closed with " + std::to_string(e.code);
                 }
             }
             if (closed) break;
-            if (!helloed && monotonic_ms() - t0 >= (uint64_t)handshake_ms_) {
-                err = "no WELCOME from the hub";
-                client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, "no welcome");
-                closed = true;
-                break;
+            const auto sent = hello_sent->sent_ms();
+            if (!helloed && client_->state() == Client::State::Open && sent &&
+                monotonic_ms() - *sent >= (uint64_t)handshake_ms_) {
+                err = kPeerHandshakeTimeout;
+                client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, err);
             }
             auto it = links_.find(cid);
             if (it != links_.end()) {

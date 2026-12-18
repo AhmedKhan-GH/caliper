@@ -600,7 +600,10 @@ namespace {
 
 struct StalledCleanup final : caliper_surface::Session {
     void poll(InstrumentEntry& entry) override {
-        if (exited) entry.status = InstrumentStatus::Ready;
+        if (entry.status == InstrumentStatus::Closing && reaped()) {
+            entry.status = InstrumentStatus::Ready;
+            entry.status_text.clear();
+        }
     }
     void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
     void close_page() override { closing = true; }
@@ -744,4 +747,53 @@ TEST_CASE("loader: launch refuses a faulted host until child reap and service co
     const auto* status = reply.find("status");
     REQUIRE(status);
     CHECK(status->as_string() == "PENDING");
+}
+
+TEST_CASE("loader: relaunch waits for service cleanup after a clean child exit") {
+    int hosts_started = 0;
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    loader.set_process_factory([&](InstrumentEntry&) {
+        ++hosts_started;
+        return std::make_unique<StalledCleanup>();
+    });
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    const int index = loader.find("ai.caliperapp.test.throwing");
+    REQUIRE(index >= 0);
+    REQUIRE(loader.launch(index, {}));
+    auto& entry = loader.at(index);
+    auto* previous = static_cast<StalledCleanup*>(entry.process.get());
+    REQUIRE(previous);
+
+    previous->services_closed = false;
+    loader.teardown(index);
+    REQUIRE(previous->closing);
+    previous->exited = true;
+    loader.poll_processes();
+    CHECK(entry.status == InstrumentStatus::Closing);
+
+    int open_page_calls = 0;
+    const auto open_page = [&] {
+        ++open_page_calls;
+        return loader.launch(index, {});
+    };
+    const auto refused = launch_library(loader, index, false, open_page);
+    CHECK(refused.status == 409);
+    CHECK(refused.code == caliper_codes::kAppLaunchRefused);
+    CHECK(open_page_calls == 0);
+    REQUIRE_FALSE(loader.launch(index, {}));
+    REQUIRE(entry.process.get() == previous);
+    CHECK(hosts_started == 1);
+
+    previous->services_closed = true;
+    loader.poll_processes();
+    CHECK(entry.status == InstrumentStatus::Ready);
+    CHECK(entry.status_text.empty());
+    CHECK_FALSE(entry.process);
+    CHECK_FALSE(entry.process_fault);
+
+    const auto launched = launch_library(loader, index, false, open_page);
+    REQUIRE_MESSAGE(launched.status == 200, launched.body);
+    CHECK(entry.status == InstrumentStatus::Active);
+    CHECK(open_page_calls == 1);
+    CHECK(hosts_started == 2);
 }

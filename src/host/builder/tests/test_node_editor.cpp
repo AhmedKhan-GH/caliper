@@ -255,11 +255,37 @@ struct HeadlessImGui {
 
 }  // namespace
 
-TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
+TEST_CASE("node_editor: Graph is available in Build mode by default") {
+    ScopedEnvVar unset_gate(caliper_env::kNodeEditor, std::nullopt);
+    const blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
+    BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp));
+    HeadlessImGui ui;
+    BlueprintRect button, graph_canvas;
+
+    CHECK(pane.node_editor_enabled());
+    CHECK_FALSE(pane.build_mode());
+    CHECK_FALSE(pane.graph_mode());
+    ui.draw_frame(pane);
+    CHECK_FALSE(pane.item_rect("bar:graph", &button));
+
+    pane.set_build_mode(true);
+    ui.draw_frame(pane);
+    CHECK_FALSE(pane.graph_mode());
+    CHECK_FALSE(pane.item_rect("graph:canvas", &graph_canvas));
+    CHECK(pane.item_rect("bar:canvas", &button));
+    REQUIRE(pane.item_rect("bar:graph", &button));
+
+    ui.click_point(pane, button.x + button.w * 0.5f, button.y + button.h * 0.5f);
+    CHECK(pane.graph_mode());
+    CHECK(pane.item_rect("graph:canvas", &graph_canvas));
+    CHECK(pane.sent().empty());
+}
+
+TEST_CASE("node_editor: explicit CALIPER_NODE_EDITOR gate and option precedence") {
     const blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
 
     {
-        ScopedEnvVar unset_gate(caliper_env::kNodeEditor, std::nullopt);
+        ScopedEnvVar off_gate(caliper_env::kNodeEditor, "0");
         auto port = std::make_unique<ReadOnlyMemoryPort>(bp);
         auto* raw = port.get();
         BuilderPane pane(std::move(port));
@@ -293,8 +319,10 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
 
     {
         ScopedEnvVar off_gate(caliper_env::kNodeEditor, "0");
-        BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp));
-        CHECK_FALSE(pane.node_editor_enabled());
+        BuilderPane::Options opts;
+        opts.node_editor = true;
+        BuilderPane pane(std::make_unique<ReadOnlyMemoryPort>(bp), opts);
+        CHECK(pane.node_editor_enabled());
     }
 
     {
@@ -303,6 +331,11 @@ TEST_CASE("node_editor: default off gate and CALIPER_NODE_EDITOR toggle") {
         CHECK(pane.node_editor_enabled());
         pane.set_graph_mode(true);
         CHECK(pane.graph_mode());
+
+        BuilderPane::Options opts;
+        opts.node_editor = false;
+        BuilderPane disabled_pane(std::make_unique<ReadOnlyMemoryPort>(bp), opts);
+        CHECK_FALSE(disabled_pane.node_editor_enabled());
     }
 }
 
