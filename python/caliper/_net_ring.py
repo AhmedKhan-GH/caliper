@@ -919,9 +919,8 @@ class NetRing:
         self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, ref_stamps, tick)
 
     def _move(self, s: SeriesState, chunk, n: int, dev, stamps: list, tick: Tick | None = None) -> None:
-        """Queue chunk's n values to pinned host memory (a buffer the pump has
-        finished with when there is one): into ``tick``, whose event covers it,
-        or with an event of its own."""
+        """Queue the copy to host memory. MPS can share the tick event.
+        A CUDA chunk records its own event on the stream that copies it."""
         import torch
         pin = dev.type != "cpu"
         buf = None
@@ -933,10 +932,19 @@ class NetRing:
         if buf is None:
             # Host memory whatever the caller's default device is, as a stage's buffers.
             buf = torch.empty(max(n, SERIES_CHUNK), dtype=torch.float32, device="cpu", pin_memory=pin)
-        buf[:n].copy_(chunk, non_blocking=pin)                # casts to float32 if needed
+        event = None
+        if dev.type == "cuda":
+            stream = torch.cuda.current_stream(dev)
+            with torch.cuda.stream(stream):
+                buf[:n].copy_(chunk, non_blocking=True)
+                chunk.record_stream(stream)
+                event = torch.cuda.Event()
+                event.record(stream)
+        else:
+            buf[:n].copy_(chunk, non_blocking=pin)            # casts to float32 if needed
         mps = dev.type == "mps"
         self.counters["series_chunks"] += 1
-        c = Chunk(buf, n, time.monotonic_ns(), None, mps, stamps)
+        c = Chunk(buf, n, time.monotonic_ns(), event, mps, stamps)
         if tick is not None:
             tick.chunks.append((s, c))
             tick.mps = tick.mps or mps
