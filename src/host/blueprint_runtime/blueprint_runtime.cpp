@@ -1765,7 +1765,7 @@ void draw_blueprint_held_title(ImDrawList* dl, const ImRect& strip, const std::s
                                const caliper_ui::UiPanelDrawOutput& output, const BlueprintLook& L) {
     // Reserve the full retained step before fitting the title. The stage can
     // use only the room left by the title and the step.
-    const auto step = output.kept_last_good_frame ? output.shown_step : std::nullopt;
+    const auto step = displayed_ui_step(&output);
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
     dl->PushClipRect(strip.Min, strip.Max, true);
     if (step) {

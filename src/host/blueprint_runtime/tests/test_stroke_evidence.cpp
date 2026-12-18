@@ -17,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <set>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -2245,6 +2246,137 @@ end }
     upload.ready = true;
     while (!surface.frame(draw)) std::this_thread::yield();
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE("Stroke Evidence preserves Previous on a published redraw before replacement") {
+    Surface surface;
+    Pen p(true);
+    p.history.select_run("run");
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    UiPanelHost panel{UiPanelHost::Mode::Live};
+    bool titled = true;
+    SUBCASE("The title owns the Previous label") {}
+    SUBCASE("The titleless body owns the Previous label") { titled = false; }
+    panel.set_piece(group.evidence, group.evidence, R"luau(
+return { draw = function(ctx: UiContext)
+    canvas.begin("marker", 120, 90)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+
+    constexpr ImU32 body_mark = IM_COL32(23, 191, 137, 255);
+    auto show = [&](int square, int rendered_square, const std::string& evaluation, int step,
+                    bool previous) {
+        auto draw = [&] {
+            p.begin(square);
+            REQUIRE(pen.problem().empty());
+            auto frame = p.input(group.evidence);
+            frame.frame = ImGui::GetFrameCount();
+            frame.states["square_size"] = square;
+            frame.held_mark_in_chrome = titled;
+            Controller::Placements places;
+            auto& place = places[group.evidence];
+            place.current = pen.current;
+            auto out = UiLivePanel::draw_linked(panel, {12, 44}, {500, 305}, frame, {}, place);
+            pen.stage(places);
+            auto* list = ImGui::GetWindowDrawList();
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, body_mark);
+            place.commit(out, frame);
+            ImGui::PopStyleColor();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            REQUIRE_FALSE(out.stopped);
+            if (!out.published) return false;
+            CHECK_FALSE(out.kept_last_good_frame);
+            CHECK(out.shown_step == step);
+            CHECK(out.held_mark == previous);
+            CHECK((out.held_stage.label == "Previous") == previous);
+            CHECK(pen.displayed_id() == evaluation);
+            const auto* linked = UiLivePanel::linked_frame(panel, ImGui::GetFrameCount());
+            REQUIRE(linked);
+            REQUIRE_FALSE(linked->bound_sources.empty());
+            for (const auto& source : linked->bound_sources) CHECK(source.evaluation_id == evaluation);
+            CHECK(linked->raw_sources.at("eval_reply").shape.front() ==
+                  1 + (29 - rendered_square) * (29 - rendered_square));
+            // Use the same held-title renderer as the deferred native header.
+            caliper_host::BlueprintLook look;
+            const ImRect strip({12, 12}, {500, 38});
+            const int title_begin = list->VtxBuffer.Size;
+            if (titled && out.held_mark && !out.running)
+                caliper_host::draw_blueprint_held_title(list, strip, "Stroke Evidence", out, look);
+            std::vector<ImVec2> ink;
+            for (int i = title_begin; i < list->VtxBuffer.Size; ++i) {
+                const auto& vertex = list->VtxBuffer[i];
+                if (vertex.col != look.accent) continue;
+                CHECK(strip.Contains(vertex.pos));
+                ink.push_back(vertex.uv);
+            }
+            const std::u16string_view expected = previous && titled ? u"Step 9  \u00b7  Previous" : u"";
+            auto* font = ImGui::GetFont()->GetFontBaked(look.mono_size);
+            REQUIRE(font);
+            std::size_t offset = 0;
+            for (const auto character : expected) {
+                if (character == u' ') continue;
+                const auto* glyph = font->FindGlyph(character);
+                REQUIRE(glyph);
+                REQUIRE(offset < ink.size());
+                CHECK(ink[offset].x == glyph->U0);
+                CHECK(ink[offset].y == glyph->V0);
+                offset += 4;
+            }
+            CHECK(ink.size() == offset);
+            return true;
+        };
+        while (!surface.frame(draw)) std::this_thread::yield();
+        CHECK(surface.drew(body_mark) == (previous && !titled));
+    };
+
+    auto reply = [&](const Request& request, int square, int step) {
+        auto watch = std::make_shared<Watch>();
+        pen.admitted(watch);
+        std::vector<float> input(784);
+        const auto& bytes = *request.command.buffers.at("values");
+        REQUIRE(bytes.size() == input.size() * sizeof(float));
+        std::memcpy(input.data(), bytes.data(), bytes.size());
+        watch->outcome.frame = full(request.command.evaluation_id, step, 0, input, false, square);
+        watch->outcome.stamp = step;
+        *request.receipt = true;
+        return watch;
+    };
+
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    const auto first = pen.submit(group.pad);
+    REQUIRE(first);
+    auto initial = reply(*first, 6, 9);
+    show(6, 6, first->command.evaluation_id, 9, false);
+    CHECK(initial->retired);
+
+    UiPanelDrawOutput edit;
+    edit.state_writes = {{"square_size", 1.0}};
+    pen.intake(p.input(group.evidence, true), edit, -1);
+    REQUIRE(pen.writes.size() == 1);
+    CHECK(pen.writes.front().value == 1);
+    show(1, 6, first->command.evaluation_id, 9, true);
+
+    UiPanelDrawOutput pad;
+    auto next = Pen::request('b');
+    next.args = first->command.args;
+    next.args["expand"]["occlude"]["size"] = 1;
+    next.buffers["values"] = Pen::buffer(.25f);
+    next.evaluation_run = p.history.run();
+    pad.commands.push_back(std::move(next));
+    pen.intake(p.input(group.pad), pad, -1);
+    const auto replacement = pen.submit(group.pad);
+    REQUIRE(replacement);
+    CHECK(replacement->command.evaluation_id != first->command.evaluation_id);
+    auto accepted = reply(*replacement, 1, 10);
+    show(1, 1, replacement->command.evaluation_id, 10, false);
+    CHECK(accepted->retired);
+}
+#endif
 
 TEST_CASE("Stroke Evidence follows the cursor while the pad retains its stopped body") {
     Surface surface;

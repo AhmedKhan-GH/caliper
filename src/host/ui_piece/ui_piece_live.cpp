@@ -680,9 +680,20 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         out.shown_step.reset();
         return;
     }
+    // A cursor miss keeps the current controls. Only a returning panel
+    // must wait for a fresh body before it can accept input again.
+    const bool rejoining = !publish && fallback == Fallback::previous;
+    if (!rejoining) panel->linked_frame_ = ImGui::GetFrameCount();
+    if (publish) {
+        panel->promote(anchor.origin, anchor.surface, now, out);
+        if (frame_count) *frame_count = out.frames;
+    }
+    // A new draw can publish pixels that still belong to the previous evaluation.
     if (mark_previous) {
-        out.kept_last_good_frame = true;
-        out.shown_step = panel->shown_.output.shown_step;
+        if (!publish) {
+            out.kept_last_good_frame = true;
+            out.shown_step = panel->shown_.output.shown_step;
+        }
         out.held_mark = true;
         out.held_stage = {caliper::LoadStageId::frame, "Previous"};
     }
@@ -699,14 +710,7 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         list->AddText({pos.x + pad.x, pos.y + pad.y}, ImGui::GetColorU32(ImGuiCol_Text), label);
         list->PopClipRect();
     }
-    // A cursor miss keeps the current controls. Only a returning panel
-    // must wait for a fresh body before it can accept input again.
-    if (!publish && fallback == Fallback::previous) return;
-    panel->linked_frame_ = ImGui::GetFrameCount();
-    if (publish) {
-        panel->promote(anchor.origin, anchor.surface, now, out);
-        if (frame_count) *frame_count = out.frames;
-    }
+    if (rejoining) return;
     const auto& shown = panel->shown_;
     out.kept_last_good_frame = !out.published;
     panel->project(shown.pixels, anchor.origin, anchor.surface, true);
