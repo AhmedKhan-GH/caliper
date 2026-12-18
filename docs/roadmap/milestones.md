@@ -217,14 +217,17 @@ Each share link will have one role.
 | Link Role | Permitted Actions |
 |---|---|
 | **Can view** (default) | Watch the live run, switch tabs, scrub through steps, zoom and inspect the data. |
-| **Can control** | Use all **Can view** actions. Pause or stop the run, change run settings and approve agent actions. |
-| **Owner** | Use all **Can control** actions. Change or revoke share links. |
+| **Can control** | Use all **Can view** actions. Pause or stop the run and change run settings. |
+| **Can build** | Use all **Can control** actions. Ask the agent in chat to build or change instruments, and approve agent actions. |
+| **Owner** | Use all **Can build** actions. Change or revoke share links. |
 
-Each viewer’s tab, step, zoom and inspection choices will stay private. Run controls, settings and approvals will affect everyone. If actions conflict, the last action will take effect. The session log will show each run action and who took it. Everyone in the session will see this log.
+**Can build** is above **Can control** because agent actions run new code on the training machine. A pause or a stop does not.
+
+Each viewer’s tab, step, zoom and inspection choices will stay private. Run controls, settings, approvals and instrument changes will affect everyone. An instrument that a link holder builds or changes will appear for everyone in the session, and each viewer will still choose their own tab. If actions conflict, the last action will take effect. The session log will show each run action and instrument change, and who made it. Everyone in the session will see this log.
 
 After M23 adds saved runs and M18 adds recordings, links will stay valid after a run ends. Viewers will be able to scrub through the recorded run.
 
-An optional later change could show the status line and session log without WebGPU. This page would have no instrument views. Link holders with **Can control** could pause or stop the run and approve agent actions on this page.
+An optional later change could show the status line and session log without WebGPU. This page would have no instrument views. Link holders with **Can control** could pause or stop the run on this page. Link holders with **Can build** could also approve agent actions there.
 
 M23 (Training Debugger) follows M32 part two directly. It gives a person control over checkpoints and forks, and it takes the work that M4 did not deliver. M23 restores the `run.fork` command and the scheduled fork of `finetune-1` that creates `finetune-2` at step 100 in the Stable Diffusion demo. As a known limit, the Fine-Tune instrument of the external Stable Diffusion demo depends on the fork, and M23 restores that instrument. It binds the second run, and its "Fork at Step 800" button sends `run.fork`, which this version refuses. M23 has these parts:
 
