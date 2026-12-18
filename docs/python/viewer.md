@@ -75,9 +75,9 @@ The value `dropped@client` counts the snapshots that the script dropped because 
 
 For a shared-memory session, the app status bar shows the last second's median step-to-screen latency. Caliper Viewer reports a median, p95, and maximum for each `--stats` interval.
 
-For a network stream, the app status bar and the viewer status window show the latest round-trip time (RTT). The viewer's `--stats` line reports it as `rtt_ms`. On each connection, the value first appears after a PONG with the PING's nonce. The viewer sends a PING after WELCOME and every 10 seconds, even during data transfer.
+For a network stream, the app status bar and the viewer status window show the latest round-trip time (RTT). The viewer's `--stats` line reports it as `rtt_ms`. On each connection, the value first appears after a PONG with the PING's nonce. The viewer sends a PING every 20 seconds after WELCOME, even during data transfer.
 
-The viewer measures from the PING send to the matching PONG on its own monotonic clock. This application measurement includes time at both endpoints and in the SSH tunnel when one is in use. If the viewer connects to a hub, the hub answers the probe. The viewer hides the RTT when the producer session ends, even if the hub stays connected. See [RFC 2681, Section 2.6](https://www.rfc-editor.org/rfc/rfc2681.html#section-2.6).
+The viewer measures from the time PING leaves the output queue to the matching PONG. It uses its monotonic clock. This application measurement includes time at both endpoints and in the SSH tunnel when one is in use. If the viewer connects to a hub, the hub answers the probe. The viewer hides the RTT when the producer session ends, even if the hub stays connected. See [RFC 2681, Section 2.6](https://www.rfc-editor.org/rfc/rfc2681.html#section-2.6).
 
 ### View Windows
 

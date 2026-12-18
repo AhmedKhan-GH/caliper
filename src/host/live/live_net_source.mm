@@ -14,13 +14,14 @@
 #include "../../caliper_codes.gen.h"
 #include "../../caliper_versions.gen.h"
 #include "audio/audio_gate.h"
-#include "live/live_shm.h"   // now_ns
+#include "net/peer_heartbeat.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
@@ -45,6 +46,7 @@ namespace wire = caliper_net::wire;
 using caliper_net::Bytes;
 using caliper_net::Client;
 using caliper_net::Json;
+using caliper_net::SharedBytes;
 using caliper_net::monotonic_ms;
 
 constexpr uint32_t kNone = CALIPER_LIVE_SLOT_NONE;
@@ -1003,10 +1005,10 @@ private:
         problem_ = contains_token(p) ? "the server reported a stream error" : p;
     }
 
-    bool send(const wire::Message& m) {
+    bool send(const wire::Message& m, const std::shared_ptr<caliper_net::SendReceipt>& receipt = {}) {
         auto b = std::make_shared<Bytes>();
         if (!wire::encode(m, b.get())) return false;
-        return client_->send(std::shared_ptr<const Bytes>(std::move(b)));
+        return client_->send(std::move(b), receipt);
     }
 
     void protocol_error(const std::string& why) {
@@ -1038,13 +1040,19 @@ private:
         std::string err;
         welcomed_ = false;
         attach_sent_ = false;
-        ping_sent_ns_ = 0;
+        heartbeat_.discard_ping();
         session_id_.clear();
         sessions_.clear();
         sessions_json_ = Json::array();
         if (!client_->connect(url_.ws_url, &err)) return fail_final("cannot connect to " + url_.display + ": " + err);
         bool open = false;
-        uint64_t hello_ms = 0, next_ping_ms = 0;
+        const char* local_failure = nullptr;
+        auto close_on_timeout = [&](uint16_t code, const char* reason) {
+            local_failure = reason;
+            set_problem(reason);
+            client_->close(code, reason);
+        };
+        auto hello_sent = std::make_shared<caliper_net::SendReceipt>();
         while (!stop_) {
             std::vector<caliper_net::Event> events = client_->poll(kPollMs);
             for (auto& e : events) {
@@ -1069,8 +1077,10 @@ private:
                         sw.set("name", "caliper-app");
                         sw.set("version", CALIPER_VERSION_PRODUCT);
                         h.software = sw;
-                        send(h);
-                        hello_ms = monotonic_ms();
+                        if (!send(h, hello_sent) && client_->state() == Client::State::Open) {
+                            local_failure = "protocol error: could not send HELLO";
+                            protocol_error("could not send HELLO");
+                        }
                         std::lock_guard<std::mutex> g(mu_);
                         connected_ = true;
                         // A goodbye or ended session belongs to the previous socket.
@@ -1089,30 +1099,27 @@ private:
                         const bool attached = session_seen_on_connection_;
                         session_seen_on_connection_ = false;
                         *attached_here = attached;
-                        return on_closed(e, open);
+                        return on_closed(e, open, local_failure);
                     }
                     default:
                         break;
                 }
             }
             drain_outbox();
-            // Timers: the handshake, the protocol's ping and idle rules.
+            if (client_->state() != Client::State::Open) continue;
             const uint64_t now = monotonic_ms();
-            if (open && !welcomed_ && hello_ms && now - hello_ms > CALIPER_NET_HANDSHAKE_TIMEOUT_MS) {
-                set_problem("no WELCOME within " + std::to_string(CALIPER_NET_HANDSHAKE_TIMEOUT_MS / 1000) + " s");
-                client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, "no welcome");
-            }
-            if (open && welcomed_) {
-                const uint64_t idle = now - client_->last_input_ms();
-                if (idle > CALIPER_NET_IDLE_TIMEOUT_MS) {
-                    set_problem("nothing received for " + std::to_string(CALIPER_NET_IDLE_TIMEOUT_MS / 1000) + " s");
-                    client_->close(CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
-                } else if (now >= next_ping_ms) {
-                    // RFC 2681 section 2.6: time a request and its matching reply with the source clock.
-                    next_ping_ms = now + CALIPER_NET_PING_INTERVAL_MS;
-                    const uint64_t sent = now_ns();
-                    ping_sent_ns_ = send(wire::Ping{++ping_nonce_}) ? sent : 0;
-                }
+            if (!welcomed_) {
+                const auto sent = hello_sent->sent_ms();
+                if (sent && now - *sent >= CALIPER_NET_HANDSHAKE_TIMEOUT_MS)
+                    close_on_timeout(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, caliper_net::kPeerHandshakeTimeout);
+            } else if (heartbeat_.expired_after_input(now, CALIPER_NET_PONG_TIMEOUT_MS, [&] {
+                           return client_->snapshot_input();
+                       })) {
+                close_on_timeout(CALIPER_NET_CLOSE_IDLE_TIMEOUT, caliper_net::kPeerPongTimeout);
+            } else if (heartbeat_.due(now, CALIPER_NET_PING_INTERVAL_MS)) {
+                heartbeat_.send_ping([&](SharedBytes frame, const auto& receipt) {
+                    return client_->send(std::move(frame), receipt);
+                });
             }
         }
         // Stopping: say goodbye, close, and give the close a moment to go out.
@@ -1141,7 +1148,7 @@ private:
     }
 
     // The connection ended. True when the source should not reconnect.
-    bool on_closed(const caliper_net::Event& e, bool was_open) {
+    bool on_closed(const caliper_net::Event& e, bool was_open, const char* local_failure) {
         {
             std::lock_guard<std::mutex> g(mu_);
             connected_ = false;
@@ -1162,6 +1169,17 @@ private:
         {
             std::lock_guard<std::mutex> g(mu_);
             ever = ever_attached_;
+        }
+        if (local_failure && e.initiated_here) {
+            // ws.cpp retains the local close or reports the transport failure.
+            // It does not adopt the peer's reply text after a local close.
+            std::string why = std::string(local_failure) + " (WebSocket close code " + std::to_string(e.code);
+            if (!e.reason.empty() && e.reason != local_failure) why += ": " + e.reason;
+            why += ")";
+            if (!ever) return fail_final(why);
+            set_problem(why + " Reconnecting.");
+            bye_reason_.clear();
+            return false;
         }
         if (!ever) {
             std::string why = problem();
@@ -1265,11 +1283,10 @@ private:
         else if (auto* vr = std::get_if<wire::ViewReply>(&m)) on_view_reply(*vr);
         else if (auto* pi = std::get_if<wire::Ping>(&m)) send(wire::Pong{pi->nonce});
         else if (auto* po = std::get_if<wire::Pong>(&m)) {
-            if (ping_sent_ns_ && po->nonce == ping_nonce_) {
-                const uint64_t received = now_ns();
+            if (auto sent = heartbeat_.pong(po->nonce)) {
+                const auto elapsed = std::chrono::steady_clock::now() - *sent;
                 std::lock_guard<std::mutex> g(mu_);
-                rtt_ms_ = (double)(received - ping_sent_ns_) * 1e-6;
-                ping_sent_ns_ = 0;
+                rtt_ms_ = std::chrono::duration<double, std::milli>(elapsed).count();
             }
         } else if (auto* er = std::get_if<wire::Error>(&m)) on_error(*er);
         else if (auto* b = std::get_if<wire::Bye>(&m)) on_bye(*b);
@@ -1399,6 +1416,7 @@ private:
 
     void on_welcome(const wire::Welcome& w) {
         welcomed_ = true;
+        heartbeat_.start(monotonic_ms());
         wire::Identity id;
         if (wire::Identity::parse(w.session, &id)) remember_identity(id);
         std::lock_guard<std::mutex> g(mu_);
@@ -2289,8 +2307,8 @@ private:
     std::string session_id_;        // attached on this connection ("" = not attached)
     std::string bye_reason_;
     bool welcomed_ = false, attach_sent_ = false, session_seen_on_connection_ = false;
-    uint32_t next_sub_ = 1, next_request_ = 1, ping_nonce_ = 0;
-    uint64_t ping_sent_ns_ = 0;
+    uint32_t next_sub_ = 1, next_request_ = 1;
+    caliper_net::PeerHeartbeat heartbeat_;
     uint64_t next_key_ = 1;
 };
 

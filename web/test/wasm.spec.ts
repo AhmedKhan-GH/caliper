@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { CALIPER_COLORMAP_CASES, CALIPER_VIEWS_COMPAT, CALIPER_VIEWS_REFERENCE } from '../src/env.gen.js';
+import { decode, encode } from '../src/protocol/codec.js';
+import { CLOSE, LIMITS } from '../src/protocol/messages.js';
 import { colormapLut, lutIndex } from '../src/render/colormap.js';
 import { readColormapCases } from './colormap_cases.js';
 import { decodePng, drawn, expect, REPO, roundTrip, serve, shotPath, WEB, wireModule } from './util.js';
@@ -97,6 +99,148 @@ async function plates(page: Page, n: number) {
     const els = [...document.querySelectorAll('caliper-view')] as El[];
     return els.length === n && els.every((e) => e.debugState().status === 'connected' && e.debugState().renderer);
   }, n, { timeout: 30_000 }); // hang guard: stops a stuck test, not a speed bar
+}
+
+interface DirectSocket {
+  readyState: number;
+  sent: number[][];
+  observedOutput: number;
+  closeRequest?: { code: number; reason: string };
+  onopen?: () => void;
+  onmessage?: (event: MessageEvent) => void;
+  onclose?: (event: CloseEvent) => void;
+}
+
+interface DirectHarness {
+  direct: {
+    now: number;
+    socket?: DirectSocket;
+    mount?: { stats: { state?: string }; destroy(): void };
+  };
+}
+
+async function mountDirectSocket(page: Page, base: string) {
+  await page.goto(`${base}test/blank.html`);
+  await page.evaluate(async ({ base, compat }) => {
+    const harness: DirectHarness['direct'] = { now: 0 };
+    (globalThis as unknown as DirectHarness).direct = harness;
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => harness.now });
+    class Peer implements DirectSocket {
+      readyState = 0;
+      sent: number[][] = [];
+      observedOutput = 0;
+      closeRequest?: { code: number; reason: string };
+      constructor() { harness.socket = this; }
+      get bufferedAmount() {
+        this.observedOutput = this.sent.length;
+        return 0;
+      }
+      send(data: Uint8Array) { this.sent.push(Array.from(data)); }
+      close(code: number, reason = '') {
+        this.readyState = 2;
+        this.closeRequest = { code, reason };
+      }
+    }
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: Peer });
+    const { mountCaliperViews } = await import(base + 'caliper-views-loader.js');
+    harness.mount = await mountCaliperViews(document.body, {
+      src: base.replace(/^http/, 'ws') + 'v3/stream', height: 64, compat,
+    });
+  }, { base, compat: COMPAT });
+  await page.waitForFunction(() => !!(globalThis as unknown as DirectHarness).direct.socket, null, { timeout: 0 });
+}
+
+for (const setup of ['opening timeout', 'HELLO send refusal'] as const) {
+  test(`direct WebAssembly reports ${setup} before the WELCOME wait`, async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
+    const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
+    try {
+      await mountDirectSocket(page, `${site.origin}/`);
+      await page.evaluate(({ setup, openingMs }) => {
+        const { direct } = globalThis as unknown as DirectHarness;
+        if (setup === 'opening timeout') direct.now = openingMs;
+        else {
+          // Dispatch the Open callback when the socket cannot accept a send.
+          direct.socket!.readyState = 2;
+          direct.socket!.onopen?.();
+        }
+      }, { setup, openingMs: 10_000 });
+      await page.waitForFunction(() => !!(globalThis as unknown as DirectHarness).direct.socket?.closeRequest,
+        null, { timeout: 0 });
+      const expected = setup === 'opening timeout' ? 'The connection did not open.' : 'Could not send HELLO.';
+      await page.evaluate(() => {
+        const { socket } = (globalThis as unknown as DirectHarness).direct;
+        socket!.readyState = 3;
+        socket!.onclose?.(new CloseEvent('close', { code: 1006 }));
+      });
+      await page.waitForFunction((expected) => (globalThis as unknown as DirectHarness).direct.mount?.stats.state ===
+        `${expected} disconnected (1006)`, expected, { timeout: 0 });
+      expect(await page.evaluate(() => (globalThis as unknown as DirectHarness).direct.socket?.sent)).toEqual([]);
+    } finally {
+      try {
+        await page.evaluate(() => (globalThis as unknown as Partial<DirectHarness>).direct?.mount?.destroy());
+      } finally {
+        site.close();
+      }
+    }
+  });
+}
+
+for (const pongFirst of [true, false]) {
+  test(`direct WebAssembly PONG callback ${pongFirst ? 'before' : 'after'} the deadline frame`, async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'the WebAssembly views need a WebGPU adapter');
+    const site = await serve(WEB, (name) => (FILES.includes(name.slice(1)) ? path.join(WASM, name.slice(1)) : null));
+    try {
+      await mountDirectSocket(page, `${site.origin}/`);
+      const welcome = Array.from(encode({ type: 'welcome', role: 'producer', capabilities: [], minor: 2 }));
+      await page.evaluate(({ welcome, interval }) => {
+        const { direct } = globalThis as unknown as DirectHarness;
+        const peer = direct.socket!;
+        peer.readyState = 1;
+        peer.onopen?.();
+        peer.onmessage?.(new MessageEvent('message', { data: Uint8Array.from(welcome).buffer }));
+        direct.now = interval;
+      }, { welcome, interval: LIMITS.pingIntervalMs });
+      // The bufferedAmount read establishes that the module checked PING transmission.
+      await page.waitForFunction(() => (globalThis as unknown as DirectHarness).direct.socket?.observedOutput === 2,
+        null, { timeout: 0 });
+      const sent = await page.evaluate(() => (globalThis as unknown as DirectHarness).direct.socket!.sent);
+      expect(decode(Uint8Array.from(sent[0])).type).toBe('hello');
+      const ping = decode(Uint8Array.from(sent[1]));
+      if (ping.type !== 'ping') throw new Error('Expected the direct WebAssembly PING');
+      const pong = Array.from(encode({ type: 'pong', nonce: ping.nonce }));
+      await page.evaluate(({ pongFirst, pong, deadline }) => {
+        const { direct } = globalThis as unknown as DirectHarness;
+        direct.now = deadline;
+        if (pongFirst) direct.socket!.onmessage?.(new MessageEvent('message', { data: Uint8Array.from(pong).buffer }));
+      }, { pongFirst, pong, deadline: LIMITS.pingIntervalMs + LIMITS.pongTimeoutMs });
+      if (pongFirst) {
+        await page.waitForFunction(() => (globalThis as unknown as DirectHarness).direct.socket?.sent.length === 3,
+          null, { timeout: 0 });
+        const next = await page.evaluate(() => (globalThis as unknown as DirectHarness).direct.socket!.sent[2]);
+        expect(decode(Uint8Array.from(next)).type).toBe('ping');
+      } else {
+        await page.waitForFunction(() => !!(globalThis as unknown as DirectHarness).direct.socket?.closeRequest,
+          null, { timeout: 0 });
+        const request = await page.evaluate((pong) => {
+          const { socket } = (globalThis as unknown as DirectHarness).direct;
+          socket!.onmessage?.(new MessageEvent('message', { data: Uint8Array.from(pong).buffer }));
+          socket!.readyState = 3;
+          socket!.onclose?.(new CloseEvent('close', { code: 1006 }));
+          return socket!.closeRequest;
+        }, pong);
+        expect(request).toEqual({ code: CLOSE.idleTimeout, reason: 'The peer did not answer the ping.' });
+        await page.waitForFunction(() => (globalThis as unknown as DirectHarness).direct.mount?.stats.state ===
+          'The peer did not answer the ping. disconnected (1006)', null, { timeout: 0 });
+      }
+    } finally {
+      try {
+        await page.evaluate(() => (globalThis as unknown as Partial<DirectHarness>).direct?.mount?.destroy());
+      } finally {
+        site.close();
+      }
+    }
+  });
 }
 
 test('auto draws each view with the WebAssembly views when they list its kind, and with the TypeScript views otherwise', async ({ page, producer }, info) => {

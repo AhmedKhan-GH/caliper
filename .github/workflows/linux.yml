@@ -79,7 +79,8 @@ jobs:
           sudo apt-get install -y build-essential cmake ninja-build git pkg-config \
             python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-            libwayland-dev wayland-protocols libxkbcommon-dev
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            libsecret-1-dev gnome-keyring
       - id: submodules
         name: Fetch the submodule pins
         run: git submodule update --init --recursive
@@ -116,6 +117,7 @@ jobs:
         run: >-
           cmake --build "$BUILD_DIR" --target caliper caliper_tests
           caliper_builder_acp_tests caliper_cpp_wire_tests caliper_cpp_controls_tests
+          caliper_builder_agent_secret_service_tests
       - run: sccache --show-stats
         continue-on-error: true
       # The tests of the Linux track's CPU gate, in a private data folder.
@@ -131,6 +133,7 @@ jobs:
           "$BUILD_DIR/cpp/tests/caliper_cpp_wire_tests" '--test-case=wire golden fixtures*,wire golden invalid fixtures*,program rate*'
           ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure -R '^caliper_cpp_controls_tests$'
           ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure -R '^caliper_cli_(help|bad_option|instruments_needs_folder|info|check_missing|new_reserved|build_operand|build_instruments|shot_needs_launch|shot_bad_size|shot_option_elsewhere|serve_operand|serve_option_elsewhere|setup_remove_needs_feature|demo_bad_action|api_elsewhere|hidden_elsewhere|workspace_elsewhere)$'
+          ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure -R '^builder_agent_secret_service$'
       - if: ${{ success() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
         uses: ./.github/actions/source-cache
         with:

@@ -8,9 +8,10 @@
 // expects WELCOME, follows SESSIONS (the server attaches it to its one live
 // session; with `session` set it sends ATTACH for that one), subscribes to
 // every view of the VIEWS list with the view's default data view, answers
-// PING, sends a probe at WELCOME and every 10 s, and closes after 30 s of
-// silence (4004). Frames that break the protocol close the connection with
-// the decoder's code. An invalid message gets ERROR and the connection stays open. After a
+// PING, sends a probe every 20 s after WELCOME, and allows 20 s for its matching
+// PONG after the probe leaves the queue (4004). Frames that break the protocol
+// close the connection with the decoder's code. An invalid message gets ERROR
+// and the connection stays open. After a
 // connection that was attached ends without a refusal, the thread reconnects
 // (every 0.25 s growing to 2 s): views of the same session keep their keys and
 // last pixels, series continue from the backfill, and a new session id starts

@@ -159,6 +159,7 @@ public:
             } else if (e.type == T::Closed) {
                 closed = true;
                 close_code = e.code;
+                close_reason = e.reason;
                 http_status = e.http_status;
             } else if (e.type == T::Message) {
                 Msg msg;
@@ -239,6 +240,7 @@ public:
     }
 
     std::deque<Msg> inbox;
+    std::string close_reason;
     bool answer_pings = true;   // as every real peer does
     bool open = false, closed = false;
     uint16_t close_code = 0;
@@ -1144,7 +1146,10 @@ TEST_CASE("net/hub: limits on viewers, producers, subscriptions and ended sessio
     REQUIRE(w.until([&] { return find_session(*v2, "lim-2") && !find_session(*v2, "lim-1"); }));
 }
 
-TEST_CASE("net/hub: a session that ended is forgotten after its time; silence is pinged, then closed") {
+TEST_CASE("net/hub: heartbeat continues without an attached session") {
+    bool wrong_nonce = false;
+    SUBCASE("No Reply") {}
+    SUBCASE("Wrong Nonce") { wrong_nonce = true; }
     HubOptions o;
     o.ended_ttl_ms = 300;
     o.handshake_timeout_ms = 300;
@@ -1166,16 +1171,25 @@ TEST_CASE("net/hub: a session that ended is forgotten after its time; silence is
     w.add(&mute);
     REQUIRE(w.until([&] { return mute.closed; }));
     CHECK(mute.close_code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT);
+    CHECK(mute.close_reason == "The peer did not complete the handshake.");
 
-    // A viewer that answers PING stays; one that answers nothing gets PING
-    // after 200 ms of silence and is closed with 4004 after 600 ms.
-    auto quiet = viewer(w, h);
-    quiet->answer_pings = false;
-    REQUIRE(w.until([&] { return quiet->count<wire::Ping>() >= 1; }));
-    REQUIRE(w.until([&] { return quiet->closed; }));
-    CHECK(quiet->close_code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
+    Peer quiet;
+    quiet.answer_pings = false;
+    REQUIRE(quiet.connect(h.url()));
+    w.add(&quiet);
+    REQUIRE(w.until([&] { return quiet.open || quiet.closed; }));
+    REQUIRE(quiet.open);
+    quiet.hello_viewer();
+    REQUIRE(w.until([&] { return quiet.last<wire::Ping>() || quiet.closed; }));
+    const auto* ping = quiet.last<wire::Ping>();
+    REQUIRE(ping != nullptr);
+    if (wrong_nonce) quiet.send(wire::Pong{ping->nonce + 1});
+    REQUIRE(w.until([&] { return quiet.closed || quiet.count<wire::Ping>() > 1; }));
+    REQUIRE(quiet.closed);
+    CHECK(quiet.close_code == CALIPER_NET_CLOSE_IDLE_TIMEOUT);
+    CHECK(quiet.close_reason == "The peer did not answer the ping.");
+    REQUIRE(w.until([&] { return v->closed || v->count<wire::Ping>() > 1; }));
     CHECK_FALSE(v->closed);
-    CHECK(v->count<wire::Ping>() >= 1);
 }
 
 TEST_CASE("net/hub: close diagnostics identify the endpoint without peer text") {

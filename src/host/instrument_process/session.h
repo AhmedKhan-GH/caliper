@@ -13,8 +13,9 @@ class HostRenderer;
 
 namespace caliper_surface {
 
-// Only the windowed Mac host installs a factory. The loader owns the session
-// and publishes its status through the same entry as an in-process library.
+// Only the windowed Mac host and the Linux Vulkan host install a factory. The
+// loader owns the session and publishes its status through the same entry as an
+// in-process library.
 class Session {
 public:
     virtual ~Session() = default;
@@ -30,7 +31,7 @@ using Factory = std::function<std::unique_ptr<Session>(caliper_host::InstrumentE
 
 using StopCommand = std::function<void(const std::string&)>;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || (defined(__linux__) && defined(CALIPER_HAVE_VULKAN))
 void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&,
                std::function<bool()> overlay_open, StopCommand stop_command);
 #else

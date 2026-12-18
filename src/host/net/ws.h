@@ -68,12 +68,14 @@
 #include "machine_budget.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -83,6 +85,26 @@ namespace caliper_net {
 using ConnId = uint64_t;   // 0 is never a connection
 using Bytes = std::vector<uint8_t>;
 using SharedBytes = std::shared_ptr<const Bytes>;
+
+// The polling thread records when the last byte of a tracked message leaves the queue.
+struct SendReceipt {
+    std::optional<std::chrono::steady_clock::time_point> sent_at;
+
+    std::optional<uint64_t> sent_ms() const {
+        if (!sent_at) return std::nullopt;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(sent_at->time_since_epoch()).count();
+    }
+};
+
+// A fixed prefix of input that was readable when the owner checked a deadline.
+class InputReceipt {
+public:
+    bool pending() const { return remaining_ != 0; }
+
+private:
+    size_t remaining_ = 0;
+    friend class Conn;
+};
 
 // WebSocket close codes this layer sends or reports on its own (RFC 6455
 // section 7.4.1). 1005 and 1006 are only ever reported, never sent.
@@ -228,6 +250,7 @@ public:
     // Queues one data message (binary unless `binary` is false). False when the
     // connection is not open (or closing) or the queue limit would be passed.
     bool send(ConnId c, SharedBytes msg, bool binary = true);
+    bool send(ConnId c, SharedBytes msg, const std::shared_ptr<SendReceipt>& receipt);
     bool send(ConnId c, const void* data, size_t n, bool binary = true);
     // Queues one binary message made of `prefix` followed by body[offset,
     // offset + length), without copying the body: a forwarder sends a frame
@@ -247,6 +270,8 @@ public:
     size_t queued_messages(ConnId c) const;
     // CLOCK_MONOTONIC-like ms of the last byte received (protocol idle timers).
     uint64_t last_input_ms(ConnId c) const;
+    // The next polls read this prefix within the normal per-socket budget.
+    std::shared_ptr<const InputReceipt> snapshot_input(ConnId c);
     bool is_open(ConnId c) const;   // upgraded, not closing
     size_t connections() const { return conns_.size(); }
     std::vector<ConnId> connection_ids() const;
@@ -294,10 +319,12 @@ public:
 
     bool send(const void* data, size_t n, bool binary = true);
     bool send(SharedBytes msg, bool binary = true);
+    bool send(SharedBytes msg, const std::shared_ptr<SendReceipt>& receipt);
     bool ping(const std::string& payload = {});
     void close(uint16_t code = kCloseNormal, const std::string& reason = {});
     size_t queued_bytes() const;
     uint64_t last_input_ms() const;
+    std::shared_ptr<const InputReceipt> snapshot_input();
 
 private:
     Options opt_;
