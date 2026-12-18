@@ -1,5 +1,6 @@
 """Focused delivery outcomes for the negotiated, single-image evaluation view."""
 
+from dataclasses import replace
 import threading
 from types import SimpleNamespace
 import weakref
@@ -229,9 +230,7 @@ def test_scoped_snapshot_encode_and_overflow(sender, monkeypatch):
     link.subscribe(w.Subscribe(7, VIEW, 32))
     assert publish(ring)
     producer.pump_once()
-    old_snapshot = link.subs[7].snap
-    other = SimpleNamespace(sub=8, snap=old_snapshot, series=None, last_sent=-1.0, interval=0.0)
-    peer.subs[8] = other
+    peer.subs[8] = replace(link.subs[7], sub=8, group=None, last_sent=-1.0, interval=0.0)
     original = Link._snapshot_frame
 
     def encode(sub, *args):
