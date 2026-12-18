@@ -1178,8 +1178,15 @@ def test_each_finish_announces_its_state_after_its_data(ctl, monkeypatch):
         (ctl._run_obj()["state"], after_data)))
     monkeypatch.setattr(ctl, "_finish_data", lambda programs: ctl._publish())   # a publish meanwhile
     for _ in range(2):
-        ctl._wait(finished_run=types.SimpleNamespace(stopping=True))         # returns once announced
+        finished = types.SimpleNamespace(stopping=False)
+        # The held loop services Stop after the ordered announcement.
+        monkeypatch.setattr(ctl, "_service", lambda: setattr(finished, "stopping", True))
+        ctl._wait(finished_run=finished)
     assert seen == [(C.RUN_RUNNING, False), (C.RUN_FINISHED, True)] * 2
+
+    seen.clear()
+    ctl._wait(finished_run=types.SimpleNamespace(stopping=True))
+    assert seen == [(C.RUN_RUNNING, False)]
 
 
 def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
