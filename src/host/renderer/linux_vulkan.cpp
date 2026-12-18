@@ -459,6 +459,8 @@ public:
     void* native_queue() const override { return r_ ? r_->d.queue : nullptr; }
     gpu::Backend* gfx() override { return r_ ? r_->graphics.get() : nullptr; }
 
+    std::shared_ptr<gpu::VulkanDevice> device() const override { return r_ ? r_->display->device : nullptr; }
+
     VulkanSlotRenderer* slots(std::string& error) override {
         error.clear();
         if (!r_ || !failure_.empty()) {

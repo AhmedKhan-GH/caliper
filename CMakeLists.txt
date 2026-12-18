@@ -1312,6 +1312,9 @@ endif()
 if(APPLE)
     include(src/host/instrument_process/surface.cmake)
     include(cmake/CaliperBundle.cmake)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET caliper_vulkan_backend)
+    # The Linux instrument host process shares Vulkan memory with the app.
+    include(src/host/instrument_process/surface_linux.cmake)
 endif()
 
 # The Python extension (caliper-python spike): a nanobind module over the embed
