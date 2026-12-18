@@ -29,6 +29,25 @@ import struct
 import sys
 import time
 
+if os.environ.get("CALIPER_RUN_DIR") or os.environ.get("CALIPER_LOAD_LOG"):
+    try:
+        import importlib.util as _ilu
+        _cls = sys.modules.get("caliper._launch_stages")
+        if _cls is None:
+            _sp = _ilu.find_spec("caliper")
+            if _sp and _sp.submodule_search_locations:
+                _lp = os.path.join(_sp.submodule_search_locations[0], "_launch_stages.py")
+                _ms = _ilu.spec_from_file_location("caliper._launch_stages", _lp)
+                if _ms and _ms.loader:
+                    _cls = _ilu.module_from_spec(_ms)
+                    sys.modules["caliper._launch_stages"] = _cls
+                    _ms.loader.exec_module(_cls)
+        if _cls is not None:
+            _cls.record_python_ready()
+            _cls.install_torch_import_hook()
+    except Exception:
+        pass
+
 # --8<-- [start:imports]
 import torch
 import torch.nn as nn
@@ -39,7 +58,7 @@ from torch.utils.data import DataLoader, Dataset
 import caliper
 # --8<-- [end:imports]
 
-from caliper import _env_gen, _managed
+from caliper import _env_gen, _launch_stages, _managed
 from caliper._dataview import LIMIT_MAX_EXTENT
 from caliper._intervention_protocol import internal_forward
 
@@ -606,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     train_loader, test_loader, test_set = load_mnist(
         args.data_dir, args.batch_size, args.test_batch_size
     )
+    _warmup = _launch_stages.begin_device_warmup(device.type)
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import _publish_many, _remove_versions
 
@@ -671,6 +691,7 @@ def main(argv: list[str] | None = None) -> int:
             _programs._collect_cuda()
         raise
     # --8<-- [end:setup]
+    _launch_stages.end_device_warmup(_warmup)
 
     run_kwargs = dict(
         epochs=args.epochs,

@@ -37,6 +37,7 @@
 #include "ui/work_area.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_piece_input.h"
+#include "alive/alive_host.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
@@ -300,6 +301,7 @@ struct BlueprintPage::Impl {
     bool restore_loading = false;
     bool live_sources = false;
     ProjectLoading load;
+    ImRect launch_overlay_area;
     std::optional<LoadSurface> run_status;
     std::string opening_instrument;
     std::optional<LoadProgress> opening_progress;
@@ -537,6 +539,13 @@ struct BlueprintPage::Impl {
         return panel != nullptr && panel->closable.value_or(true);
     }
 
+    static ImRect remove_bounds(const BlueprintPanelFrame& f, const BlueprintLook& look) {
+        const bool strip = f.header.GetHeight() >= 1.0f;
+        const float side = strip ? f.header.GetHeight() : std::round(22.0f * look.text_scale);
+        const ImVec2 corner = strip ? ImVec2(f.header.Max.x, f.header.Min.y) : ImVec2(f.rect.Max.x, f.rect.Min.y);
+        return ImRect(ImVec2(corner.x - side, corner.y), ImVec2(corner.x, corner.y + side));
+    }
+
     // The × on a panel's strip, at its right end (a tab's panel, whose tab
     // carries the title, at its top right corner), drawn while the pointer
     // is over the panel; a click removes the panel after the frame is drawn,
@@ -546,10 +555,7 @@ struct BlueprintPage::Impl {
         if (f.preview || !can_remove(f.id)) return;
         const BlueprintLook L = house_blueprint_look();
         const float s = L.text_scale;
-        const bool strip = f.header.GetHeight() >= 1.0f;
-        const float side = strip ? f.header.GetHeight() : std::round(22.0f * s);
-        const ImVec2 corner = strip ? ImVec2(f.header.Max.x, f.header.Min.y) : ImVec2(f.rect.Max.x, f.rect.Min.y);
-        const ImRect x(ImVec2(corner.x - side, corner.y), ImVec2(corner.x, corner.y + side));
+        const ImRect x = remove_bounds(f, L);
         items["remove:" + f.id] = x;
         if (building()) builder->claim_canvas(BlueprintRect{x.Min.x, x.Min.y, x.GetWidth(), x.GetHeight()});
         // The cursor stays after the button: moving it back past the panel's
@@ -917,6 +923,7 @@ struct BlueprintPage::Impl {
                 builder->page_bar(right - ImGui::GetCursorPosX() - 2.0f * sternbild::metric::pad);
                 ImGui::SameLine();
             }
+            caliper_alive::draw_host_header_alive_items(right, &items);
             if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
             if (show_run_again) {
                 if (sternbild::solid_button(kRunAgainLabel)) {
@@ -947,6 +954,7 @@ struct BlueprintPage::Impl {
         // The status bar: the machine, then the page's facts.
         sternbild::status_bar_begin();
         ::draw_host_status_items(renderer_name);
+        caliper_alive::draw_host_alive_status_items(&items);
         {
             char text[96];
             std::snprintf(text, sizeof text, "workspace %s", workspace.c_str());
@@ -1035,6 +1043,7 @@ struct BlueprintPage::Impl {
 
     void draw_blueprint() {
         ImRect area = work_area();
+        launch_overlay_area = area;
         if (area.GetWidth() < 1.0f || area.GetHeight() < 1.0f) return;
         ImGui::SetNextWindowPos(area.Min);
         ImGui::SetNextWindowSize(area.GetSize());
@@ -1114,6 +1123,7 @@ struct BlueprintPage::Impl {
                 // The runtime still owns the previous run's panels and controls until the stream changes.
                 run_status.reset();
                 load.strip(area, nullptr, readout);
+                launch_overlay_area = area;
                 const auto wait = load.report({caliper::LoadStageId::python, "Waiting for the new run to connect"},
                                               nullptr, nullptr);
                 load.cover(area, wait, guide);
@@ -1131,6 +1141,7 @@ struct BlueprintPage::Impl {
             const char* hint = guide && !page_cover && !building() && instrument_id == "stroke_evidence"
                 ? "Draw a digit in Digit Canvas or select a stamp." : nullptr;
             load.strip(area, status ? &*status : nullptr, readout, hint);
+            launch_overlay_area = area;
             ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
             if (ses && !from_file) note_piece_commands(*ses, true);
@@ -1330,6 +1341,10 @@ struct BlueprintPage::Impl {
     // content would otherwise cover, the app's panel overlay (the approval
     // cards' mark), then the inline surface.
     void install_overlay() {
+        runtime->set_header_right([this](const BlueprintPanelFrame& f) {
+            if (!f.preview && can_remove(f.id)) return remove_bounds(f, house_blueprint_look()).Min.x;
+            return f.header.Max.x;
+        });
         runtime->set_overlay([this](const BlueprintPanelFrame& f) {
             if (f.id == focused)
                 ImGui::GetWindowDrawList()->AddRect(f.rect.Min, f.rect.Max, sternbild::col::bronze, 0.0f, 0, 1.0f);
@@ -1600,6 +1615,14 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     // its Escape (a drag, the text editor, a source's focus) before the
     // page's (a panel's focus, then Home).
     if (im.builder && im.has_blueprint && !im.from_file && !im.widget_open() && im.builder->keys(escape)) escape = false;
+    caliper_alive::set_host_build_mode(im.building());
+    if (!im.building()) {
+        const ImRect overlay_area =
+            (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
+                ? im.launch_overlay_area
+                : work_area();
+        caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
+    }
     // ⌫ or Delete on the focused panel of the instrument page (in build mode
     // the pane's keys take it), unless a text field, the command input or
     // the inline prompt has the keyboard.

@@ -63,3 +63,5 @@ endif()
 if(TARGET caliper)
     target_link_libraries(caliper PRIVATE caliper_runs_panel)
 endif()
+
+include(${CMAKE_SOURCE_DIR}/src/host/alive/alive.cmake)

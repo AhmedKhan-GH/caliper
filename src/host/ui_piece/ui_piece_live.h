@@ -7,6 +7,7 @@
 #include "ui_piece/ui_snapshot_filter.h"
 
 #include <future>
+#include <optional>
 
 namespace caliper_ui {
 
@@ -21,6 +22,7 @@ public:
     void clear();
     bool pressed();
     bool busy() const;
+    std::optional<bool> compiled() const;
     // A placement lives only across the current display pass. The worker
     // receives a snapshot, never a reference to this decision or its callbacks.
     struct Placement {
@@ -46,6 +48,7 @@ public:
         enum class Fallback { none, current, previous };
         Fallback fallback = Fallback::none;
         bool uploaded = false;
+        bool held_mark_in_chrome = false;
         bool publish = false;
         bool placed = false;
     };

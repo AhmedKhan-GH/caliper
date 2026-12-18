@@ -845,7 +845,22 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         // A shipped script runs with -P, so that neither the script folder nor the working folder is on the
         // import path, and a file of the workspace cannot take the place of an installed module.
         const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
-        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(try:
+        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(if os.environ.get("CALIPER_RUN_DIR") or os.environ.get("CALIPER_LOAD_LOG"):
+    try:
+        import importlib.util as _ilu
+        _sp = _ilu.find_spec("caliper")
+        if _sp and _sp.submodule_search_locations:
+            _lp = os.path.join(_sp.submodule_search_locations[0], "_launch_stages.py")
+            _ms = _ilu.spec_from_file_location("caliper._launch_stages", _lp)
+            if _ms and _ms.loader:
+                _cls = _ilu.module_from_spec(_ms)
+                sys.modules["caliper._launch_stages"] = _cls
+                _ms.loader.exec_module(_cls)
+                _cls.record_python_ready()
+                _cls.install_torch_import_hook()
+    except Exception:
+        pass
+try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit as exit:
     if exit.code not in (None, 0):
@@ -857,12 +872,18 @@ if finish is not None:
         if (r.shipped) spec.args.insert(spec.args.begin(), "-P");
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
+    // The launch recorder uses the run directory. CALIPER_LOAD_LOG stays opt-in.
+    const bool override_load_log = std::any_of(extra.begin(), extra.end(),
+        [](const auto& item) { return item.first == caliper_env::kLoadLog; });
     for (auto& kv : current_environment())
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            !(override_load_log && kv.first == caliper_env::kLoadLog) &&
             std::none_of(o.environment.begin(), o.environment.end(), [&](const auto& item) { return item.first == kv.first; }))
             spec.env.push_back(kv);
     for (const auto& kv : o.environment)
-        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED") spec.env.push_back(kv);
+        if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            !(override_load_log && kv.first == caliper_env::kLoadLog))
+            spec.env.push_back(kv);
     spec.env.emplace_back(caliper_env::kRunId, r.entry.id);
     spec.env.emplace_back(caliper_env::kRunDir, r.dir);
     spec.env.emplace_back(caliper_env::kRunLinkFile, r.link_file);

@@ -113,6 +113,9 @@ public:
     virtual Ready wait_ready(int timeout_ms, std::string* err) = 0;
     // True until the first attachment or a final failure.
     virtual bool pending() const = 0;
+    enum class AttachmentState { pending, attached, reconnecting, ended };
+    // A single snapshot of producer attachment, independent of diagnostic text.
+    virtual AttachmentState attachment_state() const = 0;
     // What the connection is doing, for a status line ("" when all is well).
     virtual std::string problem() const = 0;
     // Last matched PING/PONG duration, or no sample on this connection yet.

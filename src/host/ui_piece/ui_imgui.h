@@ -289,6 +289,8 @@ public:
     bool frame_suspended() const;
 #endif
     bool stopped() const;
+    // No result for an absent, stopped or refused piece.
+    std::optional<bool> compiled() const;
     bool control_press();
     ~UiPanelHost();
     UiPanelHost(const UiPanelHost&) = delete;
