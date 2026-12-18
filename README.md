@@ -1,12 +1,13 @@
-<p align="center">
-  <img src="https://ahmedkhan-gh.github.io/organization/assets/caliper-icon-minerals.svg" width="128" height="128" alt="Caliper App icon">
-</p>
+<h1 align="center"><img src="https://ahmedkhan-gh.github.io/organization/assets/caliper-icon-minerals.svg" width="24" height="24" alt=""> Caliper</h1>
 
-<h1 align="center">Caliper</h1>
+<p align="center">Caliper is a native app for machine learning interpretability. It shows live tensor views and metric plots while the model runs.</p>
 
 <p align="center">
-  Caliper is a native app for machine learning interpretability.<br>
-  It shows live tensor views and metric plots while the model runs.
+  <a href="docs/assets/examples/stable-diffusion.jpg">
+    <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Caliper App shows the Stable Diffusion 1.5 U-Net in 3-D: 18 layer slabs and 12 skip connections, each slab a heatmap of channel L2 norm, beside the generated coral reef image and the evaluation scrubber at step 50.">
+  </a>
+  <br>
+  <sub>Caliper App during Stable Diffusion 1.5 generation. Each U-Net layer is a live slab, and the scrubber moves through the denoising steps.</sub>
 </p>
 
 <p align="center">
@@ -21,14 +22,6 @@
   <img alt="macOS 14 on Apple Silicon" src="https://img.shields.io/badge/macOS%2014-Apple%20Silicon-2f7bf5?style=flat-square&logo=apple">
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab?style=flat-square&logo=python&logoColor=white">
   <img alt="LibTorch 2.5.1" src="https://img.shields.io/badge/LibTorch-2.5.1-ee4c2c?style=flat-square&logo=pytorch">
-</p>
-
-<br>
-
-<p align="center">
-  <img src="docs/assets/readme/mnist-live-run.webp" width="100%" alt="Eight live views in Caliper App at step 400 of an MNIST run. The top row shows the model in 3-D, accuracy, and loss. The other rows show the learning rate, conv1 filters, fc1 weight histogram, conv1 activations, and a 3-D embedding of 512 test digits.">
-  <br>
-  <sub>Caliper App during a live training run of the MNIST demo script on Apple Silicon, captured from a build of <code>main</code>.</sub>
 </p>
 
 ## Overview
