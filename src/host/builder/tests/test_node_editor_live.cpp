@@ -1414,10 +1414,10 @@ panel = "info"
     CHECK(run_ctl.current.state == "running");
 
     // 2. Draw a Graph frame while running (draw_->live_snapshot.run_state == "running"), then
-    //    transition the script to "paused" externally WITHOUT another draw_body frame.
+    //    transition the script to "pausing" externally WITHOUT another draw_body frame.
     pane.set_graph_mode(true);
     ui.draw_frame(pane);
-    run_ctl.current.state = "paused";
+    run_ctl.current.state = "pausing";
     REQUIRE(pane.graph_trigger_live_control("pause_btn"));
     CHECK(run_ctl.pause_calls == 2);
     CHECK(run_ctl.current.state == "running");

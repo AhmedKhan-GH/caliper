@@ -256,6 +256,10 @@ TEST_CASE("a control shows the run's and the session's state to the viewer, whic
     CHECK(r["data"]["enabled"] == false);
     CHECK(r["data"]["text"] == "Resume");
     CHECK(r["data"]["why"].get<std::string>().find("only reads") != std::string::npos);
+    run.st.state = "pausing";
+    r = control_data_result(s, pause, in, &run, "v3");
+    CHECK(r["data"]["enabled"] == false);
+    CHECK(r["data"]["text"] == "Stop");
 
     // A slider bound to a value: the session's value, else its start.
     sp::Control lr;

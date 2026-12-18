@@ -611,13 +611,17 @@ void RunControls::on_controls(const Controls& before) {
     }
 }
 
+static bool is_run_transition(const char* op) {
+    return std::strcmp(op, CALIPER_NET_OP_PAUSE) == 0 ||
+           std::strcmp(op, CALIPER_NET_OP_STEP) == 0 ||
+           std::strcmp(op, CALIPER_NET_OP_RESUME) == 0;
+}
+
 std::string RunControls::why_not(const char* op, const char* action) const {
+    if (pause_stop_request_ && is_run_transition(op)) return "Stop requested.";
     if (!access_.allowed) return access_.why;
     if (!have_) return "the script has sent no controls";
-    const bool needs_checkpoint = std::strcmp(op, CALIPER_NET_OP_PAUSE) == 0 ||
-                                  std::strcmp(op, CALIPER_NET_OP_STEP) == 0 ||
-                                  std::strcmp(op, CALIPER_NET_OP_RESUME) == 0 ||
-                                  std::strcmp(op, CALIPER_NET_OP_RUN) == 0;
+    const bool needs_checkpoint = is_run_transition(op) || std::strcmp(op, CALIPER_NET_OP_RUN) == 0;
     const bool held_action = std::strcmp(op, CALIPER_NET_OP_RUN) == 0 &&
                              (std::strcmp(action, "caliper.checkpoint") == 0 ||
                               std::strcmp(action, "caliper.stop") == 0);
@@ -634,6 +638,7 @@ void RunControls::refuse(const std::string& what, const std::string& why) {
 }
 
 uint32_t RunControls::send(const char* op, const std::string& name, const Json& value, uint32_t count) {
+    if (pause_stop_request_ && is_run_transition(op)) return 0;
     const std::string why = why_not(op, name.c_str());
     const std::string what = name.empty() ? std::string(op) : std::string(op) + " " + name;
     if (!why.empty()) {
@@ -968,13 +973,14 @@ void RunControls::on_reply(const ControlReply& r) {
         return;
     }
     const auto it = ops_.find(r.request_id);
+    if (r.status == CALIPER_NET_STATUS_QUEUED) return;
     const std::string op = it != ops_.end() ? it->second : r.op;
     if (it != ops_.end()) ops_.erase(it);
-    if (r.status == CALIPER_NET_STATUS_ERROR) refuse(op, reply_error(r));
-    if (pause_stop_request_ && r.request_id == pause_stop_request_ && r.status != CALIPER_NET_STATUS_QUEUED) {
+    if (pause_stop_request_ && r.request_id == pause_stop_request_) {
         pause_stop_request_ = 0;
         if (r.status == CALIPER_NET_STATUS_OK) notice_ = Result{"Stopped.", false, now_ns_};
     }
+    if (r.status == CALIPER_NET_STATUS_ERROR) refuse(op, reply_error(r));
 }
 
 Json RunControls::shown_value(const ControlParam& p) const {
@@ -1141,7 +1147,10 @@ void draw_run_bar(RunControls& rc, const ControlsLook& look, float width) {
     const RunControls::Result& n = rc.notice();
     const std::string off = rc.why_not(CALIPER_NET_OP_SET);
     if (!off.empty()) note = "controls off: " + off;
-    if (!n.text.empty() && (n.text == "Stop requested." || rc.now_ns() - n.at_ns < kNoticeShowNs)) {
+    if (rc.stop_pending()) {
+        note = "Stop requested.";
+        note_c = look.text;
+    } else if (!n.text.empty() && rc.now_ns() - n.at_ns < kNoticeShowNs) {
         note = n.text;
         note_c = look.text;
     }
@@ -1538,6 +1547,7 @@ std::string AttachmentRunLink::send(const std::string& op, const std::string& na
                                     uint32_t count) {
     RunControls* rc = att_.controls();
     if (!rc) return access().why;
+    if (rc->stop_pending() && is_run_transition(op.c_str())) return "Stop requested.";
     bool sent = false;
     if (op == CALIPER_NET_OP_PAUSE) sent = rc->pause();
     else if (op == CALIPER_NET_OP_RESUME) sent = rc->resume();
