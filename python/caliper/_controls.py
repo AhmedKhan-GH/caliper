@@ -256,6 +256,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 if self.steps_left <= 0:
                     self.steps_left = 0
                     self.state = RUN_PAUSING
+                    publish = True
                 elif time.monotonic() - self._steps_reported >= STEPS_REPORT_S:
                     publish = True
             if self._report_due:
@@ -454,15 +455,17 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             self._held_programs(programs, held_state, finished_run)
             for hook in list(self.wait_hooks):
                 hook()
-            with self.lock:
-                abandoned = (self.state != held_state or (finished_run is None and not self._has_route())
-                             or (finished_run is not None and finished_run.stopping))
+            with self._send:
+                with self.lock:
+                    abandoned = (self.state != held_state or (finished_run is None and not self._has_route())
+                                 or (finished_run is not None and finished_run.stopping))
+                    if not abandoned:
+                        self._held_announced = True
                 if not abandoned:
-                    self._held_announced = True
+                    self._publish(after_data=True)
             if abandoned:
                 self._release(expected_state=held_state)
                 return
-            self._publish(after_data=True)
             while True:
                 self._service()
                 if finished_run is not None and finished_run.stopping:

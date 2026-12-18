@@ -1279,6 +1279,19 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
         port.flush()
         assert not port.holding()
         assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_RUNNING
+
+        # The sender can flush the pending Step-to-Pause transition while its final state waits.
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_PAUSING, "step": 2}})
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_PAUSED, "step": 2}}, after_data=True)
+        port.flush()
+        assert port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_PAUSING
+        port.flush()
+        assert port.holding()
+        sub.snapshots_sent += 1
+        port.flush()
+        assert not port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_PAUSED
     finally:
         port.detach()
 

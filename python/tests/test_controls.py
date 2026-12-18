@@ -477,6 +477,49 @@ def test_pause_and_step_need_a_checkpoint(ctl):
     assert ctl.state == "none"
 
 
+def test_concurrent_publish_cannot_announce_pause_before_ordered_publish(ctl, timers):
+    waiting = threading.Event()
+    announced = threading.Event()
+    caller = threading.get_ident()
+
+    class PublishLock:
+        def __init__(self):
+            self.lock = threading.RLock()
+
+        def __enter__(self):
+            if threading.get_ident() != caller:
+                waiting.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    class Transport(Fake):
+        def broadcast(self, type_, meta, after_data=False):
+            super().broadcast(type_, meta, after_data)
+            if after_data:
+                announced.set()
+
+    transport = Transport()
+    route = ctl.attach(transport)
+    ctl._send = PublishLock()
+    ctl.step()
+    assert ctl.pause()
+    trainer = threading.Thread(target=ctl.step)
+    try:
+        with ctl._send:
+            trainer.start()
+            waiting.wait()
+            ctl._publish()
+            assert transport.controls()[-1]["run"]["state"] == w.RUN_PAUSING
+        announced.wait()
+        assert transport.controls()[-1]["run"]["state"] == w.RUN_PAUSED
+        assert transport.ordered[-1]
+    finally:
+        control(route, w.OP_RESUME)
+        trainer.join()
+
+
 def test_pause_and_resume_from_another_thread(ctl, fast):
     t = Fake()
     r = ctl.attach(t)
@@ -537,9 +580,11 @@ def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
         wait_for(lambda: ctl.state == "paused" and t.controls()[-1]["run"]["state"] == "paused")
         assert loop.still()
         stepping = next(m["run"] for m in t.controls() if m["run"]["state"] == "stepping")
+        pending = next(m["run"] for m in t.controls() if m["run"]["state"] == "pausing")
         paused = t.controls()[-1]["run"]
         assert stepping["steps_left"] == 4
         assert paused["step"] - stepping["step"] == 4
+        assert pending["step"] == paused["step"]
         assert ctl.n - before_n == 4
         assert loop.count - before_count == 3            # 3 returned; the 4th paused in step()
 

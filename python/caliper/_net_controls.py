@@ -122,7 +122,6 @@ class ControlsPort:
         self._selections: dict = {}               # space -> the newest SELECTION not sent yet
         self._replies: list = []                  # (requester, meta, publication) of later replies
         self._scheduled = False                   # the Python sender: a flush is on its way
-        self._after_data = False                  # the stored CONTROLS announces a pause
         self._held = None                         # the CONTROLS that waits for data to go out
         self._data_fence = None
         self._held_notice = False
@@ -138,16 +137,24 @@ class ControlsPort:
     def broadcast_controls(self, meta, after_data: bool = False, points_rev=None) -> None:
         with self._lock:
             self._controls_rev += 1
-            self._controls = (meta, points_rev, self._controls_rev)
+            publication = (meta, points_rev, self._controls_rev)
+            state = meta.get("run", {}).get("state")
             # Resume cancels the pending pause announcement, including its data hold.
-            if meta.get("run", {}).get("state") not in (_wire.RUN_PAUSED, _wire.RUN_FINISHED):
+            if state not in (_wire.RUN_PAUSED, _wire.RUN_FINISHED):
+                self._controls = publication
                 self._held = None
                 self._data_fence = None
                 if self.native:
                     self.server.nio.reset_data_wait()
-                self._after_data = False
+            elif after_data or self._held is not None:
+                if self._held is None:
+                    self._held_notice = False
+                # A pending transition must reach the sender while the held state waits.
+                if self._controls is not None and self._controls[0]["run"]["state"] != _wire.RUN_PAUSING:
+                    self._controls = None
+                self._held = publication
             else:
-                self._after_data = self._after_data or after_data
+                self._controls = publication
         self._kick()
 
     def broadcast(self, type_, meta, after_data: bool = False) -> None:
@@ -380,16 +387,12 @@ class ControlsPort:
             selections, self._selections = self._selections, {}
             replies, self._replies = self._replies, []
             posts, self._posts = self._posts, []
-            if controls is not None and (self._after_data or self._held is not None):
-                if self._held is None:
-                    self._held_notice = False
-                    self._data_fence = None
-                    if self.native:
-                        self.server.nio.reset_data_wait()
-                self._held, controls = controls, None
-                self._after_data = False
-        if self._held is not None:
-            controls = self._release(final)
+            holding = self._held is not None
+        if holding:
+            if controls is None:
+                controls = self._release(final)
+            else:
+                self._kick()
         if controls is None and not selections and not replies and not posts:
             return
         links = [ln for ln in list(self.server.producer.links) if ln.attached and not ln.closed]
