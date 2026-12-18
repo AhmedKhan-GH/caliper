@@ -3271,6 +3271,76 @@ TEST_CASE("AliveHost: external local attachment leaves the next managed launch i
     CHECK_FALSE(host.launch_log().should_show_content_bar());
 }
 
+TEST_CASE("AliveHost: network pending and retry follow the producer attachment") {
+    AliveHost host;
+    AliveHostFrameInput in;
+    in.live_url = "ws://example.test:8765/v3/stream?token=private";
+    in.attached = true;
+    in.producer_alive = true;
+    in.live_pending = true;
+    in.net_pending = true;
+    in.live_session = "external";
+    in.net_problem = "the server holds no live session yet";
+    host.sync(in);
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK_FALSE(host.launch_log().has_launch());
+
+    SUBCASE("A terminal failure ends the initial wait") {
+        in.producer_alive = false;
+        in.live_pending = in.net_pending = false;
+        in.net_problem = "the stream connection failed";
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "finished");
+        CHECK(host.connection().state == ConnectionRouteState::ended);
+        CHECK_FALSE(host.launch_log().has_launch());
+    }
+    SUBCASE("The first view attaches and a lost connection can retry") {
+        in.live_pending = in.net_pending = false;
+        in.net_problem.clear();
+        in.live_views = {ObservedLiveView{"loss", 7, 9, 0, std::nullopt}};
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "running");
+        CHECK(host.connection().state == ConnectionRouteState::live);
+        CHECK(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
+
+        in.producer_alive = false;
+        in.net_problem = "disconnected; reconnecting";
+        in.live_views.clear();
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "disconnected");
+        CHECK(host.connection().state == ConnectionRouteState::reconnecting);
+        CHECK(host.connection().tooltip == "Reconnecting to example.test:8765");
+
+        in.producer_alive = true;
+        in.net_problem.clear();
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "idle");
+        CHECK(host.connection().state == ConnectionRouteState::live);
+        CHECK_FALSE(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
+
+        in.live_views = {ObservedLiveView{"loss", 1, 10, 0, std::nullopt}};
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "running");
+        CHECK(host.heartbeat().step == 10);
+        CHECK(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
+
+        in.producer_alive = false;
+        in.live_views.clear();
+        SUBCASE("The source closes without a retry") {
+            in.net_problem = "the server closed the connection";
+        }
+        SUBCASE("An explicit terminal takes priority over retry") {
+            in.net_problem = "disconnected; reconnecting";
+            in.live_run_state = "finished";
+        }
+        host.sync(in);
+        CHECK(host.heartbeat().run_state == "finished");
+        CHECK(host.connection().state == ConnectionRouteState::ended);
+        CHECK_FALSE(host.launch_log().has_launch());
+    }
+}
+
 TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and workspace switch") {
     AliveHost& host = alive_host();
     host.reset();

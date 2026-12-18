@@ -388,6 +388,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     bool has_step = in.live_step.has_value();
     std::int64_t step = has_step ? *in.live_step : 0;
     CaliperCore* core = nullptr;
+    const bool is_network = !in.live_url.empty();
+    bool reported_views = !in.live_views.empty();
 
     if (in.live) {
         attached = in.live->attached();
@@ -396,6 +398,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         live_pending = attached && st.pending;
         live_session = attached ? st.session : std::string();
         core = attached ? in.live->core() : nullptr;
+        reported_views = st.updates > 0 || st.views > 0;
 
         const caliper_live::RunControls* rc = attached ? in.live->controls() : nullptr;
         if (rc && rc->have()) {
@@ -409,14 +412,17 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                                              : static_cast<std::int64_t>(ctl.step);
             }
         }
-        if ((run_state.empty() || run_state == "none") && attached) {
-            if (producer_alive && !live_pending && (st.updates > 0 || st.views > 0)) {
-                run_state = "running";
-            } else if (live_pending) {
-                run_state = "starting";
-            } else if (!producer_alive) {
-                run_state = "finished";
-            }
+    }
+
+    const bool pending_attachment = live_pending || in.net_pending;
+    // Transport liveness can precede the first network producer attachment.
+    if (is_network && pending_attachment) producer_alive = false;
+    if ((run_state.empty() || run_state == "none") && attached) {
+        if (producer_alive && !live_pending && reported_views) {
+            run_state = "running";
+        } else if (in.live && !is_network) {
+            if (live_pending) run_state = "starting";
+            else if (!producer_alive) run_state = "finished";
         }
     }
 
@@ -522,7 +528,6 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         last_managed_run_id_.clear();
     }
 
-    const bool is_network = !in.live_url.empty();
     const bool is_local_managed =
         (!in.managed_run_id.empty() || in.app_launch_inflight || pending_launch_started_ || in.app_launch_without_child) &&
         (in.live_url.empty() || is_loopback_endpoint(in.live_url));
@@ -739,27 +744,32 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     }
     const std::string lower_problem = to_lower_ascii(in.net_problem);
     const bool problem_mentions_reconnect = lower_problem.find("reconnect") != std::string::npos;
-    const bool initial_remote_connect =
-        is_remote_stream && attached && !producer_alive && !has_step &&
-        !saw_producer_alive_in_session_ && (live_pending || in.net_pending) &&
-        in.net_problem.empty();
-    const bool initial_launch_in_progress =
-        !saw_producer_alive_in_session_ && !problem_mentions_reconnect &&
-        ((!is_remote_stream && app_launch_inflight) || managed_starting || initial_remote_connect ||
-         (launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended()));
+    const bool explicit_terminal = is_ended_run_state(run_state);
+    const bool initial_remote_connect = is_remote_stream && attached && pending_attachment &&
+        !saw_producer_alive_in_session_ && !explicit_terminal;
+    const bool initial_launch_in_progress = initial_remote_connect ||
+        (!saw_producer_alive_in_session_ && !problem_mentions_reconnect &&
+         ((!is_remote_stream && app_launch_inflight) || managed_starting ||
+          (launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended())));
     const bool net_reconnecting =
-        is_network && attached && !producer_alive && !managed_ended && !is_ended_run_state(run_state) &&
-        !initial_launch_in_progress &&
-        (saw_producer_alive_in_session_ || problem_mentions_reconnect || live_pending || in.net_pending ||
-         !in.net_problem.empty());
+        is_network && attached && !producer_alive && !managed_ended && !explicit_terminal &&
+        !initial_launch_in_progress && (problem_mentions_reconnect || pending_attachment);
+    // Infer a terminal state only after the network retry route has been checked.
+    if (is_network && attached && !producer_alive && !pending_attachment && !net_reconnecting &&
+        (saw_producer_alive_in_session_ || !in.net_problem.empty()) &&
+        (run_state.empty() || run_state == "none")) {
+        run_state = "finished";
+    }
     const bool awaiting_first_step_launch =
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !launch_log_.ended() &&
         !managed_ended && !net_reconnecting;
     const bool launch_active =
-        !settled_without_child && !launch_log_.ended() && (!has_step || awaiting_first_step_launch) &&
-        !managed_ended && !net_reconnecting &&
-        ((!is_remote_stream && app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
-         (attached && (live_pending || in.net_pending) && !producer_alive));
+        !settled_without_child && !launch_log_.ended() && !managed_ended && !net_reconnecting &&
+        !(is_network && explicit_terminal) &&
+        (initial_remote_connect ||
+         ((!has_step || awaiting_first_step_launch) &&
+          ((!is_remote_stream && app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
+           (attached && pending_attachment && !producer_alive))));
 
     HeartbeatInput hb;
     hb.run_state = run_state.empty() ? std::string("none") : run_state;
@@ -774,15 +784,17 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
 
     const bool conn_ended =
         !launch_active && !net_reconnecting &&
-        (managed_ended || (attached && !producer_alive && !live_pending && !in.net_pending));
+        (managed_ended || (is_network && explicit_terminal) ||
+         (attached && !producer_alive && !pending_attachment));
+    const bool connection_alive = producer_alive && !(is_network && explicit_terminal);
     ConnectionInput ci;
     if (!is_remote_stream && in.device) {
         ci = connection_from_host_device(*in.device,
                                          attached,
                                          is_network,
                                          is_local_managed,
-                                         producer_alive,
-                                         live_pending || in.net_pending,
+                                         connection_alive,
+                                         pending_attachment,
                                          conn_ended,
                                          in.net_problem,
                                          launch_active,
@@ -796,8 +808,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         ci.attached = attached;
         ci.is_network_stream = is_network;
         ci.is_local_managed_run = is_local_managed;
-        ci.producer_alive = producer_alive;
-        ci.pending = live_pending || in.net_pending;
+        ci.producer_alive = connection_alive;
+        ci.pending = pending_attachment;
         ci.ended = conn_ended;
         ci.starting = launch_active;
         ci.endpoint = in.live_url;
