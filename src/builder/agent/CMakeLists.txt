@@ -1,8 +1,10 @@
 # The agent module (design/byok-agent.md):
 #   caliper_builder_agent  the key store of the widget agent, one key per
 #                          provider preset: an interface, an in-memory store for
-#                          tests and the macOS Keychain store (compiled on macOS,
-#                          never called by a test); other systems get a stub
+#                          tests, the macOS Keychain store (compiled on macOS,
+#                          never called by a test) and the Linux Secret Service
+#                          store (CALIPER_WITH_SECRET_SERVICE, tested on a
+#                          private session bus); other builds get a stub
 #   python/caliper/agent/  the Python sidecar caliper-agent (caliper[agent] in root pyproject.toml)
 #
 # The sidecar's pytest suite runs as the ctest builder_agent_py when
@@ -17,9 +19,22 @@
 #     "pytest>=8" "agent-client-protocol>=1.0,<2" numpy pyarrow
 #   cmake ... -DCALIPER_BUILDER_TEST_PYTHON=src/builder/agent/.venv/bin/python
 # Without it the test reports that it was skipped.
+
+# The Linux Secret Service store needs the libsecret headers to build, and it
+# loads the library at run time. With the option OFF, Linux gets the stub, as
+# QtKeychain's LIBSECRET_SUPPORT option does. The Linux wheel builds no key
+# store and sets it OFF (pyproject.toml).
+set(_agent_secret_service OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(CALIPER_WITH_SECRET_SERVICE "Keep agent keys in the Secret Service (needs the libsecret headers)" ON)
+    set(_agent_secret_service ${CALIPER_WITH_SECRET_SERVICE})
+endif()
+
 set(_agent_sources key_store.cpp)
 if(APPLE)
     list(APPEND _agent_sources keychain_store_macos.cpp)
+elseif(_agent_secret_service)
+    list(APPEND _agent_sources secret_service_store_linux.cpp)
 endif()
 
 add_library(caliper_builder_agent STATIC ${_agent_sources})
@@ -39,9 +54,45 @@ target_include_directories(caliper_builder_agent PRIVATE "${CMAKE_CURRENT_BINARY
 target_link_libraries(caliper_builder_agent PRIVATE caliper_builder_commands nlohmann_json::nlohmann_json)
 if(APPLE)
     target_link_libraries(caliper_builder_agent PRIVATE "-framework Security" "-framework CoreFoundation")
+elseif(_agent_secret_service)
+    # The libsecret headers only: the store loads libsecret-1.so.0 at run time
+    # (secret_service_store_linux.cpp), thus no target links libsecret or GLib.
+    # 0.19 added secret_password_search_sync().
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CALIPER_LIBSECRET REQUIRED libsecret-1>=0.19)
+    target_include_directories(caliper_builder_agent SYSTEM PRIVATE ${CALIPER_LIBSECRET_INCLUDE_DIRS})
+    target_compile_options(caliper_builder_agent PRIVATE ${CALIPER_LIBSECRET_CFLAGS_OTHER})
+    target_link_libraries(caliper_builder_agent PRIVATE ${CMAKE_DL_LIBS})
+    # Without it, key_store.cpp builds the stub and test_key_store.cpp tests it.
+    target_compile_definitions(caliper_builder_agent PUBLIC CALIPER_WITH_SECRET_SERVICE=1)
 endif()
 
 caliper_builder_add_tests(agent SOURCES tests/test_key_store.cpp LIBS caliper_builder_agent)
+
+# The Linux store against a private Secret Service: gnome-keyring-daemon on a
+# private D-Bus session bus (GLib's GTestDBus), with private folders
+# (tests/test_secret_service_store.cpp). It needs dbus-daemon and gnome-keyring,
+# and says it is skipped without them. GTestDBus starts the dbus-daemon of
+# G_TEST_DBUS_DAEMON.
+if(BUILD_TESTS AND _agent_secret_service)
+    find_program(CALIPER_DBUS_DAEMON dbus-daemon)
+    find_program(CALIPER_GNOME_KEYRING_DAEMON gnome-keyring-daemon)
+    if(CALIPER_DBUS_DAEMON AND CALIPER_GNOME_KEYRING_DAEMON)
+        pkg_check_modules(CALIPER_AGENT_TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0)
+        caliper_builder_add_tests(agent_secret_service SOURCES tests/test_secret_service_store.cpp
+            LIBS caliper_builder_agent PkgConfig::CALIPER_AGENT_TEST_GIO)
+        target_compile_definitions(caliper_builder_agent_secret_service_tests PRIVATE
+            CALIPER_GNOME_KEYRING_DAEMON="${CALIPER_GNOME_KEYRING_DAEMON}")
+        set_tests_properties(builder_agent_secret_service PROPERTIES
+            ENVIRONMENT "G_TEST_DBUS_DAEMON=${CALIPER_DBUS_DAEMON}")
+    else()
+        add_test(NAME builder_agent_secret_service
+            COMMAND ${CMAKE_COMMAND} -E echo
+                "builder_agent_secret_service skipped: install dbus-daemon and gnome-keyring")
+        set_tests_properties(builder_agent_secret_service PROPERTIES
+            SKIP_REGULAR_EXPRESSION "builder_agent_secret_service skipped")
+    endif()
+endif()
 
 # The sidecar end to end on the real command layer: caliper-acp-harness drives
 # caliper-agent, whose tools call caliper-builder-host over a fresh workspace

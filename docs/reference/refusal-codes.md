@@ -499,7 +499,7 @@ Codes under `keystore.*` originate from `src/builder/agent/key_store.cpp`.
 | `keystore.failed` | `src/builder/agent/key_store.cpp` | The OS keychain or key helper fails to store, read, or delete a secret. |
 | `keystore.no_key_needed` | `src/builder/agent/key_store.cpp` | The selected local provider preset requires no API key. |
 | `keystore.not_found` | `src/builder/agent/key_store.cpp` | The key store holds no API key for the requested model provider. |
-| `keystore.unsupported` | `src/builder/agent/key_store.cpp` | This platform build omits system key storage support. |
+| `keystore.unsupported` | `src/builder/agent/key_store.cpp` | The system has no credential store that Caliper supports, or on Linux no libsecret or Secret Service answers. |
 
 ### Blueprint Layout Editing
 
