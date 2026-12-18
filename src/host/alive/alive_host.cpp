@@ -373,6 +373,17 @@ std::vector<std::string> AliveHost::cached_live_sources_for_blueprint(const Aliv
     return res.first->second.live_sources;
 }
 
+void AliveHostFrameInput::read_network_attachment(CaliperCore* core) {
+    const auto* net = dynamic_cast<const caliper_live::NetSource*>(caliper_live_stream(core));
+    if (net) {
+        net_attachment = net->attachment_state();
+        net_problem = net->problem();
+    } else {
+        net_attachment.reset();
+        net_problem.clear();
+    }
+}
+
 void AliveHost::sync(const AliveHostFrameInput& in) {
     const std::int64_t steady_now = in.steady_now_ns > 0 ? in.steady_now_ns : now_steady_ns();
     const std::int64_t wall_now =

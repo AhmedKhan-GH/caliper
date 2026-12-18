@@ -1073,6 +1073,8 @@ private:
                         hello_ms = monotonic_ms();
                         std::lock_guard<std::mutex> g(mu_);
                         connected_ = true;
+                        // A goodbye or ended session belongs to the previous socket.
+                        ended_ = false;
                         break;
                     }
                     case caliper_net::Event::Type::Message:

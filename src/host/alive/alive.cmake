@@ -50,7 +50,21 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         CALIPER_ALIVE_PYTHONPATH="${CMAKE_SOURCE_DIR}/python"
         CALIPER_ALIVE_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/alive-test-tmp")
     set_target_properties(caliper_alive_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    add_test(NAME caliper_alive COMMAND caliper_alive_tests)
+    set(_alive_test_args)
+    if(APPLE OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET caliper_vulkan_backend))
+        set(_alive_hub_case "live/net: an orderly hub restart waits for a new producer")
+        target_sources(caliper_alive_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests/test_live_net.cpp)
+        target_compile_definitions(caliper_alive_tests PRIVATE CALIPER_TEST_ALIVE_NETWORK=1)
+        target_link_libraries(caliper_alive_tests PRIVATE libcaliper caliper_net)
+        # Keep the normal Alive suite headless without a renderer requirement.
+        set(_alive_test_args "--test-case-exclude=${_alive_hub_case}")
+        add_test(NAME caliper_alive_hub_restart
+                 COMMAND caliper_alive_tests "--test-case=${_alive_hub_case}")
+        set_tests_properties(caliper_alive_hub_restart PROPERTIES LABELS "builder;live_session"
+            TIMEOUT 0 RESOURCE_LOCK gpu
+            ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_alive_hub_restart")
+    endif()
+    add_test(NAME caliper_alive COMMAND caliper_alive_tests ${_alive_test_args})
     set_tests_properties(caliper_alive PROPERTIES LABELS "builder" TIMEOUT 0
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_alive")
     if(TARGET caliper-alive-shot)

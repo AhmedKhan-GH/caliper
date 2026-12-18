@@ -3687,14 +3687,8 @@ private:
 
         in.live = &live_;
         in.live_url = live_url_;
-#ifdef __APPLE__
-        if (live_.attached() && !live_url_.empty()) {
-            if (auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(live_.core()))) {
-                in.net_attachment = net->attachment_state();
-                in.net_problem = net->problem();
-            }
-        }
-#endif
+        if (live_.attached() && !live_url_.empty())
+            in.read_network_attachment(live_.core());
         in.session = (session_ && !session_->worker_busy()) ? session_->session() : nullptr;
         if (loader_) {
             in.tabs.reserve(static_cast<std::size_t>(loader_->count()));

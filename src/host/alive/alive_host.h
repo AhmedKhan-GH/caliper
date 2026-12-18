@@ -29,6 +29,8 @@
 
 #include <caliper_builder/session/program_host.h>
 
+struct CaliperCore;
+
 namespace caliper_builder {
 class Session;
 }  // namespace caliper_builder
@@ -83,6 +85,7 @@ struct AliveHostFrameInput {
     std::string live_url;
     std::optional<caliper_live::NetSource::AttachmentState> net_attachment;
     std::string net_problem;
+    void read_network_attachment(CaliperCore* core);
 
     // Optional fallback live stream inputs used when live == nullptr (headless unit tests).
     bool attached = false;
