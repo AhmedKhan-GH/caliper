@@ -165,6 +165,7 @@ private:
     bool prev_app_launch_inflight_ = false;
     bool pending_launch_started_ = false;
     std::optional<std::int64_t> launch_control_baseline_;
+    bool prev_attached_ = false;
     bool saw_producer_alive_in_session_ = false;
     bool disconnected_in_session_ = false;
     bool awaiting_history_epoch_ = false;

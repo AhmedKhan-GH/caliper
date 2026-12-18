@@ -303,6 +303,7 @@ void AliveHost::reset() {
     prev_app_launch_inflight_ = false;
     pending_launch_started_ = false;
     launch_control_baseline_.reset();
+    prev_attached_ = false;
     saw_producer_alive_in_session_ = false;
     disconnected_in_session_ = false;
     awaiting_history_epoch_ = false;
@@ -633,27 +634,13 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         const bool had_prev = !last_live_session_.empty();
         last_live_session_ = live_session;
         launch_control_baseline_.reset();
-        if (had_prev) {
-            saw_producer_alive_in_session_ = false;
-            disconnected_in_session_ = false;
-            snapshot_history_epoch_gate();
-            freshness_.clear();
-            tabs_.reset_run_epoch();
-            view_stamps_.clear();
-            series_history_updates_.clear();
-            eval_watches_.clear();
-            last_bound_panel_ids_.clear();
-            sparkline_ = {};
-            last_sparkline_tag_.clear();
-            last_sparkline_updates_ = 0;
-            last_sparkline_count_ = 0;
-        }
+        if (had_prev) begin_new_run_epoch(/*start_launch_log=*/false);
     } else if (!attached) {
+        if (prev_attached_) begin_new_run_epoch(/*start_launch_log=*/false);
         last_live_session_.clear();
         launch_control_baseline_.reset();
-        saw_producer_alive_in_session_ = false;
-        disconnected_in_session_ = false;
     }
+    prev_attached_ = attached;
     if (attached && saw_producer_alive_in_session_ && !producer_alive) {
         disconnected_in_session_ = true;
     } else if (attached && producer_alive) {

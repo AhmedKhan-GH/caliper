@@ -3341,6 +3341,62 @@ TEST_CASE("AliveHost: network pending and retry follow the producer attachment")
     }
 }
 
+TEST_CASE("AliveHost: Detach resets tab observations while Home preserves them") {
+    AliveHost host;
+    const fs::path tmp = fresh_test_dir("alive_detach_tab");
+    const fs::path blueprint = tmp / "loss.blueprint.toml";
+    write_bytes(blueprint, R"toml(caliper_blueprint = 4
+[instrument]
+title = "Loss"
+[[source]]
+id = "loss"
+catalog = "live:loss"
+history = 64
+[[panel]]
+id = "chart"
+primitive = "series"
+bind = { y = "loss" }
+)toml");
+    AliveHostFrameInput in;
+    in.workspace_dir = tmp.string();
+    in.tabs = {{"loss_tab", blueprint.string()}};
+    in.active_tab_id = "loss_tab";
+    in.attached = in.producer_alive = true;
+    in.live_session = "session-a";
+    in.live_views = {ObservedLiveView{"loss", 20, 20, 1, caliper_live::SnapshotLoss{1u, 75u}}};
+    host.sync(in);
+    CHECK_FALSE(host.tabs().mark_for("loss_tab").has_unread_data);
+    CHECK(host.tabs().mark_for("loss_tab").has_snapshot_loss);
+
+    in.active_tab_id.clear(); // Home retains the core.
+    host.sync(in);
+    CHECK(host.tabs().mark_for("loss_tab").has_snapshot_loss);
+    CHECK(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
+
+    in.attached = in.producer_alive = false;
+    in.live_session.clear();
+    in.live_views.clear();
+    host.sync(in);
+    CHECK_FALSE(host.tabs().mark_for("loss_tab").has_snapshot_loss);
+    CHECK_FALSE(host.freshness().evaluate("live:loss", host.wall_now_ns()).has_data);
+
+    in.active_tab_id = "other_tab";
+    in.tabs.clear(); // Exercise the preserved binding with no repeat of the tab metadata.
+    in.attached = in.producer_alive = true;
+    in.live_session = "session-b";
+    in.live_views = {ObservedLiveView{"loss", 1, 1, 0, std::nullopt}};
+    host.sync(in);
+    CHECK_FALSE(host.tabs().mark_for("loss_tab").has_snapshot_loss);
+    CHECK_FALSE(host.tabs().mark_for("loss_tab").has_unread_data);
+
+    in.live_views[0].updates = 2;
+    in.live_views[0].step = 2;
+    host.sync(in);
+    CHECK(host.tabs().mark_for("loss_tab").has_unread_data);
+    CHECK_FALSE(host.tabs().mark_for("loss_tab").has_snapshot_loss);
+    fs::remove_all(tmp);
+}
+
 TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and workspace switch") {
     AliveHost& host = alive_host();
     host.reset();
