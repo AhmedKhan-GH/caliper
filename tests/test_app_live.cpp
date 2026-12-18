@@ -538,7 +538,7 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     }
     // A surviving request can open Live before the script confirms Landing.
     const bool finished = wait_for_step([&] { return app.text.find("[ui] done\n") != std::string::npos; });
-    REQUIRE_MESSAGE(finished && !app.eof && !app.exited(), "The app exited before the idle check\n" << app.text);
+    REQUIRE_MESSAGE((finished && !app.eof && !app.exited()), "The app exited before the idle check\n" << app.text);
     REQUIRE_MESSAGE(fs::exists(t.str("idle")), "The script completed without the idle and Landing marker\n" << app.text);
     CHECK(live_entries(port, token).empty());
     // The script has finished, so missing evidence fails here. The initial URL
