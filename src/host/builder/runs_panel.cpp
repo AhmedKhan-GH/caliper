@@ -904,11 +904,6 @@ void draw_rows(const char* id, const RunsRect& r, int count, float row_height, D
 
 }  // namespace
 
-void RunsPanel::read_keys() {
-    // ImGuiMod_Ctrl is the Command key on macOS, as the page's ⌘K reads it.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_R)) set_open(!open_);
-}
-
 void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L) {
     if (!open_) return;
     RunsPanelMetrics m = RunsPanelMetrics::for_text_scale(L.text_scale);

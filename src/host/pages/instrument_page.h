@@ -10,7 +10,7 @@
 //
 // The app draws these into its window; `caliper shot` draws the same frames
 // into an offscreen canvas and writes the last one as a PNG, so a shot shows
-// what the app shows. Navigation (Esc, Home, quarantine back to the landing)
+// what the app shows. Navigation (Home and quarantine back to the landing)
 // stays with the caller: draw() only reports what happened.
 // ============================================================================
 #include "instrument_loader.h"
@@ -45,11 +45,8 @@ public:
     struct Result {
         bool home = false;    // the page bar's Home was clicked
         bool alive = true;    // false: the instrument faulted this frame and is quarantined
+        ImRect home_rect;
     };
-
-    bool captures_escape(const InstrumentLoader& loader, int index) const {
-        return index >= 0 && index < loader.count() && loader.at(index).process && loader.at(index).process->captures_escape();
-    }
 
     // A freshly launched instrument: the watchdog starts again.
     void enter() { watchdog_.reset(); }
@@ -67,7 +64,7 @@ public:
     DockLayout& dock_layout() { return dock_layout_; }
 
 private:
-    bool draw_bars(const InstrumentLoader& loader, int instrument, const char* renderer_name);
+    void draw_bars(const InstrumentLoader& loader, int instrument, const char* renderer_name, Result& result);
 
     DockLayout dock_layout_;
     FrameWatchdog watchdog_;

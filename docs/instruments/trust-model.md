@@ -30,7 +30,7 @@ Two more checks back up the manifest. The instrument `id` names its data folder,
 
 On macOS, a signal or escaping exception faults the instrument host. The instrument host reports the reason and exits. Caliper App marks the instrument `QUARANTINED` and shows the fault card in the Inspector. The app process stays interactive.
 
-Click **Restart** or press ⌘R to start a new host after a process fault. The new host loads the library from disk. You can replace the library with a new build before Restart. An app restart is not necessary.
+Click **Restart** to start a new host after a process fault. The new host loads the library from disk. You can replace the library with a new build before Restart. An app restart is not necessary.
 
 A host that sends no frame does not block the app. The page shows **Stop** after a delay, and the app continues to accept commands. Caliper App has no automatic kill timer. Home and quit let the instrument host run cleanup. The Inspector offers Stop if cleanup stalls.
 

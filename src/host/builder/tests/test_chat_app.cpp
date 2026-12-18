@@ -3,7 +3,7 @@
 // model runs, and CALIPER_AGENT_OFFLINE=1 is set for the app. Two cases:
 //
 //   - The blueprint page: a dashboard built by a command script, the chat opened
-//     with ⌘L Chat's toggle, a turn in which the stub agent adds a panel
+//     with the Chat button, a turn in which the stub agent adds a panel
 //     through caliper-mcp, held for review and approved through the
 //     approval cards' test-only decisions file, the conversation read back
 //     through chat.get as a second window reads it, Ask in chat from ⌘K
@@ -424,11 +424,11 @@ TEST_CASE("chat app: the Shared GPU note while a live run is attached and the ag
     }
     REQUIRE_MESSAGE(!link.empty(), out);
 
-    // Attached, the note waits for the mark; marked, it shows; detached (⌘D
-    // Detach on the live page; esc Home keeps the stream attached), it goes.
+    // Attached, the note waits for the mark; marked, it shows; detached (Detach
+    // on the live page; Home keeps the stream attached), it goes.
     const std::string ui =
         "page live; chat open; chat until idle; chat note none; chat local on; chat note Shared GPU; wait 5; shot gpu; "
-        "key cmd+d; page landing; chat note none; quit";
+        "click page:detach; page landing; chat note none; quit";
     acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--instruments", instruments, "--url", link, "--workspace", ws.string()};
     o.env = {{caliper_env::kDataDir, data.string()},

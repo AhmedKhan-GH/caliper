@@ -667,7 +667,7 @@ TEST_CASE("landing screen: without a native chooser Open Project opens the in-ap
     CHECK_FALSE(f.rect("folder-dialog", r));
 }
 
-TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessions, and Cmd-1 returns to Projects") {
+TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessions, and the Projects button returns to Projects") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
     auto draw = [&] { f.draw(); };
@@ -680,15 +680,8 @@ TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessi
         ui.click_center(r, draw);
         CHECK(f.landing.section() == section);
     }
-    // ⌘ on macOS: ImGui swaps Cmd and Ctrl at the event level there.
-    ImGuiIO& io = ImGui::GetIO();
-    const ImGuiKey cmd = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
-    io.AddKeyEvent(cmd, true);
-    io.AddKeyEvent(ImGuiKey_1, true);
-    ui.frame(draw);
-    io.AddKeyEvent(ImGuiKey_1, false);
-    io.AddKeyEvent(cmd, false);
-    ui.frame(draw);
+    REQUIRE(f.rect("section:projects", r));
+    ui.click_center(r, draw);
     CHECK(f.landing.section() == LandingScreen::Section::projects);
 }
 

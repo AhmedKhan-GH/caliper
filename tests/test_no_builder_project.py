@@ -5,31 +5,39 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 
 
 def app_env(root, steps):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CALIPER_")}
     env.update(CALIPER_DATA_DIR=str(root / "data"), CALIPER_USER_INSTRUMENTS_DIR=str(root / "user"),
-               CALIPER_AGENT_OFFLINE="1", CALIPER_EXIT_AFTER="120",
-               CALIPER_TEST_BLUEPRINT_UI=steps, CALIPER_TEST_BLUEPRINT_UI_SHOTS=str(root))
+               CALIPER_AGENT_OFFLINE="1",
+               CALIPER_TEST_BLUEPRINT_UI=f"patience event; {steps}", CALIPER_TEST_BLUEPRINT_UI_SHOTS=str(root))
     return env
 
 
 def run(app, root, steps, *args):
-    result = subprocess.run([app, "--hidden", *args], env=app_env(root, steps), cwd=root, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=150)
+    with subprocess.Popen(
+        [app, "--hidden", *args], env=app_env(root, steps), cwd=root, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    ) as child:
+        log = []
+        for line in child.stdout:
+            log.append(line)
+            if line.startswith("[ui] stopped:"):
+                child.terminate()
+        status = child.wait()
+    output = "".join(log)
     if (
-        result.returncode != 0
+        status != 0
         and (
-            "the Vulkan renderer could not start" in result.stdout
-            or "the Metal renderer could not start" in result.stdout
+            "the Vulkan renderer could not start" in output
+            or "the Metal renderer could not start" in output
         )
         and os.environ.get("CALIPER_REQUIRE_GPU") != "1"
     ):
         print("caliper_no_builder_project: run skipped: no GPU")
         sys.exit(0)
-    assert result.returncode == 0 and "[ui] done" in result.stdout, result.stdout
+    assert status == 0 and "[ui] done" in output, output
 
 
 def locked_recent(app_path, retry):
@@ -42,30 +50,37 @@ def locked_recent(app_path, retry):
         chosen = root / "chosen"
         marker = root / "frame"
         released = root / "released"
-        steps = f"wait 60; page landing; key f2; landing choose {chosen}; touch {marker}; "
+        steps = (f"page landing; landing section projects; click empty:open-project; "
+                 f"landing choose {chosen}; touch {marker}; ")
         if retry:
             steps += f"wait-file {released}; landing recent chosen:OPEN,initial; "
         steps += "quit"
-        log_path = root / "app.log"
         recent = root / "data/recent-projects.json"
         fd = os.open(root / "data", os.O_RDONLY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            with log_path.open("w") as log, subprocess.Popen(
+            with subprocess.Popen(
                 [app_path, "--hidden", "--workspace", str(root / "initial")],
-                env=app_env(root, steps), cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                env=app_env(root, steps), cwd=root, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             ) as app:
                 try:
-                    end = time.monotonic() + 90
-                    while not marker.exists() and app.poll() is None and time.monotonic() < end:
-                        time.sleep(0.05)
-                    assert marker.exists(), log_path.read_text(errors="replace")
-                    assert not recent.exists()
-                    if retry:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                        released.touch()
-                    assert app.wait(timeout=120) == 0, log_path.read_text(errors="replace")
-                    assert "[ui] done" in log_path.read_text(errors="replace")
+                    log = []
+                    for line in app.stdout:
+                        log.append(line)
+                        assert not line.startswith("[ui] stopped:"), "".join(log)
+                        if line.rstrip() == "[ui] touch frame":
+                            assert marker.exists(), "".join(log)
+                            assert not recent.exists()
+                            if retry:
+                                fcntl.flock(fd, fcntl.LOCK_UN)
+                                released.touch()
+                    assert marker.exists(), "".join(log)
+                    assert app.wait() == 0, "".join(log)
+                    assert any(line.rstrip() == "[ui] done" for line in log), "".join(log)
+                    # The app selects the workspace even if its Builder session is unavailable.
+                    workspace = f"[session] workspace not opened: {chosen}: "
+                    assert any(line.startswith(workspace) for line in log), "".join(log)
                     if retry:
                         records = json.loads(recent.read_text())
                         assert any(Path(p["path"]) == chosen for p in records["projects"]), records
@@ -73,7 +88,7 @@ def locked_recent(app_path, retry):
                     fcntl.flock(fd, fcntl.LOCK_UN)
                     if app.poll() is None:
                         app.terminate()
-                        app.wait(timeout=120)
+                        app.wait()
         finally:
             os.close(fd)
 
@@ -85,11 +100,12 @@ def main():
             (root / name).mkdir()
         chosen = root / "chosen"
         run(sys.argv[1], root,
-            f"wait 60; page landing; key f2; landing choose {chosen}; "
+            f"page landing; landing section projects; landing recent initial:OPEN; "
+            f"click button:open-project; landing choose {chosen}; "
             "landing recent chosen:OPEN,initial; page landing; quit", "--workspace", str(root / "initial"))
         records = json.loads((root / "data/recent-projects.json").read_text())
         assert any(Path(p["path"]) == chosen for p in records["projects"]), records
-        run(sys.argv[1], root, "wait 60; landing recent chosen:OPEN,initial; page landing; quit")
+        run(sys.argv[1], root, "landing recent chosen:OPEN,initial; page landing; quit")
 
     if sys.platform == "darwin":
         locked_recent(sys.argv[1], retry=True)

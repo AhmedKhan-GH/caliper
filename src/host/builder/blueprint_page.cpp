@@ -47,6 +47,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -67,10 +68,21 @@ namespace cb = caliper_builder;
 
 namespace {
 
-// The label of ⌘O in the page bar, and what the page says of it while the
+// The label of Open in browser in the page bar, and what the page says of it while the
 // open blueprint has unsaved changes.
 constexpr const char* kBrowserLabel = "Open in browser";
 constexpr const char* kNewInstrumentLabel = "New Instrument";
+#ifdef __APPLE__
+constexpr const char* kNewInstrumentKey = "F3";
+#else
+constexpr const char* kNewInstrumentKey = "";
+#endif
+constexpr const char* kCommandPrompt = "\xe2\x80\xba";
+constexpr float kCommandWidth = 240.0f;
+
+bool any_popup_open() {
+    return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
 constexpr const char* kRunAgainLabel = "Run Again";
 constexpr const char* kBrowserNote = "the browser shows the saved instrument";
 
@@ -313,9 +325,11 @@ struct BlueprintPage::Impl {
     bool no_instruments = false;            // the project has no saved instrument (its tabs are empty)
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
     std::shared_future<cb::CommandResult> tab_navigation;
+
+    bool tab_request = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
-    // it was never saved: what ⌘O Open in browser shows.
+    // it was never saved: what Open in browser shows.
     std::string saved_id;
     float browser_rect[4] = {0, 0, 0, 0};   // the button, as the last frame drew it
     // The page's named rectangles for the input driver (item_rect()), as the
@@ -340,7 +354,7 @@ struct BlueprintPage::Impl {
     std::unique_ptr<InlineWidget> widget;
     bool hidden = false;
     ChatPane* chat = nullptr;   // the side chat, when the app has one
-    // ⌘O Open in browser (set_open_in_browser()), and its last refusal.
+    // Open in browser (set_open_in_browser()), and its last refusal.
     std::function<std::string(const std::string&)> open_in_browser;
     std::string browser_why;
     std::string browser_given;   // the saved instrument whose link went out
@@ -797,6 +811,12 @@ struct BlueprintPage::Impl {
         }
     }
 
+    void submit_open(cb::Session& session, cb::CommandInvocation command, const std::string& id) {
+        opening_instrument = command.origin == cb::CommandOrigin::ui ? id : std::string{};
+        tab_request = command.instrument_open_choice.has_value();
+        request = session.queue().submit(std::move(command)).share();
+    }
+
     // The open blueprint, read again when the journal recorded a command or a staged blueprint was revealed since.
     void refresh(AppSession& app) {
         if (from_file || !bound || app.worker_busy()) return;
@@ -835,7 +855,7 @@ struct BlueprintPage::Impl {
         return it->string();
     }
 
-    // ⌘O Open in browser: disabled, with the reason, while there is nothing
+    // Open in browser: disabled, with the reason, while there is nothing
     // the browser's page can show.
     std::string browser_disabled() const {
         if (from_file) return "the browser shows the workspace's saved instruments";
@@ -847,7 +867,7 @@ struct BlueprintPage::Impl {
         browser_why = open_in_browser(saved_id);
         if (browser_why.empty()) browser_given = saved_id;
     }
-    // ⌘O opens the saved file: once its link is out, and the open blueprint has
+    // Open in browser uses the saved file: once its link is out, and the open blueprint has
     // changes since, the page says that the browser shows the saved one.
     std::string browser_note() const {
         return dirty && !saved_id.empty() && browser_given == saved_id ? kBrowserNote : std::string();
@@ -883,72 +903,115 @@ struct BlueprintPage::Impl {
     // `command_key`: the page bar's ⌘K Command was clicked this frame.
     bool draw_bars(const char* renderer_name, JobsTray* tray, bool* command_key) {
         bool home = false;
-        // The page bar shows Home, the blueprint title and the open command field.
-        // Command stays at the right end.
         if (begin_page_bar()) {
-            if (sternbild::key_button("Esc", "Home")) home = true;
-            ImGui::Separator();
-            ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
-            ImGui::TextUnformatted(has_blueprint ? title.c_str() : project_name.c_str());
-            ImGui::PopStyleColor();
-            if (command_open) draw_command_input();
+            if (sternbild::key_button("", "Home")) home = true;
+            items["page:home"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 #ifdef __APPLE__
-            const char* key = "\xe2\x8c\x98K";   // ⌘K
+            const char* key = "\xe2\x8c\x98K";
 #else
             const char* key = "Ctrl K";
 #endif
             const float gap = ImGui::GetStyle().ItemSpacing.x;
-            const float w = sternbild::key_button_width("Command");
-            const float cw = chat ? ChatPane::toggle_width() + gap : 0.0f;
-#ifdef __APPLE__
-            const char* okey = "\xe2\x8c\x98O";   // ⌘O
-#else
-            const char* okey = "Ctrl O";
-#endif
             const bool browser = open_in_browser && has_blueprint;
-            const float bw = browser ? sternbild::key_button_width(kBrowserLabel) + gap : 0.0f;
             const bool make = new_instrument && !from_file;
-            const float nw = make ? sternbild::key_button_width(kNewInstrumentLabel) + gap : 0.0f;
-            // Completed-run Run Again action, modeled on the GitHub Actions workflow run header
-            // Re-run action: absent while a run is live and placed at the leading position of the
-            // top-right header action group once the built-in demo run reaches an ended state.
             const bool show_run_again = run_again && has_blueprint && !from_file;
-            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x + gap : 0.0f;
-            const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - rw - sternbild::metric::pad;
-            // The builder's items after the title, in the room the right end
-            // leaves (only Build when it is short); none for a foreign
-            // instrument's file, which the builder does not edit.
-            if (builder && has_blueprint && !from_file) {
+            const bool show_builder = builder && has_blueprint && !from_file;
+            const float end = ImGui::GetWindowContentRegionMax().x - sternbild::metric::pad;
+            const float actions_width = sternbild::key_button_width("Command")
+                + (chat ? ChatPane::toggle_width() + gap : 0.0f)
+                + (browser ? sternbild::key_button_width(kBrowserLabel) + gap : 0.0f)
+                + (make ? sternbild::key_button_width(kNewInstrumentLabel) + gap : 0.0f)
+                + (show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x + gap : 0.0f);
+            const float builder_width = show_builder ? BuilderPane::compact_bar_width() + 2.0f * gap : 0.0f;
+            const float overflow_width = sternbild::key_button_width("Actions");
+            float command_prefix = 0.0f;
+            if (command_open) {
+                ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
+                command_prefix = ImGui::CalcTextSize(kCommandPrompt).x + 2.0f * gap + 1.0f;
+                ImGui::PopFont();
+            }
+            const float room = end - ImGui::GetCursorPosX();
+            const float command_space = command_open ? command_prefix + kCommandWidth + gap : 0.0f;
+            const bool compact = room < actions_width + builder_width + command_space;
+            const bool merge_builder = show_builder && compact &&
+                room < overflow_width + builder_width + command_space;
+            const float builder_space = merge_builder ? 0.0f : builder_width;
+            const float right = end - (compact ? overflow_width : actions_width);
+            const char* name = has_blueprint ? title.c_str() : project_name.c_str();
+            if (!command_open && ImGui::GetCursorPosX() + ImGui::CalcTextSize(name).x + 3.0f * gap < right - builder_space) {
                 ImGui::Separator();
-                builder->page_bar(right - ImGui::GetCursorPosX() - 2.0f * sternbild::metric::pad);
-                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
+                ImGui::TextUnformatted(name);
+                ImGui::PopStyleColor();
+            }
+            if (command_open) {
+                draw_command_input(right - builder_space - gap);
+            }
+            if (show_builder && !merge_builder) {
+                ImGui::Separator();
+                builder->page_bar(right - ImGui::GetCursorPosX() - gap);
             }
             caliper_alive::draw_host_header_alive_items(right, &items);
             if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
-            if (show_run_again) {
-                if (sternbild::solid_button(kRunAgainLabel)) {
-                    auto fn = run_again;
-                    fn();
+
+            const auto draw_actions = [&](bool in_popup) {
+                if (show_run_again) {
+                    if (sternbild::solid_button(kRunAgainLabel)) {
+                        if (in_popup) ImGui::CloseCurrentPopup();
+                        auto fn = run_again;
+                        fn();
+                    }
+                    items["page:run-again"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 }
-                items["page:run-again"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                if (make) {
+                    if (sternbild::key_button(kNewInstrumentKey, kNewInstrumentLabel)) {
+                        if (in_popup) ImGui::CloseCurrentPopup();
+                        new_instrument();
+                    }
+                    items["page:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                }
+                browser_rect[2] = browser_rect[3] = 0.0f;
+                if (browser) {
+                    const std::string off = browser_disabled();
+                    const char* note = dirty ? kBrowserNote : nullptr;
+                    if (!browser_why.empty()) note = browser_why.c_str();
+                    if (!off.empty()) note = off.c_str();
+                    if (sternbild::key_button("", kBrowserLabel, off.empty(), note)) {
+                        if (in_popup) ImGui::CloseCurrentPopup();
+                        open_browser();
+                    }
+                    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                    browser_rect[0] = a.x, browser_rect[1] = a.y;
+                    browser_rect[2] = b.x - a.x;
+                    browser_rect[3] = b.y - a.y;
+                }
+                if (chat) {
+                    if (chat->draw_toggle() && in_popup) ImGui::CloseCurrentPopup();
+                    items["page:chat"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                }
+                if (sternbild::key_button(key, "Command")) {
+                    if (in_popup) ImGui::CloseCurrentPopup();
+                    *command_key = true;
+                }
+                items["page:command"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            };
+
+            if (compact) {
+                browser_rect[2] = browser_rect[3] = 0.0f;
+                if (sternbild::key_button("", "Actions")) ImGui::OpenPopup("Page actions");
+                items["page:actions"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                if (ImGui::BeginPopup("Page actions")) {
+                    if (merge_builder) {
+                        builder->page_bar(0.0f, true);
+                        ImGui::Separator();
+                    }
+                    draw_actions(true);
+                    ImGui::EndPopup();
+                }
+            } else {
+                draw_actions(false);
             }
-            if (make) {
-                if (sternbild::key_button("F3", kNewInstrumentLabel)) new_instrument();
-                items["page:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-            }
-            browser_rect[2] = browser_rect[3] = 0.0f;
-            if (browser) {
-                const std::string off = browser_disabled();
-                // Explain a refusal or which version opens in the same tooltip.
-                const char* note = dirty ? kBrowserNote : nullptr;
-                if (!browser_why.empty()) note = browser_why.c_str();
-                if (!off.empty()) note = off.c_str();
-                if (sternbild::key_button(okey, kBrowserLabel, off.empty(), note)) open_browser();
-                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-                browser_rect[0] = a.x, browser_rect[1] = a.y, browser_rect[2] = b.x - a.x, browser_rect[3] = b.y - a.y;
-            }
-            if (chat) chat->draw_toggle();
-            if (sternbild::key_button(key, "Command")) *command_key = true;
+            if (merge_builder && !ImGui::IsPopupOpen("Page actions")) builder->clear_page_bar_items();
             ImGui::EndMainMenuBar();
         }
         // The status bar: the machine, then the page's facts.
@@ -985,11 +1048,11 @@ struct BlueprintPage::Impl {
     // bronze prompt mark before it. Typing focuses the first panel whose
     // title holds the words; Enter opens its prompt; Escape closes the line.
     bool command_entered = false;
-    void draw_command_input() {
+    void draw_command_input(float end) {
         ImGui::Separator();
         ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::bronze);
-        ImGui::TextUnformatted("\xe2\x80\xba");   // ›
+        ImGui::TextUnformatted(kCommandPrompt);
         ImGui::PopStyleColor();
         ImGui::PopFont();
         ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
@@ -997,11 +1060,16 @@ struct BlueprintPage::Impl {
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32_BLACK_TRANS);
         ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);   // the rule marks it
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::SetNextItemWidth(240.0f);
+        ImGui::SetNextItemWidth(std::clamp(end - ImGui::GetCursorPosX(), 1.0f, kCommandWidth));
         char buf[256];
         std::snprintf(buf, sizeof buf, "%s", command.c_str());
         const bool entered = ImGui::InputTextWithHint("##blueprint.command", "Panel", buf, sizeof buf,
                                                       ImGuiInputTextFlags_EnterReturnsTrue);
+#ifdef __APPLE__
+        sternbild::item_help("\xe2\x8c\x98" "F");
+#else
+        sternbild::item_help("Ctrl F");
+#endif
         if (command_focus) {
             // The page bar is a menu bar, where keyboard focus does not go;
             // the input is activated instead, from the next frame.
@@ -1009,6 +1077,7 @@ struct BlueprintPage::Impl {
             command_focus = false;
         }
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        items["page:command-input"] = ImRect(a, b);
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, b.y - 1.0f), b,
                                                   ImGui::IsItemActive() ? sternbild::accent().focus
                                                                         : sternbild::col::rule);
@@ -1037,6 +1106,7 @@ struct BlueprintPage::Impl {
         ImGui::SetCursorScreenPos(ImVec2(std::floor(area.Min.x + (area.GetWidth() - button.x) * 0.5f),
                                          top + text.y + sternbild::metric::gap));
         if (sternbild::solid_button(kNewInstrumentLabel)) new_instrument();
+        sternbild::item_help(kNewInstrumentKey);
         items["empty:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         ImGui::PopFont();
     }
@@ -1464,9 +1534,8 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
 bool BlueprintPage::request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source) {
     cb::Session* s = session.session();
     if (!s) return false;
-    impl_->request = s->queue().submit(instrument_open(id, source)).share();
+    impl_->submit_open(*s, instrument_open(id, source), id);
     impl_->request_error.clear();
-    impl_->opening_instrument = source.origin == "ui" ? id : std::string{};
     return true;
 }
 
@@ -1518,10 +1587,14 @@ bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
         if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
         const cb::CommandResult r = f.get();
         f = {};
-        if (!is_new) im.opening_instrument.clear();
+        const bool left_tab = !is_new && im.tab_request && !im.tab_choice;
+        if (!is_new) {
+            im.opening_instrument.clear();
+            im.tab_request = false;
+            if (!r.ok) im.tab_target.clear();
+        }
         if (is_new && r.ok) im.new_done = true;
-        if (!is_new && !r.ok) im.tab_target.clear();
-        if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
+        if (error) *error = r.ok || left_tab ? std::string() : r.error.code + ": " + r.error.message;
         if (was_new) *was_new = is_new;
         return true;
     }
@@ -1552,7 +1625,9 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     return true;
 }
 
-BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape, SavePrompt* prompt) {
+BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape,
+                                          SavePrompt* prompt, bool popup_open_prev) {
+    const bool popup_at_start = popup_open_prev || any_popup_open();
     Impl& im = *impl_;
     im.bind(session);
     im.apply_pending_ollama(session);
@@ -1576,11 +1651,6 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         if (tabs.action) prompt->instruments.act(*tabs.action, tabs.action_id, *prompt);
         if (tabs.new_instrument && im.new_instrument) im.new_instrument();
     }
-    // F3 New Instrument, unless a text field has the keyboard or a popup is open.
-    if (im.new_instrument && !im.from_file && ImGui::IsKeyPressed(ImGuiKey_F3, false) &&
-        !ImGui::GetIO().WantTextInput &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
-        im.new_instrument();
     auto& display = *ImGui::GetCurrentContext();
     if (im.widget_open() || im.command_open || ImGui::GetIO().WantTextInput ||
         (prompt && prompt->waiting()) || clicked_command)
@@ -1588,18 +1658,27 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     im.draw_blueprint();
     if (caliper_ui::UiPieceInput::pen_cancelled(display)) escape = false;
     im.apply_pending_ollama(session);
+    const bool popup_takes_keys = popup_at_start || any_popup_open();
+#ifdef __APPLE__
+    // F3 also invokes the macOS File menu's New Instrument command.
+    if (!popup_takes_keys && im.new_instrument && !im.from_file &&
+        !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F3, false))
+        im.new_instrument();
+#endif
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
     // key. An open inline prompt, and then the page's command input, take
-    // Escape first, also while their input has the keyboard; the page's
-    // order follows only when neither is open.
-    const bool command_key = clicked_command || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K);
-    if (im.chat) im.chat->read_keys();   // ⌘L Chat
-    // ⌘O Open in browser, unless a text field has the keyboard.
-    if (im.open_in_browser && im.has_blueprint && !ImGui::GetIO().WantTextInput &&
-        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O))
-        im.open_browser();
-    const bool esc_key = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    // Escape first, also while their input has the keyboard. Then the page
+    // clears the panel selection or focus.
+    const bool command_key = clicked_command ||
+        (!popup_takes_keys && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K));
+    if (!im.widget_open() && !popup_takes_keys &&
+        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)) {
+        im.command_open = true;
+        im.command_focus = true;
+    }
+    escape = escape && !popup_takes_keys;
+    const bool esc_key = !popup_takes_keys && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (im.widget_open() && esc_key) {
         im.widget->surface().escape();
         escape = false;
@@ -1611,9 +1690,7 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         im.runtime->clear_selection();   // the selection goes before the focus
         escape = false;
     }
-    // The builder's keys (⌘B, and in build mode ⌘T, ⌘Z, ⇧⌘Z, ⌘S, ⌫), and
-    // its Escape (a drag, the text editor, a source's focus) before the
-    // page's (a panel's focus, then Home).
+    // The builder handles editing keys and takes Escape before the page.
     if (im.builder && im.has_blueprint && !im.from_file && !im.widget_open() && im.builder->keys(escape)) escape = false;
     caliper_alive::set_host_build_mode(im.building());
     if (!im.building()) {
@@ -1660,9 +1737,6 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
             break;
         case BlueprintKeyAction::unfocus:
             im.focused.clear();
-            break;
-        case BlueprintKeyAction::home:
-            r.home = true;
             break;
         case BlueprintKeyAction::none:
             break;
@@ -1880,12 +1954,16 @@ void BlueprintPage::finish_tab_input(AppSession& session, SavePrompt& prompt) {
     Impl& im = *impl_;
     if (!im.has_blueprint || im.from_file || prompt.waiting() || prompt.instruments.active() ||
         im.request.valid() || im.tab_navigation.valid()) return;
-    const auto target = im.clicked_tab.empty() ? prompt.instruments.tabs.shortcut(im.instrument_id) : im.clicked_tab;
+    const auto& target = im.clicked_tab;
     if (target.empty()) return;
     im.tab_choice = std::make_shared<const std::string>(target);
     prompt.ask("open " + target, [this, &session, choice = std::weak_ptr(im.tab_choice)] {
         const auto id = choice.lock();
-        if (!id || !request_open(session, *id)) return;
+        cb::Session* s = session.session();
+        if (!id || !s) return;
+        auto command = instrument_open(*id, {"ui"});
+        command.instrument_open_choice = choice;
+        impl_->submit_open(*s, std::move(command), *id);
         impl_->tab_target = *id;
         impl_->tab_navigation = impl_->request;
     });
@@ -1998,7 +2076,7 @@ std::string BlueprintPage::open_title(AppSession&) { return {}; }
 bool BlueprintPage::has_unsaved_blueprint(AppSession&) { return false; }
 bool BlueprintPage::importing() const { return false; }
 void BlueprintPage::enter(AppSession&) {}
-BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*) { return {}; }
+BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*, bool) { return {}; }
 void BlueprintPage::set_seams(Seams) {}
 bool BlueprintPage::build_mode() const { return false; }
 void BlueprintPage::set_build_mode(bool) {}

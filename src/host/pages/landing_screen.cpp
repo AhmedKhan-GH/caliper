@@ -77,6 +77,15 @@ using caliper_host::InstrumentLoader;
 using caliper_host::InstrumentStatus;
 namespace col = sternbild::col;
 namespace metric = sternbild::metric;
+#ifdef __APPLE__
+constexpr const char* kOpenProjectKey = "F2";
+constexpr const char* kAttachSessionKey = "F4";
+constexpr const char* kLivePageKey = "F5";
+#else
+constexpr const char* kOpenProjectKey = "";
+constexpr const char* kAttachSessionKey = "";
+constexpr const char* kLivePageKey = "";
+#endif
 namespace font_size = sternbild::font_size;
 namespace tokens = sternbild::tokens;
 
@@ -92,22 +101,14 @@ struct KeyCap {
     const char* ascii;
     ImWchar probe;        // codepoint of `symbol` to test; 0 = plain ASCII
 };
-constexpr KeyCap kKeyUp      = {"\xe2\x86\x91", "UP", 0x2191};                 // ↑
-constexpr KeyCap kKeyDown    = {"\xe2\x86\x93", "DN", 0x2193};                 // ↓
+constexpr KeyCap kKeyUp      = {"\xe2\x86\x91", "Up Arrow", 0x2191};
+constexpr KeyCap kKeyDown    = {"\xe2\x86\x93", "Down Arrow", 0x2193};
 #ifdef __APPLE__
 constexpr KeyCap kKeyCommand = {"\xe2\x8c\x98K", "Cmd K", 0x2318};             // ⌘K
-constexpr KeyCap kKeyPane[4] = {{"\xe2\x8c\x98" "1", "Cmd 1", 0x2318},         // ⌘1
-                                {"\xe2\x8c\x98" "2", "Cmd 2", 0x2318},
-                                {"\xe2\x8c\x98" "3", "Cmd 3", 0x2318},
-                                {"\xe2\x8c\x98" "4", "Cmd 4", 0x2318}};
-constexpr KeyCap kKeyRestart = {"\xe2\x8c\x98R", "Cmd R", 0x2318};             // ⌘R
 constexpr KeyCap kKeyAgent   = {"\xe2\x8c\x98,", "Cmd ,", 0x2318};             // ⌘,
 #else
 constexpr KeyCap kKeyCommand = {"Ctrl K", "Ctrl K", 0};
-constexpr KeyCap kKeyRestart = {"Ctrl R", "Ctrl R", 0};
 constexpr KeyCap kKeyAgent   = {"Ctrl ,", "Ctrl ,", 0};
-constexpr KeyCap kKeyPane[4] = {{"Ctrl 1", "Ctrl 1", 0}, {"Ctrl 2", "Ctrl 2", 0},
-                                {"Ctrl 3", "Ctrl 3", 0}, {"Ctrl 4", "Ctrl 4", 0}};
 #endif
 constexpr KeyCap kKeyEscape  = {"Esc", "Esc", 0};
 // The command-line prompt (teal light, as the site draws its carets), not a
@@ -382,7 +383,6 @@ int running_jobs() {
 
 constexpr size_t kLogCap = 500;   // the log keeps the latest lines only
 
-// ⌘1–⌘4 select the rail's sections in this order (kKeyPane).
 constexpr const char* kSectionNames[4] = {"Projects", "Demos", "Instruments", "Sessions"};
 constexpr const char* kSectionIds[4] = {"projects", "demos", "instruments", "sessions"};
 
@@ -814,8 +814,10 @@ void LandingScreen::draw(const Context& ctx) {
     has_live_ = ctx.live && ctx.show_live;
     if (has_live_) live_ = *ctx.live;
     show_live_ = ctx.show_live;
-    // F5: the attached live session's page, from anywhere on the landing.
+#ifdef __APPLE__
+    // F5 invokes the macOS View menu's Live Page command.
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
+#endif
     draw_command_bar();
     draw_status_bar(ctx);
     // The jobs tray's progress bars are state: teal on this screen.
@@ -836,19 +838,11 @@ void LandingScreen::draw(const Context& ctx) {
     keep_selections(ctx);
 
     const bool popup = any_popup_open();
-    // ⌘1–⌘4 select a section (JetBrains Welcome screen); the same Cmd/Ctrl
-    // chord logic as ⌘K.
-    static const ImGuiKey section_keys[4] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
-    for (int i = 0; i < 4; ++i)
-        if (!popup && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | section_keys[i])) section_ = (Section)i;
-    // ⌘R: the Inspector's Restart, while the selected instrument offers it.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_R) && ctx.loader && section_ == Section::instruments &&
-        ctx.loader->restartable(sel_instrument_))
-        pending_restart_ = sel_instrument_;
-    // F2: Open Project, from anywhere on the landing.
+#ifdef __APPLE__
+    // F2 and F4 invoke the macOS File menu commands.
     if (ctx.open_project_folder && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !popup) open_dialog_ = true;
-    // F4: Attach Session, from anywhere on the landing.
     if (ctx.sessions && ctx.attach && ImGui::IsKeyPressed(ImGuiKey_F4, false) && !popup) open_sessions_ = true;
+#endif
 
     // The shown list takes the arrows, and Enter while no field has the keys
     // (a field reads its own Enter). The keys are claimed so ImGui's nav
@@ -913,7 +907,7 @@ void LandingScreen::draw(const Context& ctx) {
         if (ctx.loader && ctx.restart && ctx.loader->restartable(i))
             ctx.restart(i);
     }
-    // F4 or Attach Session: Sessions shows the live sessions, freshly listed.
+    // Attach Session: Sessions shows the live sessions, freshly listed.
     // An attach waits for the end of the frame like a launch: the live page
     // opens on the next frame, never inside this one.
     if (open_sessions_) {
@@ -1061,7 +1055,8 @@ void LandingScreen::draw_command_bar() {
     // ⌘K on macOS, Ctrl+K elsewhere: ImGui swaps Cmd and Ctrl at the event
     // level when io.ConfigMacOSXBehaviors is set (the Apple default), so
     // ImGuiMod_Ctrl is the Command key there and one chord serves both.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K))
+    if (!any_popup_open() && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K) ||
+                             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)))
         focus_command_ = true;
 
     // The rail shows the logo, so the bar starts with the command line.
@@ -1104,6 +1099,11 @@ void LandingScreen::draw_command_bar() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
     remember_item("command:search");
+#ifdef __APPLE__
+    sternbild::item_help("\xe2\x8c\x98" "F");
+#else
+    sternbild::item_help("Ctrl F");
+#endif
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1133,8 +1133,8 @@ void LandingScreen::draw_command_bar() {
     if (!wrap) {
         ImGui::SameLine(0.0f, metric::gap);
         const float avail = ImGui::GetContentRegionAvail().x;
-        const float arrows_w = metric::pad * 1.5f + key_button_width(key(kKeyUp), true) +
-                               key_button_width(key(kKeyDown), true);
+        const float arrows_w = metric::pad * 1.5f + key_button_width("Previous") +
+                               key_button_width("Next");
         updown_fits = avail >= base_w + arrows_w;
         const float block_w = base_w + (updown_fits ? arrows_w : 0.0f);
         if (avail > block_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
@@ -1167,7 +1167,7 @@ void LandingScreen::draw_command_bar() {
             }
             ImGui::SameLine(0.0f, metric::pad);
         }
-        if (sternbild::key_button("F5", live_label)) pending_show_live_ = true;
+        if (sternbild::key_button(kLivePageKey, live_label)) pending_show_live_ = true;
         remember_item("command:live");
     }
     if (show_jobs) {
@@ -1204,10 +1204,10 @@ void LandingScreen::draw_command_bar() {
                                                             : false;
         const char* none = "no rows to select";
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button(key(kKeyUp), nullptr, any, any ? "Previous item" : none))
+        if (sternbild::key_button(key(kKeyUp), "Previous", any, any ? nullptr : none))
             select_step_ -= 1;
         ImGui::SameLine(0.0f, metric::pad * 0.5f);
-        if (sternbild::key_button(key(kKeyDown), nullptr, any, any ? "Next item" : none))
+        if (sternbild::key_button(key(kKeyDown), "Next", any, any ? nullptr : none))
             select_step_ += 1;
     }
     // esc: clear the filter, as Esc does from the line. With no filter there
@@ -1458,7 +1458,7 @@ void LandingScreen::draw_body(const Context& ctx) {
     ImGui::End();
 }
 
-// The rail shows the app icon, version and section shortcuts. The active
+// The rail shows the app icon, version and section buttons. The active
 // section shares the selection colors of the lists.
 void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1502,7 +1502,6 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         dl->AddText(ImVec2(mn.x + tokens::space::s4, std::floor(mn.y + (kRailRow - th) * 0.5f)),
                     selected || hovered ? col::parchment : col::secondary, kSectionNames[i]);
         ImGui::PopFont();
-        sternbild::item_help(key(kKeyPane[i]));
         y += kRailRow;
     }
 }
@@ -1614,7 +1613,7 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
         remember_item(ctx.connect_run ? "home:connect-run" : "home:reopen-run");
         ImGui::PopID();
     } else if (has_live_) {
-        if (sternbild::key_button("F5", "Live Page")) {
+        if (sternbild::key_button(kLivePageKey, "Live Page")) {
             pending_show_live_ = true;
             enter_requested_ = enter_from_command_ = false;
         }
@@ -1647,7 +1646,7 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
     remember_rect("empty:new-project");
     ImGui::SameLine(0.0f, metric::pad);
     const bool can_open_project = static_cast<bool>(ctx.open_project_folder);
-    if (sternbild::key_button("F2", "Open Project", can_open_project,
+    if (sternbild::key_button(kOpenProjectKey, "Open Project", can_open_project,
                               can_open_project ? nullptr : "projects are not available in this build"))
         open_dialog_ = true;
     remember_rect("empty:open-project");
@@ -1698,8 +1697,8 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project",
                new_project_open_, nullptr, nullptr, true);
         action("Open Project", recent_.empty() ? "empty:open-project" : "button:open-project",
-               open_dialog_, "F2", open_refusal);
-        action("Attach Session", "button:attach-session", open_sessions_, "F4", attach_refusal);
+               open_dialog_, kOpenProjectKey, open_refusal);
+        action("Attach Session", "button:attach-session", open_sessions_, kAttachSessionKey, attach_refusal);
         ImGui::Spacing();
     } else {
         section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
@@ -1707,11 +1706,11 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         if (sternbild::solid_button("New Project")) new_project_open_ = true;
         remember_rect("button:new-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F2", "Open Project", !open_refusal, open_refusal))
+        if (sternbild::key_button(kOpenProjectKey, "Open Project", !open_refusal, open_refusal))
             open_dialog_ = true;
         remember_rect("button:open-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F4", "Attach Session", !attach_refusal, attach_refusal))
+        if (sternbild::key_button(kAttachSessionKey, "Attach Session", !attach_refusal, attach_refusal))
             open_sessions_ = true;
         remember_rect("button:attach-session");
         project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
@@ -1878,7 +1877,7 @@ void LandingScreen::draw_demos(const Context& ctx) {
     sternbild::end_table();
 }
 
-// Sessions (Attach Session or F4): the live sessions of training scripts on this
+// Sessions (Attach Session): the live sessions of training scripts on this
 // machine, read from their session files (<app data>/live/<pid>.json), and
 // the streams of caliper.serve() from their stream files (<app data>/streams/
 // <pid>.json, state "stream", attached by their stream URL), relisted once a
@@ -2020,7 +2019,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     const bool can = cur && (cur_attached || caliper_live::can_attach(*cur));
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!can);
-    // The attached session's row opens its page, as F5 does.
+    // The attached session's row opens its live page.
     if (sternbild::primary_button(cur_attached ? "Live Page" : "Attach", ImVec2(0.0f, kPlate), "Enter"))
         attach = true;
     remember_rect("session:attach");
@@ -2314,8 +2313,8 @@ void LandingScreen::draw_inspector(const Context& ctx) {
 // row cannot launch, with the reason beside it in faint (honesty: a disabled
 // control says why); one line, cut with an ellipsis, since the STATUS row
 // carries the full text. A quarantined instrument says instead what brings it
-// back: after a C++ exception (the stack unwound, nothing is corrupt) a ⌘R
-// Restart key button that unloads and relaunches it; after a signal (memory
+// back: after a C++ exception (the stack unwound, nothing is corrupt) the
+// Restart button that unloads and relaunches it; after a signal (memory
 // may be corrupt) only a restart of Caliper itself.
 void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
     const InstrumentLoader* loader = ctx.loader;
@@ -2334,7 +2333,7 @@ void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
         // key_button sits on the plate's text baseline, so the two share a
         // line without any offset here.
         ImGui::SameLine(0.0f, metric::gap);
-        if (sternbild::key_button(key(kKeyRestart), "Restart"))
+        if (sternbild::key_button("", "Restart"))
             pending_restart_ = index;
     } else if (e.process && ctx.stop_instrument && e.status != InstrumentStatus::Active) {
         ImGui::SameLine(0.0f, metric::gap);
@@ -2861,7 +2860,7 @@ void draw_host_status_items(const char* renderer_name) {
 // Status bar (VS Code / JetBrains): the machine at a glance, always in the
 // same place: backend, device, memory, what is installed. Facts only: every
 // action is a key button in the command bar or a section, so none appears
-// twice (the sections' ⌘1–⌘4 are the rail's rows, which show the section on click).
+// twice.
 void LandingScreen::draw_status_bar(const Context& ctx) {
     const auto& dev = caliper_host::device_info();
     static const uint64_t total_memory = physical_memory_bytes();

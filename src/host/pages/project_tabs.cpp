@@ -47,8 +47,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
     last_current_ = current;
     sternbild::control_bar_begin();
     if (ImGui::IsWindowAppearing()) sync_selection_ = true;
-    // The overline marks the visible tab. The strip scrolls when tabs overflow,
-    // and ⌘1–⌘9 reach the first nine.
+    // The overline marks the visible tab. The strip scrolls when tabs overflow.
     const bool bar = ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll |
                                                                ImGuiTabBarFlags_DrawSelectedOverline);
     if (bar) {
@@ -110,17 +109,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 if (selected) items["selected-tab:" + tab.id] = rect;
             }
             const char* note = !tab.available ? tab.refusal.c_str() : row && row->original ? kOriginalNote : nullptr;
-            if (enabled && i <= ImGuiKey_9 - ImGuiKey_1 && ImGui::IsItemVisible()) {
-#ifdef __APPLE__
-                char shortcut[] = "Cmd+1";
-#else
-                char shortcut[] = "Ctrl+1";
-#endif
-                shortcut[sizeof(shortcut) - 2] = static_cast<char>('1' + i);
-                sternbild::item_help(shortcut, note);
-            } else {
-                sternbild::item_help(nullptr, note);
-            }
+            sternbild::item_help(nullptr, note);
             // The tab's menu: the instrument's file actions, as the start
             // screen's Inspector offered them, with their own dialogs and
             // confirmations (instrument_actions.h); a tab not yet in the last
@@ -157,7 +146,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
                 request.new_instrument = true;
             ImGui::EndDisabled();
+#ifdef __APPLE__
             sternbild::item_help(busy ? nullptr : "F3", "New Instrument");
+#else
+            sternbild::item_help(nullptr, "New Instrument");
+#endif
             items["tab:new"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
         ImGui::PopStyleVar();
@@ -193,17 +186,6 @@ std::string ProjectTabs::ids() const {
 std::string ProjectTabs::marks(const std::string& id) const {
     const auto it = marks_.find(id);
     return it == marks_.end() ? std::string() : it->second;
-}
-
-std::string ProjectTabs::shortcut(const std::string& current) const {
-    if (tabs_.size() < 2 || ImGui::GetInputTextState(ImGui::GetActiveID()) || ImGui::GetIO().WantTextInput ||
-        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return {};
-    for (size_t i = 0; i < tabs_.size() && i <= ImGuiKey_9 - ImGuiKey_1; ++i) {
-        if (tabs_[i].available && tabs_[i].id != current &&
-            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | (ImGuiKey_1 + static_cast<int>(i))))
-            return tabs_[i].id;
-    }
-    return {};
 }
 
 }  // namespace caliper_host

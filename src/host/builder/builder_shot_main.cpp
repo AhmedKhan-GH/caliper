@@ -287,7 +287,7 @@ int run_graph_shot(const std::string& blueprint_path, const std::string& out_fil
             const bool bar = ImGui::BeginMainMenuBar();
             ImGui::PopStyleVar();
             if (bar) {
-                sternbild::key_button("esc", "Home");
+                sternbild::key_button("", "Home");
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
                 const auto open = pane.open_blueprint();
@@ -457,7 +457,7 @@ int main(int argc, char** argv) {
             const bool bar = ImGui::BeginMainMenuBar();
             ImGui::PopStyleVar();
             if (bar) {
-                sternbild::key_button("esc", "Home");
+                sternbild::key_button("", "Home");
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
                 const auto open = pane.open_blueprint();

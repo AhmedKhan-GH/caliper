@@ -38,12 +38,6 @@ namespace {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-#ifdef __APPLE__
-const char* const kToggleKey = "\xe2\x8c\x98L";   // ⌘L
-#else
-const char* const kToggleKey = "Ctrl L";
-#endif
-
 }  // namespace
 
 bool read_chat_settings(const std::string& path, ChatPaneSettings* out, std::string* why) {
@@ -401,17 +395,14 @@ float ChatPane::toggle_width() {
     return sternbild::key_button_width("Chat");
 }
 
-void ChatPane::draw_toggle() {
+bool ChatPane::draw_toggle() {
     const bool was_open = open();
-    if (sternbild::key_button(kToggleKey, "Chat")) toggle();
+    const bool clicked = sternbild::key_button("", "Chat");
+    if (clicked) toggle();
     if (was_open)   // the pane is open: the toggle is outlined in bronze
         ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), sternbild::col::bronze, 0.0f,
                                             0, 1.0f);
-}
-
-void ChatPane::read_keys() {
-    if (!impl_->started) return;
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_L)) toggle();
+    return clicked;
 }
 
 void ChatPane::draw_column() {
@@ -562,9 +553,8 @@ void ChatPane::start(Options, Hooks) {}
 void ChatPane::frame(AppSession&) {}
 bool ChatPane::open() const { return false; }
 void ChatPane::set_open(bool) {}
-void ChatPane::draw_toggle() {}
+bool ChatPane::draw_toggle() { return false; }
 float ChatPane::toggle_width() { return 0.0f; }
-void ChatPane::read_keys() {}
 void ChatPane::draw_column() {}
 void ChatPane::draw_in(float, float, float, float) {}
 std::string ChatPane::state() const { return "none"; }

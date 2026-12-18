@@ -19,7 +19,7 @@ The copy opens in the same workspace and keeps the piece pins from the original 
 
 ## Changes and Undo
 
-Press ⌘B to show the builder pane, and then change the copy. Each gesture is one undo step. The status bar shows `unsaved` until you save. [Builder Pane](builder-pane.md) describes the regions of the pane and their keys.
+Click **Build** to show the builder pane. Then change the copy. Each gesture is one undo step. The status bar shows `unsaved` until you save. [Builder Pane](builder-pane.md) describes the regions of the pane and their keys.
 
 An agent can change the same blueprint through Caliper MCP or the side chat. Consecutive edits of one agent turn go into one undo step while they fit within the history byte limit. When the next edit exceeds the limit for the step, Caliper starts another step. The side chat ends a turn when the agent ends it. Caliper MCP uses the turn ID that the client sends. [Caliper API](../agents/http-api.md#post-v0commandsname) describes the rules for steps.
 
@@ -32,7 +32,7 @@ Choose **Save** in Build mode to write the copy to the `instruments/` folder of 
 The workspace keeps the open blueprint and its undo history on disk. An orderly quit with **Don’t Save** keeps the unsaved edits and current history in the workspace session. After an application crash, the app uses the last complete checkpoint. When Caliper App starts without an explicit workspace, URL, or autolaunch, it reopens the last project or demo workspace. The app shows the instrument that was open, and a demo does not start a run automatically. If no readable last workspace exists, the app shows the landing screen over the default workspace.
 
 1. Check the dot on the instrument tab, which marks recovered edits in the open working copy.
-2. Press ⌘B to open Build mode.
+2. Click **Build** to open build mode.
 3. Press **Undo** and **Redo** to move through the restored steps.
 
 [Session Recovery](workspace.md#session-recovery) describes what the app restores and what it does after a crash.

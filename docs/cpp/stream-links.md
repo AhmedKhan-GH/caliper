@@ -57,7 +57,7 @@ Run a headless verification check with Caliper Viewer (`caliper-viewer`):
 caliper-viewer --headless --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN" --exit-after 5 --stats
 ```
 
-In Caliper App, you can also press `F4`, paste either `session.url()` or `session.stream_url()`, and click `Attach link`.
+In Caliper App, you can also click **Attach Session**, paste either `session.url()` or `session.stream_url()`, and click `Attach link`.
 
 ## Hub Connection
 
@@ -95,7 +95,7 @@ lopts.script = "trainer";
 session.open_local(lopts);
 ```
 
-On macOS, Caliper App (`F4`) lists that local session from its session file. On Linux, use a [headless reader](live-streaming.md#local-shared-memory) on the same machine. Call `session.close_local()` or `session.close()` to unlink all segments cleanly.
+On macOS, **Sessions** in Caliper App lists that local session from its session file. On Linux, use a [headless reader](live-streaming.md#local-shared-memory) on the same machine. Call `session.close_local()` or `session.close()` to unlink all segments cleanly.
 
 ## Error Reference
 

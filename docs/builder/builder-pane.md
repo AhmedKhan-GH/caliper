@@ -8,15 +8,15 @@ The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 There are three ways to the pane:
 
-- **A new instrument.** In a project, click **New Instrument** or **+** at the end of the tabs. You can also press F3. The new blueprint opens in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
+- **A new instrument.** In a project, click **New Instrument** or **+** at the end of the tabs. On macOS, **File > New Instrument** also has the F3 shortcut. The new blueprint opens in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
 - **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled instrument opens when no blueprint is open. On the live page, a new Untitled instrument opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
-- **An open blueprint.** Click **Build** in the page bar to turn build mode on or off. Press ⌘B on macOS or Ctrl+B elsewhere to do the same. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
+- **An open blueprint.** Click **Build** in the page bar to turn build mode on or off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
 Click **Save** or press ⌘S to save the blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
 
 The first save of an instrument that was never saved opens the **Save Instrument** dialog. **Name** shows the title, and **ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. The ID follows the name until you edit the ID. Press Return or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
 
-The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. **Open in browser** (⌘O) opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. **Open in browser** opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
 
 The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before New Instrument, before you open another instrument or another project, and before you close the window or quit with ⌘Q. The name is the blueprint's title. Click **Save** or press Enter to save and continue. **Don't Save** continues without a save. Click **Cancel** or press Esc to keep the current instrument.
 
@@ -47,7 +47,7 @@ Build mode keeps the page bar, the status bar, the jobs tray and the approval ca
 
 The left column is 17 % of the width (18 % with the chat open). The right column is 21 % (28 % with the chat open). On a small window, the text strip goes first, then the right column, then the left. The canvas keeps its minimum.
 
-The page bar shows **Home**, the blueprint title, **Build** and **Lock Layout**. In build mode, it also shows **Text**, **Undo**, **Redo** and **Save**. **Open in browser**, **Chat** and **Command** appear at the right. When the builder actions do not fit, **Build** stays and the shortcuts remain available. The tooltips show the shortcuts. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
+The page bar shows **Home**, the blueprint title, **Build** and **Lock Layout**. In build mode, it also shows **Text**, **Undo**, **Redo** and **Save**. **Open in browser**, **Chat** and **Command** appear at the right. At narrow widths, click **More** for the other builder controls. Click **Actions** for the controls at the right. Tooltips show the available shortcuts. The code of the last refused or failed change follows the buttons, with its reason in a tooltip.
 
 ## Sources
 
@@ -128,11 +128,11 @@ With nothing focused, Properties shows the blueprint's title, description, Lock 
 
 ## Blueprint Text
 
-Click **Text** or press ⌘T to show the blueprint TOML beneath the canvas. Click **Edit** or press ⌘E to edit it. Click **Done** or press Esc to leave the editor. An edit applies as soon as the text is a valid blueprint, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid blueprint, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
+Click **Text** to show the blueprint TOML beneath the canvas. Click **Edit** to edit it. Click **Done** or press Esc to leave the editor. An edit applies as soon as the text is a valid blueprint, and the panels follow. While the text is not valid, each error's line is marked with its code and the message is in the line's tooltip. The panels keep the last valid blueprint, and other changes wait until you fix the text or leave the editor. A change made on the canvas or in Properties shows in the text at once, and the strip scrolls to the changed line.
 
 ## Browser Preview
 
-Click **Open in browser** or press ⌘O to open the saved instrument in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the instrument as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+Click **Open in browser** to open the saved instrument in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the instrument as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
 The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved instrument". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
@@ -142,17 +142,13 @@ The link carries a single-use launch code, which the page exchanges for a browse
 
 | Key | Action |
 |---|---|
-| ⌘B | Build mode on or off |
-| ⌘T | The blueprint text |
-| ⌘E, Esc | Edit the text, and back |
 | ⌘Z, ⇧⌘Z | Undo and redo, unless a text field has the keyboard; on the blueprint page too |
 | ⌘S | Save |
-| ⌘O | Open the saved instrument in a browser |
 | ⏎ | Add the selection, in Sources |
 | ⌫, Delete | Remove the focused panel; on the blueprint page too |
-| ⌘K | The inline prompt in the focused panel ([Caliper AI](../agents/widget-agent.md)) |
-| ⌘L | The side chat ([Side chat](../agents/side-chat.md)) |
-| Esc | Cancels a drag, leaves the editor, gives up a source's focus, then a panel's, then goes Home |
+| ⌘K | Open the inline prompt or the page command input ([Caliper AI](../agents/widget-agent.md)) |
+| ⌘F | Focus the page command input to find a panel |
+| Esc | Cancel a drag or close the active editor or prompt. Clear the focused source or panel. |
 
 Off macOS, each ⌘ is Ctrl.
 

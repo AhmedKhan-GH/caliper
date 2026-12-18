@@ -90,7 +90,7 @@ Caliper Py drives six display surfaces from one set of calls. Every surface shar
 
 | Display Mode | Route | Process Model | Best Fit |
 |---|---|---|---|
-| Caliper App (`F4`) | Local session or WebSocket stream | Separate desktop process | Full Instruments, panels, and run control |
+| Caliper App (**Attach Session**) | Local session or WebSocket stream | Separate desktop process | Full Instruments, panels, and run control |
 | Caliper Viewer (`caliper-viewer`) | Local session or WebSocket stream | Lightweight viewer process | Fast grid display and headless CI checks |
 | `caliper.window()` | In-process Metal render thread | Same process as script | Quick standalone window during local runs |
 | `caliper.offscreen()` | Synchronous offscreen canvas | Same process as script | Deterministic tests and pixel readback |
