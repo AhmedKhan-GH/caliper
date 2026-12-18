@@ -292,16 +292,33 @@ test('Socket Read-Only Encoding and Send Callback Cleanup', (t) => {
 test('Socket settles Stop on connection loss and a new Stop after reconnect', async (t) => {
   const { client, peer, session } = connected(t);
   const publishPausing = (target: PeerSocket) => target.receive({
-    type: 'controls', run: { state: 'pausing' }, params: [], actions: [],
+    type: 'controls', run: { state: 'pausing' }, params: [],
+    actions: [{ name: 'save', running: false, queued: false }],
   });
   publishPausing(peer);
+  const actionReplies: ControlReplyMsg[] = [];
+  const action = sendControl(client, { op: 'run', name: 'save' }, (reply) => actionReplies.push(reply));
+  const queued = peer.sent.at(-1);
+  if (queued?.type !== 'control') assert.fail('Expected action control');
+  assert.equal(queued.op, 'run');
+  peer.receive({ type: 'control_reply', request_id: queued.request_id, op: 'run', name: 'save', status: 'queued' });
+  assert.deepEqual(actionReplies.map((reply) => reply.status), ['queued']);
+
   const replies: ControlReplyMsg[] = [];
-  const stop = sendControl(client, { op: 'resume' }, (reply) => replies.push(reply));
+  let stopSettled = false;
+  const stop = sendControl(client, { op: 'resume' }, (reply) => replies.push(reply)).then((reply) => {
+    stopSettled = true;
+    return reply;
+  });
   const sent = peer.sent.at(-1);
   if (sent?.type !== 'control') assert.fail('Expected Stop control');
-  peer.receive({ type: 'control_reply', request_id: sent.request_id, op: 'resume', status: 'queued' });
+  assert.equal(sent.op, 'resume');
+  await Promise.resolve();
+  assert.equal(stopSettled, false);
+  assert.equal(replies.length, 0);
   peer.finishClose(1006);
-  assert.deepEqual(replies.map((reply) => reply.status), ['queued', 'error']);
+  assert.deepEqual(actionReplies.map((reply) => reply.status), ['queued', 'error']);
+  assert.deepEqual(replies.map((reply) => reply.status), ['error']);
 
   client.retryNow();
   const replacement = PeerSocket.current;
@@ -311,6 +328,11 @@ test('Socket settles Stop on connection loss and a new Stop after reconnect', as
   replacement.receive({ type: 'sessions', sessions: [session] });
   replacement.receive({ type: 'views', session: session.id, views: [] });
   publishPausing(replacement);
+  const lostAction = await action;
+  assert.equal(lostAction?.status, 'error');
+  assert.equal(lostAction?.error?.code, 'not_attached');
+  assert.equal(lostAction?.request_id, queued.request_id);
+  assert.equal(lostAction?.name, 'save');
   const failed = await stop;
   assert.equal(failed?.error?.code, 'not_attached');
   assert.equal(failed?.request_id, sent.request_id);
@@ -320,8 +342,11 @@ test('Socket settles Stop on connection loss and a new Stop after reconnect', as
   if (active?.type !== 'control') assert.fail('Expected Stop control after reconnect');
   assert.ok(active.request_id > sent.request_id);
   replacement.receive({ type: 'control_reply', request_id: active.request_id, op: 'resume', status: 'ok' });
-  assert.equal((await next)?.status, 'ok');
-  assert.equal(replies.length, 2);
+  const completed = await next;
+  assert.equal(completed?.status, 'ok');
+  assert.equal(completed?.request_id, active.request_id);
+  assert.equal(replies.length, 1);
+  assert.equal(actionReplies.length, 2);
 });
 
 test('Socket Encoding Failure Removes the Callback and Permits the Next Request', (t) => {
