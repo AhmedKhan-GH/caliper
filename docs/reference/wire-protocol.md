@@ -64,7 +64,7 @@ A session token has 22 to 128 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`. It
 
 ### Handshake
 
-After the upgrade, the client sends HELLO and the server answers WELCOME. Neither side sends anything else before them, except BYE. A server closes with code 4003 when no HELLO arrives within 10 seconds. A client closes with 4003 when no WELCOME arrives within 10 seconds of its HELLO. Each side learns the minor version of the other from the header of HELLO or WELCOME.
+After the upgrade, the client sends HELLO and the server answers WELCOME. Neither side sends anything else before them, except BYE. A server closes with code 4003 if HELLO does not arrive within 10 seconds of the upgrade. A client closes with code 4003 if WELCOME does not arrive within 10 seconds after it sends HELLO. Each side learns the minor version of the other from the header of HELLO or WELCOME. A viewer can wait for a session after WELCOME.
 
 | Server | Accepts | Refuses |
 |---|---|---|
@@ -103,9 +103,9 @@ After WELCOME, the producer sends VIEWS. On this connection the hub acts as the 
 
 ### Keepalive and Closing
 
-A peer sends PING after 10 seconds without input. The other peer answers each PING with a PONG that carries the same nonce. After 30 seconds without input, a peer closes with code 4004. The protocol has its own ping because a browser cannot send WebSocket control pings.
+A peer sends PING every 20 seconds after the opening exchange. The other peer answers with PONG and copies the nonce from PING. The sender allows 20 seconds for that PONG after the PING leaves its output queue. The sender handles available replies before it checks the deadline. If the matching PONG does not arrive in time, the sender closes with code 4004. A responsive peer can stay connected while it waits for a session or data.
 
-Caliper App and Caliper Viewer also measure [round-trip time](../python/viewer.md#session-timing). They send PING after WELCOME and every 10 seconds, even when data arrives.
+The protocol uses application PING because browsers cannot send WebSocket control pings. Caliper App and Caliper Viewer use the same exchange to measure round-trip time. See [Session Timing](../python/viewer.md#session-timing).
 
 To close, a peer sends BYE with a reason. It then closes the WebSocket with the [close code](#close-codes) that matches the reason. The code is 1000 for `normal` and `replaced`, 1001 for `shutdown`, and the code of the error for `error`.
 
@@ -191,8 +191,8 @@ A slow viewer cannot block a producer, and a connection never blocks training. T
 | `CALIPER_NET_LIMIT_RATE_HZ` | 240 | Largest `max_rate` |
 | `CALIPER_NET_MAX_QUEUED_EVENTS` | 256 | Unread events a producer keeps per connection |
 | `CALIPER_NET_HANDSHAKE_TIMEOUT_MS` | 10,000 | Wait for HELLO or WELCOME |
-| `CALIPER_NET_PING_INTERVAL_MS` | 10,000 | Idle interval or viewer probe interval |
-| `CALIPER_NET_IDLE_TIMEOUT_MS` | 30,000 | Silence before closing |
+| `CALIPER_NET_PING_INTERVAL_MS` | 20,000 | Interval between PING messages |
+| `CALIPER_NET_PONG_TIMEOUT_MS` | 20,000 | Wait for the matching PONG |
 | `CALIPER_NET_MAX_PARAMS` | 64 | Parameters of a session (3.1) |
 | `CALIPER_NET_MAX_ACTIONS` | 64 | Actions of a session (3.1) |
 | `CALIPER_NET_MAX_CHOICES` | 64 | Choices of a `choice` parameter (3.1) |
@@ -271,7 +271,7 @@ Every 3.0 message keeps its meaning and its encoding. As a result, a 3.0 peer an
 | 4001 | `CALIPER_NET_CLOSE_UNSUPPORTED_MAJOR` | Frame decoding step 3 |
 | 4002 | `CALIPER_NET_CLOSE_ROLE_REFUSED` | The server does not take the role of the client |
 | 4003 | `CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT` | No HELLO or WELCOME in time |
-| 4004 | `CALIPER_NET_CLOSE_IDLE_TIMEOUT` | Nothing received for 30 seconds |
+| 4004 | `CALIPER_NET_CLOSE_IDLE_TIMEOUT` | No matching PONG in time |
 | 4005 | `CALIPER_NET_CLOSE_SERVER_FULL` | The connection limit of the server |
 
 ## Error Codes

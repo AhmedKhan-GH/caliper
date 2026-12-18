@@ -172,7 +172,7 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setattr(_controls, "CONTROLS", _controls.Controls())
     monkeypatch.setattr(w, "PING_INTERVAL_MS", 100)
-    monkeypatch.setattr(w, "IDLE_TIMEOUT_MS", 500)
+    monkeypatch.setattr(w, "PONG_TIMEOUT_MS", 500)
     producer = NativeServer(port=None)
     producer.nio.enable_interpretation(True)
     release = threading.Event()
@@ -240,8 +240,8 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         producer.close()
 
 
-@pytest.mark.parametrize("local", [False, True], ids=["hub-close", "producer-idle"])
-def test_native_reconnect_after_close_or_idle_timeout(local):
+@pytest.mark.parametrize("local", [False, True], ids=["hub-close", "producer-pong-timeout"])
+def test_native_reconnect_after_close_or_pong_timeout(local):
     nio = nio_module.Server(-1, "t" * 32, json.dumps(IDENTITY), "{}", [], 4, 16,
                             1000, 100, 300)
 
@@ -258,11 +258,15 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
                 await receive(ws, w.Views)
                 if attempt == 1:
                     if local:
+                        ping = await receive(ws, w.Ping)
+                        await ws.send(w.encode(w.Pong((ping.nonce + 1) & 0xFFFFFFFF)))
                         try:
-                            while True:
-                                await ws.recv()
-                        except ConnectionClosed as exc:
-                            assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+                            await receive(ws, w.Ping)
+                        except ConnectionClosed as closed:
+                            assert closed.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+                            assert closed.rcvd.reason == "The peer did not answer the ping."
+                        else:
+                            raise AssertionError("An unmatched PONG allowed another PING.")
                     else:
                         await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
                 else:

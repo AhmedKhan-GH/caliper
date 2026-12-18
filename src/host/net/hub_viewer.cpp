@@ -877,7 +877,8 @@ void Hub::Impl::control_error(Peer& p, uint32_t request_id, const std::string& o
 void Hub::Impl::on_viewer_message(Peer& p, const wire::DecodeResult& r, wire::Message& m) {
     if (auto* x = std::get_if<wire::Ping>(&m)) {
         send(p.conn, wire::Pong{x->nonce});
-    } else if (std::holds_alternative<wire::Pong>(m)) {
+    } else if (auto* pong = std::get_if<wire::Pong>(&m)) {
+        p.heartbeat.pong(pong->nonce);
     } else if (auto* a = std::get_if<wire::Attach>(&m)) {
         p.follows_default = false;
         if (a->session && !sessions.count(*a->session)) {

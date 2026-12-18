@@ -7,6 +7,7 @@
 #include "caliper/live_net.h"
 #include "net/http_door.h"
 #include "net/json.h"
+#include "net/peer_heartbeat.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -342,8 +343,7 @@ struct Peer {
     ConnId conn = 0;
     Role role = Role::None;
     uint64_t opened_ms = 0;
-    uint64_t pinged_at = 0;          // last_input_ms when the last PING went out
-    uint32_t nonce = 0;
+    PeerHeartbeat heartbeat;
     bool closing = false;
     bool watch_only = false;         // its token may watch, not control (HubOptions::stream_access)
     // viewer

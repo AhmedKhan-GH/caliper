@@ -137,8 +137,8 @@ struct HubOptions {
     size_t max_tcp_connections = 512;  // every TCP connection, plain HTTP included
 
     int handshake_timeout_ms = 10000;  // CALIPER_NET_HANDSHAKE_TIMEOUT_MS
-    int ping_interval_ms = 10000;      // CALIPER_NET_PING_INTERVAL_MS
-    int idle_timeout_ms = 30000;       // CALIPER_NET_IDLE_TIMEOUT_MS
+    int ping_interval_ms = 20000;      // CALIPER_NET_PING_INTERVAL_MS
+    int idle_timeout_ms = 20000;       // matching PONG wait (CALIPER_NET_PONG_TIMEOUT_MS)
     int shutdown_timeout_ms = 10000;   // peer close only, after queued output drains
 
     // Session changes and connection close codes (the CLI prints them).
