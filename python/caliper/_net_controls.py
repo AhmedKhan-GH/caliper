@@ -587,6 +587,9 @@ class ControlsPort:
                 if self.native:
                     self.server.nio.begin_data_wait({st.name: end for st, end in cutoff.items()})
                 self._series_cutoff = cutoff
+        # Close the old tick and queue this thread's gathered refs before held work
+        # can append to the same series. The later wait checks the earlier copies.
+        ring.flush(timeout=0)
 
     def _before_wait(self) -> None:
         """On the training thread, before a pause waits and is announced: the
