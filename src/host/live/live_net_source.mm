@@ -749,6 +749,13 @@ public:
         return !ever_attached_ && !failed_;
     }
 
+    AttachmentState attachment_state() const override {
+        std::lock_guard<std::mutex> g(mu_);
+        if (failed_ || ended_) return AttachmentState::ended;
+        if (attached_) return AttachmentState::attached;
+        return ever_attached_ ? AttachmentState::reconnecting : AttachmentState::pending;
+    }
+
     std::string problem() const override {
         std::lock_guard<std::mutex> g(mu_);
         return problem_;
@@ -1076,6 +1083,8 @@ private:
                         }
                         std::lock_guard<std::mutex> g(mu_);
                         connected_ = true;
+                        // A goodbye or ended session belongs to the previous socket.
+                        ended_ = false;
                         break;
                     }
                     case caliper_net::Event::Type::Message:

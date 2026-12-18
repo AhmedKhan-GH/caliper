@@ -3961,6 +3961,18 @@ bool UiPanelHost::stopped() const {
 #endif
 }
 
+std::optional<bool> UiPanelHost::compiled() const {
+    if (!impl_->has_piece || stopped()) return std::nullopt;
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) return impl_->live->compiled();
+#else
+    if (impl_->browser &&
+        (impl_->browser->load || (!impl_->vm->ready() && impl_->vm->suspended()))) return false;
+#endif
+    if (impl_->vm->ready()) return true;
+    return std::nullopt;
+}
+
 bool UiPanelHost::control_press() {
 #ifdef __EMSCRIPTEN__
     auto* browser = impl_->browser.get();

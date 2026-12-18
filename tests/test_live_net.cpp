@@ -38,8 +38,12 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#ifdef CALIPER_TEST_ALIVE_NETWORK
+#include "alive/alive_host.h"
+#else
 #include <objc/message.h>
 #include <objc/runtime.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,7 +69,9 @@
 #include <vector>
 #include "test_wait.h"
 
+#ifndef CALIPER_TEST_ALIVE_NETWORK
 extern "C" id MTLCreateSystemDefaultDevice();
+#endif
 
 namespace wire = caliper_net::wire;
 using caliper_net::Json;
@@ -82,6 +88,8 @@ public:
     Json views = Json::array();
     Json timelines;                     // 3.2: VIEWS "timelines" when not null
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
+    bool empty_hub = false;              // WELCOME and SESSIONS with no producer
+    std::shared_ptr<std::promise<void>> hello_answered;
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
     bool exited = false;                // the script ended: a viewer that connects again finds the session ended
     std::string close_on_hello;         // a refusal before WELCOME
@@ -207,7 +215,7 @@ public:
         s.sub = sub_of.at(view);
         s.view = view;
         s.seq = ++seq;
-        s.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        s.stamp_ns = stamp_now();
         s.kind = kind;
         return s;
     }
@@ -255,7 +263,7 @@ public:
         u.sub = sub_of.at("world");
         u.view = "world";
         u.seq = ++seq;
-        u.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        u.stamp_ns = stamp_now();
         u.path = path;
         u.part = part;
         u.is_static = is_static;
@@ -326,12 +334,21 @@ public:
         s.view = "loss";
         s.start = start;
         s.total = std::max<uint64_t>(series.size(), start + v.size());
-        s.stamp_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        s.stamp_ns = stamp_now();
         s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)v.size()}, v.data(), v.size() * 4);
         send(s);
     }
 
 private:
+    static uint64_t stamp_now() {
+#ifdef __APPLE__
+        return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+#endif
+    }
+
     void add_view(uint64_t vid, const char* name, int kind, std::vector<std::pair<const char*, int>> dims) {
         Json v = Json::object();
         v.set("id", vid);
@@ -521,22 +538,28 @@ private:
                 return;
             }
             wire::Welcome w;
-            w.role = CALIPER_NET_ROLE_PRODUCER;
-            w.session = id.to_json();
+            w.role = empty_hub ? CALIPER_NET_ROLE_HUB : CALIPER_NET_ROLE_PRODUCER;
+            if (!empty_hub) w.session = id.to_json();
             w.capabilities = welcome_caps;
             w.control = welcome_control;
             send(w);
             wire::Sessions s;
-            wire::SessionInfo si{id, exited ? CALIPER_NET_SESSION_ENDED : CALIPER_NET_SESSION_LIVE, views.size()};
-            Json entry = si.to_json();
-            if (!welcome_caps.empty()) {
-                Json caps = Json::array();
-                for (const auto& c : welcome_caps) caps.push(c);
-                entry.set("capabilities", caps);
+            if (!empty_hub) {
+                wire::SessionInfo si{id, exited ? CALIPER_NET_SESSION_ENDED : CALIPER_NET_SESSION_LIVE, views.size()};
+                Json entry = si.to_json();
+                if (!welcome_caps.empty()) {
+                    Json caps = Json::array();
+                    for (const auto& c : welcome_caps) caps.push(c);
+                    entry.set("capabilities", caps);
+                }
+                s.sessions.push(entry);
             }
-            s.sessions.push(entry);
             send(s);
-            if (auto_attach && !exited) send_views();
+            if (!empty_hub && auto_attach && !exited) send_views();
+            if (hello_answered) {
+                hello_answered->set_value();
+                hello_answered.reset();
+            }
         } else if (auto* a = std::get_if<wire::Attach>(&m)) {
             if (a->session == id.id && !exited) {
                 send_views();
@@ -711,6 +734,91 @@ CaliperLiveStatus status(CaliperCore* core) {
     return st;
 }
 
+#ifdef CALIPER_TEST_ALIVE_NETWORK
+}  // namespace
+
+TEST_CASE("live/net: an orderly hub restart waits for a new producer") {
+    using NetAttachment = caliper_live::NetSource::AttachmentState;
+    using Route = caliper_alive::ConnectionRouteState;
+    std::string no_gpu;
+    CoreGuard guard{net_core(64, 64, &no_gpu)};
+    auto* core = guard.core;
+    REQUIRE_MESSAGE(core, no_gpu);
+    FakeProducer producer;
+    caliper_alive::AliveHost host;
+    caliper_alive::AliveHostFrameInput in;
+    in.live_url = producer.url();
+    auto sample = [&] {
+        caliper_core_live_poll(core);
+        const auto st = status(core);
+        in.attached = st.attached != 0;
+        in.live_pending = st.pending != 0;
+        in.producer_alive = st.client_alive != 0;
+        in.live_session = st.session ? st.session : "";
+        in.read_network_attachment(core);
+        host.sync(in);
+    };
+
+    auto first_hello = std::make_shared<std::promise<void>>();
+    auto first_answer = first_hello->get_future();
+    producer.hello_answered = first_hello;
+    producer.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, in.live_url.c_str()) == 1, caliper_core_last_error(core));
+    first_answer.get();
+    REQUIRE(producer.fence(1));
+    sample();
+    REQUIRE(in.net_attachment == NetAttachment::attached);
+    CHECK(host.connection().state == Route::live);
+
+    producer.call([](FakeProducer& peer) { peer.send(wire::Bye{CALIPER_NET_BYE_SHUTDOWN, "hub shutdown"}); });
+    REQUIRE(producer.fence(1));
+    sample();
+    CHECK(in.net_attachment == NetAttachment::ended);
+    CHECK(host.heartbeat().run_state == "finished");
+    CHECK(host.connection().state == Route::ended);
+
+    auto announced = std::make_shared<std::promise<void>>();
+    auto welcome = announced->get_future();
+    producer.call([&](FakeProducer& peer) {
+        peer.empty_hub = true;
+        peer.hello_answered = announced;
+        peer.close(CALIPER_NET_CLOSE_GOING_AWAY);
+    });
+    welcome.get();
+    REQUIRE(producer.fence(2));
+    sample();
+    CHECK_FALSE(in.live_pending);
+    CHECK_FALSE(in.producer_alive);
+    CHECK(in.net_problem == "the server holds no live session yet");
+    CHECK(in.net_attachment == NetAttachment::reconnecting);
+    CHECK(host.heartbeat().run_state == "disconnected");
+    CHECK(host.connection().state == Route::reconnecting);
+
+    producer.call([](FakeProducer& peer) {
+        peer.id.id = "clp-test-replacement";
+        wire::Sessions sessions;
+        sessions.sessions.push(wire::SessionInfo{peer.id, CALIPER_NET_SESSION_LIVE, peer.views.size()}.to_json());
+        peer.send(sessions);
+        peer.replace_views(peer.views);
+    });
+    REQUIRE(producer.fence(2));
+    sample();
+    CHECK(in.live_session == "clp-test-replacement");
+    CHECK(in.net_attachment == NetAttachment::attached);
+    CHECK(host.connection().state == Route::live);
+
+    producer.call([](FakeProducer& peer) {
+        wire::Sessions sessions;
+        sessions.sessions.push(wire::SessionInfo{peer.id, CALIPER_NET_SESSION_ENDED, peer.views.size()}.to_json());
+        peer.send(sessions);
+    });
+    REQUIRE(producer.fence(2));
+    sample();
+    CHECK(in.net_attachment == NetAttachment::ended);
+    CHECK(host.heartbeat().run_state == "finished");
+    CHECK(host.connection().state == Route::ended);
+}
+#else
 CaliperLiveViewStatus view_status(CaliperCore* core, const std::string& name) {
     const CaliperLiveStatus st = status(core);
     for (int i = 0; i < st.views; ++i) {
@@ -2283,6 +2391,7 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         p.close_on_hello = "refused /v3/stream?token=" + p.token;
         p.start();
         REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        CHECK(caliper_live_stream(core) == nullptr);
         const std::string why = caliper_core_last_error(core);
         CHECK(why.find("code 1008") != std::string::npos);
         CHECK(why.find("the server closed") != std::string::npos);
@@ -2953,6 +3062,9 @@ TEST_CASE("live/net: a bad frame closes with the decoder's code, a bad message i
     // The source gave up for good: it says why, and its thread then ends
     // without another attempt, whatever its back-off.
     REQUIRE(poll_until(core, [&] { return log.has("live: the server speaks another major version of the protocol"); }));
+    const auto* net = dynamic_cast<const caliper_live::NetSource*>(caliper_live_stream(core));
+    REQUIRE(net);
+    CHECK(net->attachment_state() == caliper_live::NetSource::AttachmentState::ended);
     CHECK(p.call([](FakeProducer& f) { return f.hellos; }) == 1);   // no reconnect
 
     // A text message closes with 1003.
@@ -6309,3 +6421,5 @@ TEST_CASE("live/net: NetSender coalescing compact CONTROLS onto unsent full CONT
     CHECK(ctl12->interventions.find("points") == nullptr);
     sender.close();
 }
+
+#endif  // CALIPER_TEST_ALIVE_NETWORK

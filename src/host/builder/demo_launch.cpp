@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <utility>
 
 namespace caliper_host {
 namespace cb = caliper_builder;
@@ -139,7 +140,8 @@ bool shipped_run_script_unchanged(const BuiltInDemo& demo, const std::string& wo
 }
 
 bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::ModelRunner& runner,
-                    bool by_person, std::string* error) {
+                    bool by_person, std::string* error, std::string* started_id) {
+    if (started_id) started_id->clear();
     if (!demo.demo_dir.empty() || demo.run_script.empty() || !by_person) return true;
     for (const auto& run : runner.list()) {
         if (run.managed && run.script == demo.run_script && run.args == demo.run_args &&
@@ -161,6 +163,7 @@ bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::M
     cb::RunEntry started;
     const auto failure = runner.start(request, &started);
     if (failure && error) *error = failure.message;
+    if (!failure && started_id) *started_id = std::move(started.id);
     return true;
 }
 

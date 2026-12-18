@@ -44,6 +44,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct CaliperCore;
@@ -147,6 +148,18 @@ public:
     };
     const Counts& counts() const { return counts_; }
 
+    struct EvalDispatch {
+        uint32_t id = 0;
+        std::optional<std::int64_t> step;
+        bool scores = false;
+        bool single = false;
+        bool occlusion = false;
+
+        // The caller selects the lane of this catalog before checking its outputs.
+        bool updates(std::string_view catalog, std::string_view wire_catalog) const;
+    };
+    const EvalDispatch* eval_in_flight_request(std::string_view eval_key) const;
+
 private:
     struct Local {                     // a parameter value set here
         caliper_net::Json value;
@@ -167,7 +180,7 @@ private:
     // The run.eval requests of one key, which names one requester ("" for a request without a key): the
     // request on the wire and the newest request that waits for its reply.
     struct EvalLane {
-        uint32_t in_flight = 0;
+        EvalDispatch in_flight;
         std::optional<PendingEval> pending;
     };
     bool send_set(const std::string& name, Local& l);
@@ -179,6 +192,7 @@ private:
     void record_eval_alias(uint32_t alias_id, uint32_t target_id);
     void fail_pending_eval(EvalLane& lane, const std::string& code, const std::string& message);
     void end_eval_lanes(const std::string& code, const std::string& message);
+    EvalDispatch eval_dispatch(const caliper_net::Json& params) const;
     void dispatch_pending_eval(const std::string& key);
     uint32_t send(const char* op, const std::string& name, const caliper_net::Json& value, uint32_t count);
     void refuse(const std::string& what, const std::string& why);
@@ -194,7 +208,7 @@ private:
     uint32_t text_epoch_ = 0;
     std::map<uint32_t, std::string> runs_;     // run request -> action
     std::map<uint32_t, std::pair<std::string, ControlReply>> interpretations_;
-    std::map<std::string, EvalLane> eval_lanes_;   // by key; a key with nothing in flight has no lane
+    std::map<std::string, EvalLane, std::less<>> eval_lanes_;   // by key; a key with nothing in flight has no lane
     uint32_t next_eval_alias_id_ = 0x80000000u;
     std::map<uint32_t, uint32_t> eval_aliases_;
     std::deque<uint32_t> eval_alias_order_;
