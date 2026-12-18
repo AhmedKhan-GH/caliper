@@ -502,6 +502,8 @@ class NativeServer(NetServer):
             p.by_conn.pop(conn, None)
             p.links.discard(link)
             link.close()
+            with p.controls.route.ctl.cond:
+                p.controls.route.ctl.cond.notify_all()
         elif kind == "msg":
             try:
                 link.handle(frame)

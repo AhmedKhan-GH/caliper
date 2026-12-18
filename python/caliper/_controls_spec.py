@@ -404,3 +404,7 @@ class Route:
             return int(fn())
         except Exception:
             return 0
+
+    def _viable(self) -> bool:
+        available = getattr(self.transport, "_route_available", None)
+        return self.attached and (available is None or available())

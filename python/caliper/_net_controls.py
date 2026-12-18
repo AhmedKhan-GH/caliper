@@ -192,6 +192,13 @@ class ControlsPort:
         return sum(1 for ln in list(self.server.producer.links)
                    if getattr(ln, "may_control", False) and not ln.closed)
 
+    def _route_available(self) -> bool:
+        if self.server.closed:
+            return False
+        if not self.native or self.server.listening:
+            return True
+        return self.server.nio.upstream()["state"] in ("connecting", "connected", "waiting")
+
     def views_changed(self) -> None:
         self.server.producer.views_version = -1
         self.server._wake()
@@ -570,7 +577,7 @@ class ControlsPort:
             ctl._service()
             with ctl.lock:
                 if (ctl.state not in (_controls.RUN_PAUSED, _controls.RUN_FINISHED)
-                        or not self.route.attached or not ctl.routes):
+                        or not self.route.attached or not ctl._has_route()):
                     return
                 from . import _managed
                 managed = _managed.current()

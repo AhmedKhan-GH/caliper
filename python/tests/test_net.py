@@ -16,7 +16,7 @@ import threading
 import time
 import types
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -1794,6 +1794,51 @@ def test_connect_reconnects_and_resumes(hub, monkeypatch):
     # The client's loop sets "replaced" in the iteration that ends it, so no later
     # attempt follows, whatever the back-off: the attempt count stays.
     assert conn.stats()["attempts"] == 2 and len(hub.hellos) == 2
+
+
+@needs_native
+@pytest.mark.parametrize("listener", [False, True])
+def test_hub_replacement_releases_pause_only_without_listener(hub, monkeypatch, listener):
+    from caliper import _controls
+
+    controls = _controls.Controls()
+    monkeypatch.setattr(_controls, "CONTROLS", controls)
+    monkeypatch.setattr(caliper, "_CTL", controls)
+    connection = caliper.connect(hub.url)
+    hub.wait_for(lambda message: isinstance(message, w.Views))
+    server = caliper.serve(port=0) if listener else None
+
+    announced = threading.Event()
+    publish = controls._publish
+
+    def record_publish(after_data=False):
+        publish(after_data)
+        if after_data:
+            announced.set()
+
+    monkeypatch.setattr(controls, "_publish", record_publish)
+    controls.step()
+    assert controls.pause()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        checkpoint = executor.submit(controls.step)
+        try:
+            announced.wait()
+            assert not checkpoint.done()
+            hub.send(w.Bye(w.BYE_REPLACED, "another connection of this session"))
+            hub.wait_closed()
+            if server is not None:
+                with RawViewer(server) as viewer:
+                    viewer.send(w.Hello("viewer", [w.CAP_CONTROLS], {"name": "test", "version": "0"}))
+                    state = viewer.expect(lambda message: isinstance(message, w.Controls), "run controls")
+                    assert state.run["state"] == w.RUN_PAUSED
+                    viewer.send(w.Control(1, w.OP_RESUME))
+                    result = viewer.expect(lambda message: isinstance(message, w.ControlReply), "resume reply")
+                    assert result.request_id == 1 and result.status == w.STATUS_OK
+            checkpoint.result()
+            assert connection.state == "replaced"
+            assert controls.state == w.RUN_RUNNING
+        finally:
+            controls._release()
 
 
 @needs_native
