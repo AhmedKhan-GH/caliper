@@ -1870,6 +1870,7 @@ struct BlueprintRuntime::SceneStates {
     std::unique_ptr<caliper_gfx::Backend> gfx;
     caliper_gfx::Backend* backend = nullptr;
     const caliper_gfx::ProgramDesc* programs = nullptr;
+    ComponentBackendOpener fallback_opener;
     std::map<std::string, caliper_live_views::SceneRectState> by_panel;
     std::map<std::string, std::unique_ptr<EntityPanel>> entities;
     EntityPanel& entity(const std::string& id) {
@@ -2233,8 +2234,8 @@ bool BlueprintRuntime::shared_scene_layer(caliper_gfx::Backend** backend,
             if (core) {
                 if (!caliper_live_views::open_layer(core, "scenes", &scenes_->gfx,
                         &scenes_->backend, &scenes_->programs, why)) return false;
-            } else if (const ComponentBackendOpener& fallback = component_backend_opener()) {
-                if (!fallback(&scenes_->gfx, &scenes_->backend, &scenes_->programs)) return false;
+            } else if (scenes_->fallback_opener) {
+                if (!scenes_->fallback_opener(&scenes_->gfx, &scenes_->backend, &scenes_->programs)) return false;
             } else {
                 return false;
             }
@@ -2910,6 +2911,7 @@ struct BlueprintRuntime::UiPanelStates {
 
 BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures, bool live_pieces)
     : textures_(textures), scenes_(std::make_unique<SceneStates>()), ui_states_(std::make_unique<UiPanelStates>()) {
+    scenes_->fallback_opener = component_backend_opener();
     ui_states_->live = live_pieces;
     ui_states_->scene_host.set_backend_opener(
         [this](caliper_gfx::Backend** out_gfx, const caliper_gfx::ProgramDesc** out_programs) -> bool {
