@@ -17,6 +17,7 @@
 #include <iterator>
 #include <limits>
 #include <set>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -1638,6 +1639,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         return std::move(commands.front());
     };
     auto stamp = [&](int digit, int step) {
+        INFO("Stamp digit=", digit, ", reply step=", step);
         REQUIRE(values.set_state("stamp_digit", digit, "test", cb::CommandOrigin::ui, nullptr).ok());
         auto pad = request(group.pad);
         const auto& bytes = *pad.command.buffers.at("values");
@@ -1975,7 +1977,9 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
     REQUIRE(file.good());
     host.set_piece(group.evidence, "evidence",
                    std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
+    // Call display outside assertion expressions so a fatal failure aborts the case.
     auto display = [&](int square, int step) {
+        INFO("Square display size=", square, ", step=", step);
         surface.until([&] {
             p.begin(square);
             auto frame = p.input(group.evidence);
@@ -1997,7 +2001,8 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
         return pen.submit(group.evidence);
     };
 
-    CHECK_FALSE(display(6, 14));
+    const auto initial_request = display(6, 14);
+    CHECK_FALSE(initial_request);
     CHECK_FALSE(pen.updating());
     auto visible = p.input(group.evidence, true);
     CHECK_FALSE(visible.props["stroke"].contains("work"));
@@ -2086,15 +2091,18 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
         std::uint32_t low = 0;
         REQUIRE(evaluate_ui_colormap("viridis", 0.0, &low));
         p.history.append_view(group.scores.catalog, 18, scores(cmd.evaluation_id, id('b'), 18, 3, -3.0f));
-        CHECK_FALSE(display(3, 14));
+        const auto unaccepted_request = display(3, 14);
+        CHECK_FALSE(unaccepted_request);
         CHECK_FALSE(surface.drew(low));
         CHECK(pen.updating());
         CHECK(p.input(group.evidence, true).bound_sources.front().evaluation_id == id('c'));
         *request->receipt = true;
-        CHECK_FALSE(display(3, 18));
+        const auto accepted_request = display(3, 18);
+        CHECK_FALSE(accepted_request);
         CHECK(surface.drew(low));
         p.history.append_view(group.scores.catalog, 18, scores('d', 'b', 18));
-        CHECK_FALSE(display(3, 18));
+        const auto later_packet_request = display(3, 18);
+        CHECK_FALSE(later_packet_request);
         CHECK(surface.drew(low));
         visible = p.input(group.evidence, true);
         CHECK(visible.bound_sources.front().evaluation_id == cmd.evaluation_id);
@@ -2239,6 +2247,137 @@ end }
     while (!surface.frame(draw)) std::this_thread::yield();
 }
 
+#ifndef __EMSCRIPTEN__
+TEST_CASE("Stroke Evidence preserves Previous on a published redraw before replacement") {
+    Surface surface;
+    Pen p(true);
+    p.history.select_run("run");
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    UiPanelHost panel{UiPanelHost::Mode::Live};
+    bool titled = true;
+    SUBCASE("The title owns the Previous label") {}
+    SUBCASE("The titleless body owns the Previous label") { titled = false; }
+    panel.set_piece(group.evidence, group.evidence, R"luau(
+return { draw = function(ctx: UiContext)
+    canvas.begin("marker", 120, 90)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+
+    constexpr ImU32 body_mark = IM_COL32(23, 191, 137, 255);
+    auto show = [&](int square, int rendered_square, const std::string& evaluation, int step,
+                    bool previous) {
+        auto draw = [&] {
+            p.begin(square);
+            REQUIRE(pen.problem().empty());
+            auto frame = p.input(group.evidence);
+            frame.frame = ImGui::GetFrameCount();
+            frame.states["square_size"] = square;
+            frame.held_mark_in_chrome = titled;
+            Controller::Placements places;
+            auto& place = places[group.evidence];
+            place.current = pen.current;
+            auto out = UiLivePanel::draw_linked(panel, {12, 44}, {500, 305}, frame, {}, place);
+            pen.stage(places);
+            auto* list = ImGui::GetWindowDrawList();
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, body_mark);
+            place.commit(out, frame);
+            ImGui::PopStyleColor();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            REQUIRE_FALSE(out.stopped);
+            if (!out.published) return false;
+            CHECK_FALSE(out.kept_last_good_frame);
+            CHECK(out.shown_step == step);
+            CHECK(out.held_mark == previous);
+            CHECK((out.held_stage.label == "Previous") == previous);
+            CHECK(pen.displayed_id() == evaluation);
+            const auto* linked = UiLivePanel::linked_frame(panel, ImGui::GetFrameCount());
+            REQUIRE(linked);
+            REQUIRE_FALSE(linked->bound_sources.empty());
+            for (const auto& source : linked->bound_sources) CHECK(source.evaluation_id == evaluation);
+            CHECK(linked->raw_sources.at("eval_reply").shape.front() ==
+                  1 + (29 - rendered_square) * (29 - rendered_square));
+            // Use the same held-title renderer as the deferred native header.
+            caliper_host::BlueprintLook look;
+            const ImRect strip({12, 12}, {500, 38});
+            const int title_begin = list->VtxBuffer.Size;
+            if (titled && out.held_mark && !out.running)
+                caliper_host::draw_blueprint_held_title(list, strip, "Stroke Evidence", out, look);
+            std::vector<ImVec2> ink;
+            for (int i = title_begin; i < list->VtxBuffer.Size; ++i) {
+                const auto& vertex = list->VtxBuffer[i];
+                if (vertex.col != look.accent) continue;
+                CHECK(strip.Contains(vertex.pos));
+                ink.push_back(vertex.uv);
+            }
+            const std::u16string_view expected = previous && titled ? u"Step 9  \u00b7  Previous" : u"";
+            auto* font = ImGui::GetFont()->GetFontBaked(look.mono_size);
+            REQUIRE(font);
+            std::size_t offset = 0;
+            for (const auto character : expected) {
+                if (character == u' ') continue;
+                const auto* glyph = font->FindGlyph(character);
+                REQUIRE(glyph);
+                REQUIRE(offset < ink.size());
+                CHECK(ink[offset].x == glyph->U0);
+                CHECK(ink[offset].y == glyph->V0);
+                offset += 4;
+            }
+            CHECK(ink.size() == offset);
+            return true;
+        };
+        while (!surface.frame(draw)) std::this_thread::yield();
+        CHECK(surface.drew(body_mark) == (previous && !titled));
+    };
+
+    auto reply = [&](const Request& request, int square, int step) {
+        auto watch = std::make_shared<Watch>();
+        pen.admitted(watch);
+        std::vector<float> input(784);
+        const auto& bytes = *request.command.buffers.at("values");
+        REQUIRE(bytes.size() == input.size() * sizeof(float));
+        std::memcpy(input.data(), bytes.data(), bytes.size());
+        watch->outcome.frame = full(request.command.evaluation_id, step, 0, input, false, square);
+        watch->outcome.stamp = step;
+        *request.receipt = true;
+        return watch;
+    };
+
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    const auto first = pen.submit(group.pad);
+    REQUIRE(first);
+    auto initial = reply(*first, 6, 9);
+    show(6, 6, first->command.evaluation_id, 9, false);
+    CHECK(initial->retired);
+
+    UiPanelDrawOutput edit;
+    edit.state_writes = {{"square_size", 1.0}};
+    pen.intake(p.input(group.evidence, true), edit, -1);
+    REQUIRE(pen.writes.size() == 1);
+    CHECK(pen.writes.front().value == 1);
+    show(1, 6, first->command.evaluation_id, 9, true);
+
+    UiPanelDrawOutput pad;
+    auto next = Pen::request('b');
+    next.args = first->command.args;
+    next.args["expand"]["occlude"]["size"] = 1;
+    next.buffers["values"] = Pen::buffer(.25f);
+    next.evaluation_run = p.history.run();
+    pad.commands.push_back(std::move(next));
+    pen.intake(p.input(group.pad), pad, -1);
+    const auto replacement = pen.submit(group.pad);
+    REQUIRE(replacement);
+    CHECK(replacement->command.evaluation_id != first->command.evaluation_id);
+    auto accepted = reply(*replacement, 1, 10);
+    show(1, 1, replacement->command.evaluation_id, 10, false);
+    CHECK(accepted->retired);
+}
+#endif
+
 TEST_CASE("Stroke Evidence follows the cursor while the pad retains its stopped body") {
     Surface surface;
     Pen p;
@@ -2352,7 +2491,8 @@ end }
     fast.set_piece("maps", "maps", script);
     slow.set_piece("detail", "detail", script);
     auto& pen = *p.control;
-    bool reverse = false, omit_slow = false, rejoining = false;
+    bool reverse = false, omit_slow = false, rejoining = false, titled = false;
+    constexpr ImU32 previous_fill = IM_COL32(23, 191, 137, 255);
     constexpr float detail_x = 270;
     ImVec2 inspect;
     bool emit = false;
@@ -2366,6 +2506,7 @@ end }
         frame.params["gain"] = gain;
         frame.cursor.has_history = true;
         frame.cursor.steps = {10, 12, 20};
+        frame.held_mark_in_chrome = titled && panel == "detail";
         return frame;
     };
     auto draw = [&](int previous, int wanted, bool miss = false) {
@@ -2386,7 +2527,15 @@ end }
         pen.stage(places);
         for (auto& [panel, place] : places) {
             auto& out = outputs.at(panel);
+            const bool held_detail = rejoining && panel == "detail" && place.mark_previous && !place.publishing();
+            if (held_detail) {
+                // The final placement supplies the retained step even without the early output.
+                out.shown_step.reset();
+                out.kept_last_good_frame = false;
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, previous_fill);
+            }
             place.commit(out, input(panel));
+            if (held_detail) ImGui::PopStyleColor();
             REQUIRE_MESSAGE(out.error.ok(), out.error.message);
             if (miss || out.published) {
                 const auto* shown = UiLivePanel::linked_frame(panel == "detail" ? slow : fast, ImGui::GetFrameCount());
@@ -2499,6 +2648,8 @@ end }
     }
     SUBCASE("All visible members change together") { upload.ready = true; }
     SUBCASE("A hidden sibling returns before the group can publish the held selection") {
+        SUBCASE("A title owns the Previous indication") { titled = true; }
+        SUBCASE("A titleless panel draws the Previous indication in its body") {}
         omit_slow = true;
         surface.until([&] { return draw(10, 20); });
         CHECK_FALSE(surface.drew(0xFF228844));
@@ -2511,6 +2662,7 @@ end }
         surface.until([&] { return draw(10, 20); });
         CHECK(surface.drew(0xFF228844, detail_x));
         CHECK_FALSE(surface.drew(0xFF3366AA, detail_x));
+        CHECK(surface.drew(previous_fill, detail_x) == !titled);
         maps_upload.ready = true;
     }
     SUBCASE("A stopped sibling keeps its body and rejoins at the current result") {

@@ -26,6 +26,10 @@ using caliper_net::Json;
 
 namespace {
 
+constexpr unsigned short kWebSocketConnecting = 0;   // WebSocket.CONNECTING
+constexpr unsigned short kWebSocketOpen = 1;         // WebSocket.OPEN
+constexpr int kWebSocketOpenTimeoutMs = 10000;
+
 double now_ms() { return emscripten_get_now(); }
 
 // The live views' clock off Apple (live_views.cpp now_ns()), which the stamps
@@ -99,7 +103,6 @@ void NetSource::set_state(const std::string& s) {
 
 bool NetSource::connect() {
     if (cb_.send_frame) {
-        last_rx_ms_ = now_ms();
         set_state("connecting");
         on_open();
         return true;
@@ -113,37 +116,42 @@ bool NetSource::connect() {
     a.url = opt_.url.c_str();
     a.protocols = nullptr;
     a.createOnMainThread = true;
+    const double opening_deadline = now_ms() + kWebSocketOpenTimeoutMs;
     socket_ = emscripten_websocket_new(&a);
     if (socket_ <= 0) {
         set_state("could not open the WebSocket");
         return false;
     }
+    opening_deadline_ = opening_deadline;
     emscripten_websocket_set_onopen_callback(socket_, this, on_open_cb);
     emscripten_websocket_set_onmessage_callback(socket_, this, on_message_cb);
     emscripten_websocket_set_onerror_callback(socket_, this, on_error_cb);
     emscripten_websocket_set_onclose_callback(socket_, this, on_close_cb);
-    last_rx_ms_ = now_ms();
     set_state("connecting");
     return true;
 }
 
-void NetSource::send(const std::vector<uint8_t>& frame) {
+bool NetSource::send(std::vector<uint8_t>& frame) {
+    if (closed_) return false;
     if (cb_.send_frame) {
-        if (!closed_) cb_.send_frame(frame.data(), (uint32_t)frame.size());
-        return;
+        cb_.send_frame(frame.data(), (uint32_t)frame.size());
+        return true;
     }
-    if (socket_ <= 0 || closed_) return;
-    emscripten_websocket_send_binary(socket_, (void*)frame.data(), (uint32_t)frame.size());
+    if (socket_ <= 0 ||
+        emscripten_websocket_send_binary(socket_, frame.data(), (uint32_t)frame.size()) != EMSCRIPTEN_RESULT_SUCCESS)
+        return false;
+    bytes_queued_ += frame.size();
+    return true;
 }
 
 template <class M>
-void NetSource::send_msg(const M& m) {
+bool NetSource::send_msg(const M& m) {
     std::string err;
     if (!wire::encode(wire::Message(m), &out_, &err)) {
         std::fprintf(stderr, "[caliper-views] encode %s: %s\n", wire::type_name(M::kType), err.c_str());
-        return;
+        return false;
     }
-    send(out_);
+    return send(out_);
 }
 
 void NetSource::close(const char* reason) {
@@ -157,6 +165,8 @@ void NetSource::close(const char* reason) {
 }
 
 void NetSource::on_open() {
+    if (closed_) return;
+    opening_deadline_.reset();
     scene_parts_ = wire::SplitResources();   // a new connection holds no version of a scene program
     scene_inbox_.clear();
     wire::Hello h;
@@ -168,7 +178,15 @@ void NetSource::on_open() {
     sw.set("name", "caliper-views");
     sw.set("version", "0.1");
     h.software = sw;
-    send_msg(h);
+    unsigned short state = 0;
+    const bool can_send = socket_ <= 0 ||
+                          (emscripten_websocket_get_ready_state(socket_, &state) == EMSCRIPTEN_RESULT_SUCCESS &&
+                           state == kWebSocketOpen);
+    if (!can_send || !send_msg(h)) {
+        fail_connection(CALIPER_NET_CLOSE_NORMAL, "Could not send HELLO.");
+        return;
+    }
+    if (socket_ > 0) hello_end_ = bytes_queued_;
     set_state("waiting for the producer");
 }
 
@@ -177,7 +195,8 @@ void NetSource::on_close(unsigned short code, const char* reason) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "disconnected (%u%s%s)", (unsigned)code, reason && reason[0] ? " " : "",
                   reason ? reason : "");
-    set_state(ended_ ? "session ended" : buf);
+    if (local_failure_) set_state(std::string(local_failure_) + " " + buf);
+    else set_state(ended_ ? "session ended" : buf);
 }
 
 NetSource::View* NetSource::by_sub(uint32_t sub) {
@@ -218,7 +237,7 @@ void NetSource::resubscribe(View& v) {
 }
 
 void NetSource::on_message(const uint8_t* data, uint32_t n, bool text) {
-    last_rx_ms_ = now_ms();
+    if (closed_) return;
     ++messages_;
     bytes_ += n;
     if (text) {   // the protocol is binary only
@@ -267,6 +286,7 @@ void NetSource::on_message(const uint8_t* data, uint32_t n, bool text) {
         using T = std::decay_t<decltype(m)>;
         if constexpr (std::is_same_v<T, wire::Welcome>) {
             welcomed_ = true;
+            next_ping_ms_ = now_ms() + CALIPER_NET_PING_INTERVAL_MS;
             if (const Json* id = m.session.is_object() ? m.session.find("id") : nullptr)
                 session_id_ = str_or(id, "");
             set_state("connected");
@@ -460,6 +480,11 @@ void NetSource::on_message(const uint8_t* data, uint32_t n, bool text) {
             wire::Pong pong;
             pong.nonce = m.nonce;
             send_msg(pong);
+        } else if constexpr (std::is_same_v<T, wire::Pong>) {
+            if (ping_ && m.nonce == ping_->nonce && transmitted(ping_->end)) {
+                if (!ping_->deadline) next_ping_ms_ = now_ms() + CALIPER_NET_PING_INTERVAL_MS;
+                ping_.reset();
+            }
         } else if constexpr (std::is_same_v<T, wire::Bye>) {
             ended_ = m.reason == CALIPER_NET_BYE_SHUTDOWN || m.reason == CALIPER_NET_BYE_NORMAL;
             set_state(ended_ ? "session ended" : "closed: " + m.reason);
@@ -490,21 +515,51 @@ void NetSource::on_message(const uint8_t* data, uint32_t n, bool text) {
     }, msg);
 }
 
+bool NetSource::transmitted(uint64_t end) const {
+    // A later message can still be queued when the tracked frame leaves.
+    size_t buffered = 0;
+    return emscripten_websocket_get_buffered_amount(socket_, &buffered) == EMSCRIPTEN_RESULT_SUCCESS &&
+           buffered <= bytes_queued_ - end;
+}
+
+void NetSource::fail_connection(unsigned short code, const char* reason) {
+    local_failure_ = reason;
+    closed_ = true;
+    set_state(reason);
+    if (socket_ > 0)
+        emscripten_websocket_close(socket_, code, code == CALIPER_NET_CLOSE_NORMAL ? "" : reason);
+}
+
 void NetSource::heartbeat() {
-    if (socket_ <= 0 || closed_) return;
-    const double t = now_ms();
-    if (t - last_rx_ms_ > CALIPER_NET_IDLE_TIMEOUT_MS) {
-        emscripten_websocket_close(socket_, CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
-        closed_ = true;
-        set_state("closed: the producer went quiet");
+    unsigned short state = 0;
+    if (socket_ <= 0 || closed_ ||
+        emscripten_websocket_get_ready_state(socket_, &state) != EMSCRIPTEN_RESULT_SUCCESS)
+        return;
+    const double now = now_ms();
+    if (state == kWebSocketConnecting && opening_deadline_ && now >= *opening_deadline_) {
+        fail_connection(CALIPER_NET_CLOSE_NORMAL, "The connection did not open.");
         return;
     }
-    if (welcomed_ && t - last_rx_ms_ > CALIPER_NET_PING_INTERVAL_MS &&
-        t - last_ping_ms_ > CALIPER_NET_PING_INTERVAL_MS) {
-        wire::Ping p;
-        p.nonce = next_nonce_++;
-        send_msg(p);
-        last_ping_ms_ = t;
+    if (state != kWebSocketOpen) return;
+    // WebSocket exposes delivered input callbacks only. The frame loop cannot
+    // see a PONG that has yet to reach its message callback.
+    if (!welcomed_) {
+        if (hello_end_ && transmitted(*hello_end_)) {
+            hello_end_.reset();
+            handshake_deadline_ = now + CALIPER_NET_HANDSHAKE_TIMEOUT_MS;
+        }
+        if (handshake_deadline_ && now >= *handshake_deadline_)
+            fail_connection(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, "The peer did not complete the handshake.");
+    } else if (ping_) {
+        if (!ping_->deadline && transmitted(ping_->end)) {
+            next_ping_ms_ = now + CALIPER_NET_PING_INTERVAL_MS;
+            ping_->deadline = now + CALIPER_NET_PONG_TIMEOUT_MS;
+        }
+        if (ping_->deadline && now >= *ping_->deadline)
+            fail_connection(CALIPER_NET_CLOSE_IDLE_TIMEOUT, "The peer did not answer the ping.");
+    } else if (now >= next_ping_ms_) {
+        const wire::Ping ping{next_nonce_++};
+        if (send_msg(ping)) ping_ = PendingPing{ping.nonce, bytes_queued_, std::nullopt};
     }
 }
 

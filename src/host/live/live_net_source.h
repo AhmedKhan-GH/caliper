@@ -1,16 +1,17 @@
 // live_net_source.h: a caliper_live::Source over wire protocol v3 (caliper/
 // live_net.h): the native app as a viewer of a producer (caliper.serve()) or
-// a hub (`caliper serve`) on the loopback interface. macOS only so far (the
-// slots are MTLBuffers); host-internal.
+// a hub (`caliper serve`) on the loopback interface. The renderer reads
+// shared Metal buffers on Apple and host memory on Linux.
 //
 // THE CONNECTION. A network thread, created by open_net_source() and joined by
 // the destructor, owns the WebSocket (net/ws.h). It sends HELLO as a viewer,
 // expects WELCOME, follows SESSIONS (the server attaches it to its one live
 // session; with `session` set it sends ATTACH for that one), subscribes to
 // every view of the VIEWS list with the view's default data view, answers
-// PING, sends a probe at WELCOME and every 10 s, and closes after 30 s of
-// silence (4004). Frames that break the protocol close the connection with
-// the decoder's code. An invalid message gets ERROR and the connection stays open. After a
+// PING, sends a probe every 20 s after WELCOME, and allows 20 s for its matching
+// PONG after the probe leaves the queue (4004). Frames that break the protocol
+// close the connection with the decoder's code. An invalid message gets ERROR
+// and the connection stays open. After a
 // connection that was attached ends without a refusal, the thread reconnects
 // (every 0.25 s growing to 2 s): views of the same session keep their keys and
 // last pixels, series continue from the backfill, and a new session id starts
@@ -46,7 +47,7 @@
 //
 // THE HAND-OVER (the claim rules of live_source.h). Every method of Source is
 // called on the frame thread. Each view of a texture or points kind owns
-// kSlots shared-storage MTLBuffers on the renderer's device. The network thread
+// kSlots buffers with host access. The network thread
 // copies a received payload into a slot that is neither claimed (current or
 // previous) nor the newest completed one, then publishes it; take() claims the
 // newest completed slot. With two claims and one published slot at most, a
@@ -112,6 +113,9 @@ public:
     virtual Ready wait_ready(int timeout_ms, std::string* err) = 0;
     // True until the first attachment or a final failure.
     virtual bool pending() const = 0;
+    enum class AttachmentState { pending, attached, reconnecting, ended };
+    // A single snapshot of producer attachment, independent of diagnostic text.
+    virtual AttachmentState attachment_state() const = 0;
     // What the connection is doing, for a status line ("" when all is well).
     virtual std::string problem() const = 0;
     // Last matched PING/PONG duration, or no sample on this connection yet.
@@ -139,7 +143,7 @@ public:
 };
 
 // Starts the network thread. NULL with *err for a bad URL or a missing device.
-std::unique_ptr<NetSource> open_net_source(const std::string& url, void* mtl_device, std::string* err,
+std::unique_ptr<NetSource> open_net_source(const std::string& url, void* device, std::string* err,
                                             std::shared_ptr<Retention> retention = {});
 
 }  // namespace caliper_live

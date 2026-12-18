@@ -2,7 +2,7 @@
 
 #include <duckdb.hpp>
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 #include <duckdb/common/file_opener.hpp>
 #include <duckdb/common/local_file_system.hpp>
 #include <duckdb/common/virtual_file_system.hpp>
@@ -17,7 +17,7 @@
 namespace caliper_host {
 inline constexpr const char* kRemoteQueryState = "caliper_remote_query";
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 // At the local filesystem boundary DuckDB has resolved views, globs and SQL
 // parameters. Its virtual filesystem still handles caching and compression.
 class RegularQueryFiles final : public duckdb::LocalFileSystem {
@@ -51,6 +51,8 @@ public:
         if (flags.OpenForAppending()) mode |= O_APPEND;
         // A path can change after stat. Open without waiting, then check the
         // descriptor and pass that same file to DuckDB through Darwin's fd device.
+        // On Linux, /dev/fd/N opens the file of the descriptor again (proc(5),
+        // /proc/pid/fd), with a file status of its own.
         struct Descriptor {
             int fd;
             ~Descriptor() { if (fd >= 0) close(fd); }
@@ -70,6 +72,10 @@ public:
         auto access = flags.OpenForReading() ? duckdb::FileFlags::FILE_FLAGS_READ : duckdb::FileOpenFlags{};
         if (flags.OpenForWriting()) access |= duckdb::FileFlags::FILE_FLAGS_WRITE;
         if (flags.DirectIO()) access |= duckdb::FileFlags::FILE_FLAGS_DIRECT_IO;
+#ifdef __linux__
+        // Darwin shares the append flag of the descriptor. Linux does not.
+        if (flags.OpenForAppending()) access |= duckdb::FileFlags::FILE_FLAGS_APPEND;
+#endif
         auto handle = LocalFileSystem::OpenFile("/dev/fd/" + std::to_string(file.fd), access, opener);
         handle->path = path;
         handle->flags = flags;
@@ -79,7 +85,7 @@ public:
 #endif
 
 inline void configure_query_files(duckdb::DBConfig& config) {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
     config.file_system = duckdb::make_uniq<duckdb::VirtualFileSystem>(duckdb::make_uniq<RegularQueryFiles>());
 #endif
 }

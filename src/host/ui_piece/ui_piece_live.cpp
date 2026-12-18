@@ -318,6 +318,13 @@ bool UiLivePanel::busy() const {
     return phase == Generation::Loading || phase == Generation::Drawing || candidate_.pixels.valid();
 }
 
+std::optional<bool> UiLivePanel::compiled() const {
+    if (!worker_ || stopped) return std::nullopt;
+    const auto phase = worker_->phase.load();
+    if (phase == Generation::Failed) return std::nullopt;
+    return phase != Generation::Loading;
+}
+
 bool UiLivePanel::ready_to_publish() const {
     return candidate_.pixels.valid() || (worker_ && worker_->phase.load() == Generation::Complete);
 }
@@ -673,9 +680,24 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         out.shown_step.reset();
         return;
     }
+    // A cursor miss keeps the current controls. Only a returning panel
+    // must wait for a fresh body before it can accept input again.
+    const bool rejoining = !publish && fallback == Fallback::previous;
+    if (!rejoining) panel->linked_frame_ = ImGui::GetFrameCount();
+    if (publish) {
+        panel->promote(anchor.origin, anchor.surface, now, out);
+        if (frame_count) *frame_count = out.frames;
+    }
+    // A new draw can publish pixels that still belong to the previous evaluation.
     if (mark_previous) {
+        if (!publish) {
+            out.kept_last_good_frame = true;
+            out.shown_step = panel->shown_.output.shown_step;
+        }
         out.held_mark = true;
         out.held_stage = {caliper::LoadStageId::frame, "Previous"};
+    }
+    if (mark_previous && !held_mark_in_chrome) {
         const auto* label = out.held_stage.label.c_str();
         const auto pad = ImGui::GetStyle().FramePadding;
         const auto size = ImGui::CalcTextSize(label);
@@ -688,14 +710,7 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
         list->AddText({pos.x + pad.x, pos.y + pad.y}, ImGui::GetColorU32(ImGuiCol_Text), label);
         list->PopClipRect();
     }
-    // A cursor miss keeps the current controls. Only a returning panel
-    // must wait for a fresh body before it can accept input again.
-    if (!publish && fallback == Fallback::previous) return;
-    panel->linked_frame_ = ImGui::GetFrameCount();
-    if (publish) {
-        panel->promote(anchor.origin, anchor.surface, now, out);
-        if (frame_count) *frame_count = out.frames;
-    }
+    if (rejoining) return;
     const auto& shown = panel->shown_;
     out.kept_last_good_frame = !out.published;
     panel->project(shown.pixels, anchor.origin, anchor.surface, true);
@@ -1010,6 +1025,7 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     out.frames = frames_;
     if (placement && !hidden && !out.error_card && !stopped) {
         placement->panel = this;
+        placement->held_mark_in_chrome = input.held_mark_in_chrome;
         placement->anchor = UiPieceReplay::reserve(anchor, min, clip, surface);
         if (shown_.sources && shown_.pixels.fits(placement->anchor)) {
             placement->fallback = rejoining ? Placement::Fallback::previous : Placement::Fallback::current;

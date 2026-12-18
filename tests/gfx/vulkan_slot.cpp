@@ -153,7 +153,8 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
             continue;
         }
         auto& previous = current[view->key];
-        auto frame = renderer->read(source, view->key, stream, previous.get(), true, error);
+        const bool on_demand = name == "mnist" || name == "image";
+        auto frame = renderer->read(source, view->key, stream, previous.get(), !on_demand, error);
         require(error.empty(), error);
         if (!frame) {
             std::cout << "pending" << std::endl;
@@ -169,6 +170,14 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
         const auto first = frame->poll(error);
         require(first != caliper_live::ReadStatus::Failed && frame->wait(error), error);
         require(frame->poll(error) == caliper_live::ReadStatus::Complete, "lost the completed frame");
+        if (on_demand) {
+            require(!frame->pixels(), "a display-only frame copied its pixels");
+            const auto texture = frame->texture();
+            require(frame->read_pixels(error), error);
+            require(frame->texture() == texture && frame->pixels(), "readback replaced the displayed texture");
+            const auto* bytes = frame->pixels();
+            require(frame->read_pixels(error) && frame->pixels() == bytes, "readback did not reuse its pixels");
+        }
         check_frame(*frame);
         if (name == "ramp") check_ramp(*frame);
         const auto& slot = frame->slot();

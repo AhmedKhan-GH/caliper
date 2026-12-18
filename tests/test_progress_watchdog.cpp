@@ -2,8 +2,6 @@
 // src/host/progress_watchdog.h.
 #include <doctest/doctest.h>
 
-#include <caliper/live_net.h>
-
 #include "progress_watchdog.h"
 
 #include <atomic>
@@ -47,12 +45,10 @@ struct ScopedEnv {
 
 }  // namespace
 
-TEST_CASE("progress_watchdog: protocol-sourced constants match Wire Protocol v3") {
+TEST_CASE("progress_watchdog: default silence window remains 30 seconds") {
     CHECK(kProtocolHeartbeatMs == 10000);
-    CHECK(kProtocolHeartbeatMs == static_cast<int64_t>(CALIPER_NET_PING_INTERVAL_MS));
     CHECK(kDefaultSilenceMs == 3 * kProtocolHeartbeatMs);
     CHECK(kDefaultSilenceMs == 30000);
-    CHECK(kDefaultSilenceMs == static_cast<int64_t>(CALIPER_NET_IDLE_TIMEOUT_MS));
 }
 
 TEST_CASE("progress_watchdog: parse_duration_ms accepts valid durations and rejects invalid ones") {

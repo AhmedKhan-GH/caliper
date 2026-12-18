@@ -366,7 +366,7 @@ class NativeServer(NetServer):
                                  _wire.canonical_json(self.identity).decode(),
                                  _wire.canonical_json(self.software).decode(), _asset_table(),
                                  MAX_CONNECTIONS, SERIES_RETAIN, int(_wire.HANDSHAKE_TIMEOUT_MS),
-                                 int(_wire.PING_INTERVAL_MS), int(_wire.IDLE_TIMEOUT_MS))
+                                 int(_wire.PING_INTERVAL_MS), int(_wire.PONG_TIMEOUT_MS))
         self.transport = _NativeTransport(self.nio)
         self.transport.server = self
         self.transport.ring = self.ring

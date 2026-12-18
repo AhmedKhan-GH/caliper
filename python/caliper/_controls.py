@@ -208,6 +208,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._alone_since = None
         self._linger_next = 0.0
         self._held_announced = False     # rule G2: a held state (paused, finished) is announced after its data
+        self._first_step_logged = False
 
     @contextmanager
     def _outside_lock(self):
@@ -232,6 +233,14 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 self.n = prospective
         else:
             self.n = prospective
+        if not self._first_step_logged:
+            self._first_step_logged = True
+            try:
+                from . import _launch_stages
+                step_val = self.n if (isinstance(self.n, numbers.Integral) and not isinstance(self.n, bool)) else 1
+                _launch_stages.record_first_step(int(step_val))
+            except Exception:
+                pass
         if self.busy:
             self.checkpoint()
 

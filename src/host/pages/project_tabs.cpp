@@ -3,6 +3,7 @@
 #include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "ui/sternbild_theme.h"
+#include "alive/alive_host.h"
 
 #include <algorithm>
 
@@ -75,11 +76,19 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (row && row->original) marks = "Original";
             if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
+            const auto tab_alive = caliper_alive::host_tab_activity(tab.id, selected);
+            const bool show_unread = !selected && tab_alive.has_unread_data;
+            const bool show_loss = tab_alive.has_snapshot_loss;
+            const bool has_alive_mark = show_unread || show_loss;
+            const std::string tab_label = has_alive_mark
+                ? tab.name + (show_unread && show_loss ? "     " : "   ") +
+                      "###project-tab-" + tab.id
+                : label;
             if (selected) ImGui::PushStyleColor(ImGuiCol_TabHovered, sternbild::col::selection_surface);
             ImGui::BeginDisabled(!enabled);
             ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
             if (dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
-            if (ImGui::BeginTabItem(label.c_str(), nullptr, flags)) {
+            if (ImGui::BeginTabItem(tab_label.c_str(), nullptr, flags)) {
                 visible = tab.id;
                 ImGui::EndTabItem();
             }
@@ -90,6 +99,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             ImGui::EndDisabled();
             if (selected) ImGui::PopStyleColor();
             const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            if (has_alive_mark && rect.GetWidth() > 0 && ImGui::IsItemVisible()) {
+                const float label_end_x =
+                    rect.Min.x + ImGui::GetStyle().FramePadding.x + ImGui::CalcTextSize(tab.name.c_str()).x;
+                caliper_alive::draw_host_tab_marks(rect, label_end_x, tab.id, selected);
+            }
             if (rect.GetWidth() > 0 && ImGui::IsItemVisible()) {
                 items["tab:" + tab.id] = rect;
                 if (selected) items["selected-tab:" + tab.id] = rect;
@@ -100,6 +114,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             // screen's Inspector offered them, with their own dialogs and
             // confirmations (instrument_actions.h); a tab not yet in the last
             // list has them too, and the dialog refuses what its files do not allow.
+            if (tab.available) caliper_alive::draw_host_tab_loss_tooltip(tab.id, selected);
             ImGui::PushID(tab.id.c_str());
             if (enabled && ImGui::BeginPopupContextItem("##tab_menu")) {
                 auto item = [&](const char* text, const char* name, LandingScreen::FileAction action) {

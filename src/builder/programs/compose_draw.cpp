@@ -354,12 +354,38 @@ struct CaliperPick {
         auto replace = [&](const std::string& from, const std::string& to) {
             if (const auto at = c.text.find(from); at != std::string::npos) c.text.replace(at, from.size(), to);
         };
-        replace("var<storage, read> caliper_key_mask: array<u32>",
-                "var<storage, read_write> caliper_key_mask: array<atomic<u32>>");
-        replace("return caliper_key_mask[i];", "return atomicLoad(&caliper_key_mask[i]);");
         std::string kernel(pick_region_source());
         const std::string marker = "caliper_item_position_impl";
         kernel.replace(kernel.find(marker), marker.size(), *draw.pick->position);
+        if (p.entry == "caliper_pick_region_keys") {
+            // Vulkan: Naga 30 cannot emit a checked indexed atomic in SPIR-V. This pass
+            // reads the piece's inputs with checked access and writes one key per item.
+            // The built-in region_mask program sets the bits in the next dispatch.
+            kernel += R"(
+@group(3) @binding(3) var<storage, read_write> caliper_region_keys: array<u32>;
+@compute @workgroup_size(64)
+fn caliper_pick_region_keys(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let item = gid.x + gid.y * caliper_pick.region.w;
+    if (item < caliper_pick.region.z) { caliper_region_keys[item] = caliper_region_key(item); }
+}
+)";
+        } else {
+            replace("var<storage, read> caliper_key_mask: array<u32>",
+                    "var<storage, read_write> caliper_key_mask: array<atomic<u32>>");
+            replace("return caliper_key_mask[i];", "return atomicLoad(&caliper_key_mask[i]);");
+            kernel += R"(
+@compute @workgroup_size(64)
+fn caliper_pick_region(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let item = gid.x + gid.y * caliper_pick.region.w;
+    if (item >= caliper_pick.region.z) { return; }
+    let key = caliper_region_key(item);
+    if (key == 0xffffffffu) { return; }
+    let bit = 1u << (key & 31u);
+    let previous = atomicOr(&caliper_key_mask[4u + (key >> 5u)], bit);
+    if ((previous & bit) == 0u) { atomicAdd(&caliper_key_mask[1], 1u); }
+}
+)";
+        }
         append_part(&c, "pick region", kernel, &line);
     }
     return c;

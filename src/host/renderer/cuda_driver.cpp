@@ -182,6 +182,8 @@ HostApi load_host() {
         return {};
     }
     resolve(lib, h.cuDeviceGetLuid, "cuDeviceGetLuid");
+    resolve(lib, h.cuStreamCreate, "cuStreamCreate");
+    resolve(lib, h.cuStreamDestroy, "cuStreamDestroy_v2");
     if (h.cuInit(0) != CUDA_SUCCESS) return {};
     h.ok = true;
     return h;
