@@ -1,5 +1,6 @@
 // caliper._netio: nanobind wrapper over caliper_net::NetSender (src/host/net/net_sender.h).
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
@@ -138,6 +139,7 @@ NB_MODULE(_netio, m) {
         .def("enable_eval_full_occlude", &NetSender::enable_eval_full_occlude, nb::arg("enabled"), R())
         .def("enable_controls", &NetSender::enable_controls, nb::arg("allow"), R())
         .def("enable_audio", &NetSender::enable_audio, nb::arg("enabled"), R())
+        .def("begin_data_wait", &NetSender::begin_data_wait, nb::arg("series_ends"), R())
         .def("data_pending", &NetSender::data_pending, nb::arg("ordered") = false, R())
         .def("reset_data_wait", &NetSender::reset_data_wait, R())
         .def("queued", &NetSender::queued, R())

@@ -12,6 +12,7 @@
 #include "net/wire.h"
 #if !defined(_WIN32)
 #  include "net/hub.h"
+#  include "net/net_sender.h"
 #  include "test_viewer_helper.h"
 #endif
 
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -598,6 +600,62 @@ TEST_CASE("run controls: disconnect releases the last upstream route and retains
     std::unique_lock<std::mutex> lock(mu);
     cv.wait(lock, [&] { return returned; });
     CHECK_FALSE(session.paused());
+}
+
+TEST_CASE("run controls: explicit zero grace releases a pause without a controller") {
+    int grace = 0;
+    SUBCASE("Zero") {}
+    SUBCASE("Negative grace clamps to zero") { grace = -1; }
+    caliper::Session session;
+    caliper::ServeOptions options;
+    options.port = 0;
+    session.serve(options);
+    session.step(1);
+    session.set_release_grace_ms(grace);
+    REQUIRE(session.pause());
+    session.step(2);
+    CHECK_FALSE(session.paused());
+}
+
+TEST_CASE("run controls: sender separates earlier series delivery from later appends") {
+    const std::string token = "pause-series-boundary-token";
+    wire::Identity identity;
+    identity.id = "clp-pause-series-boundary";
+    identity.script = "series";
+    identity.pid = 1;
+    identity.start_unix_ms = 1;
+    caliper_net::NetSender sender(0, token, identity.to_json().dump(), "{}", {}, 1,
+                                 CALIPER_NET_SERIES_RETAIN_MIN, CALIPER_NET_HANDSHAKE_TIMEOUT_MS,
+                                 CALIPER_NET_PING_INTERVAL_MS, CALIPER_NET_IDLE_TIMEOUT_MS);
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect("ws://127.0.0.1:" + std::to_string(sender.port()) +
+                           CALIPER_NET_PATH + "?" + CALIPER_NET_TOKEN_PARAM + "=" + token));
+    caliper_net::ConnId connection = 0;
+    while (!connection) {
+        for (const auto& event : sender.wait_control(-1))
+            if (event.kind == "attached") connection = event.conn;
+    }
+    REQUIRE(sender.sub_open_json(connection, 1, "loss", CALIPER_NET_KIND_SERIES, 0, Json::object(), 60, 0));
+
+    sender.begin_data_wait(std::map<std::string, uint64_t>{{"loss", 1}});
+    CHECK(sender.data_pending(true));
+    const float earlier = 1.0f;
+    sender.series_append_values("loss", &earlier, 1, 1);
+    wire::Series first;
+    REQUIRE(viewer.wait_for<wire::Series>(&first));
+    CHECK(first.start == 0);
+    CHECK(first.total == 1);
+    CHECK_FALSE(sender.data_pending(true));
+    sender.reset_data_wait();
+
+    sender.begin_data_wait();
+    const float later = 2.0f;
+    sender.series_append_values("loss", &later, 1, 2);
+    CHECK_FALSE(sender.data_pending(true));
+    wire::Series second;
+    REQUIRE(viewer.wait_for<wire::Series>(&second));
+    CHECK(second.start == 1);
+    CHECK(second.total == 2);
 }
 
 TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {

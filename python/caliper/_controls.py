@@ -441,10 +441,13 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             self.state = held_state
             self.steps_left = 0
             self._held_announced = False         # each held state announces itself after its data
+            routes = tuple(self.routes)
         from . import _programs
 
         controller_notice = False
         try:
+            for route in routes:
+                route._begin_data_wait()
             # A program that already ran at the held step keeps its output: a pause in the hold of a
             # paced run comes after the step's programs ran.
             programs = _programs.PausedPrograms(self.n, preserve_published=True)

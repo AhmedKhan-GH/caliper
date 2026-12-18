@@ -879,15 +879,18 @@ void ControlsState::wait_while_paused() {
     bool data_notice = false;
     bool controller_notice = false;
     std::optional<std::chrono::steady_clock::time_point> controller_absent_since;
+    std::function<void()> data_wait_begin;
     std::function<void()> data_wait_done;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        data_wait_begin = hooks_.data_wait_begin;
         data_wait_done = hooks_.data_wait_done;
     }
     struct DataWaitGuard {
         std::function<void()> done;
         ~DataWaitGuard() { if (done) done(); }
     } data_wait{data_wait_done};
+    if (data_wait_begin) data_wait_begin();
     for (;;) {
         service_work();
         ControlsTransportHooks hooks;

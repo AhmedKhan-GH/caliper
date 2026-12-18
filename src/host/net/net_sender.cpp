@@ -434,30 +434,48 @@ Json NetSender::without_audio(const Json& views) {
     return out;
 }
 
+void NetSender::capture_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends) {
+    data_wait_.emplace();
+    for (const auto& [id, link] : links_) {
+        if (link.closing) continue;
+        for (const auto& [n, sub] : link.subs) {
+            uint64_t series_end = 0;
+            if (sub.series) {
+                if (series_ends) {
+                    auto it = series_ends->find(sub.view);
+                    if (it != series_ends->end()) series_end = it->second;
+                } else {
+                    auto it = histories_.find(sub.view);
+                    if (it != histories_.end()) series_end = it->second.total;
+                }
+            }
+            data_wait_->emplace(std::make_pair(id, n), DataWait{sub.view, std::nullopt, series_end});
+        }
+    }
+}
+
+void NetSender::begin_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends) {
+    std::lock_guard<std::mutex> g(mu_);
+    capture_data_wait(series_ends);
+}
+
 bool NetSender::data_pending(bool ordered) {
     std::lock_guard<std::mutex> g(mu_);
     if (ordered) {
-        if (!data_wait_) {
-            data_wait_.emplace();
-            for (const auto& [id, l] : links_) {
-                if (l.closing) continue;
-                for (const auto& [n, sub] : l.subs) {
-                    auto history = histories_.find(sub.view);
-                    const uint64_t end = sub.series && history != histories_.end() ? history->second.total : 0;
-                    data_wait_->emplace(std::make_pair(id, n),
-                                        DataWait{sub.view, sub.snapshots_sent + (sub.snap ? 1 : 0), end});
-                }
-            }
-        }
-        for (const auto& [key, target] : *data_wait_) {
+        if (!data_wait_) capture_data_wait(std::nullopt);
+        bool pending = false;
+        for (auto& [key, target] : *data_wait_) {
             auto link = links_.find(key.first);
             if (link == links_.end() || link->second.closing) continue;
             auto sub = link->second.subs.find(key.second);
             if (sub == link->second.subs.end() || sub->second.view != target.view) continue;
-            if (sub->second.snap && sub->second.snapshots_sent < target.snapshot_end) return true;
-            if (sub->second.series && sub->second.next < target.series_end) return true;
+            // The caller checks transport progress after the earlier snapshots are ready for delivery.
+            if (!target.snapshot_end)
+                target.snapshot_end = sub->second.snapshots_sent + (sub->second.snap ? 1 : 0);
+            pending |= (sub->second.snap && sub->second.snapshots_sent < *target.snapshot_end) ||
+                       (sub->second.series && sub->second.next < target.series_end);
         }
-        return false;
+        return pending;
     }
     for (const auto& [id, l] : links_) {
         if (l.closing) continue;

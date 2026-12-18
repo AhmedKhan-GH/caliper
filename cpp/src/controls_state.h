@@ -84,6 +84,7 @@ struct ControlsTransportHooks {
     std::function<bool()> has_transport;
     std::function<int()> controllers_count;
     std::function<bool(caliper_net::ConnId)> peer_may_control;
+    std::function<void()> data_wait_begin;
     std::function<bool()> data_pending;
     std::function<void()> data_wait_done;
     std::function<void(caliper_net::ConnId, const caliper_net::wire::Message&)> reply;

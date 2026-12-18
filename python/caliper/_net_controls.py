@@ -124,6 +124,8 @@ class ControlsPort:
         self._scheduled = False                   # the Python sender: a flush is on its way
         self._held = None                         # the CONTROLS that waits for data to go out
         self._data_fence = None
+        self._series_cutoff = None                # series append ends at the start of the checkpoint wait
+        self._held_series = None
         self._held_notice = False
         self._recheck = False                     # the Python sender: a look again is on its way
         self._posts: list = []                    # (link or None, frame, capability) to send
@@ -142,13 +144,15 @@ class ControlsPort:
             # Resume cancels the pending pause announcement, including its data hold.
             if state not in (_wire.RUN_PAUSED, _wire.RUN_FINISHED):
                 self._controls = publication
+                if self._held is not None and self.native:
+                    self.server.nio.reset_data_wait()
                 self._held = None
                 self._data_fence = None
-                if self.native:
-                    self.server.nio.reset_data_wait()
+                self._held_series = None
             elif after_data or self._held is not None:
                 if self._held is None:
                     self._held_notice = False
+                    self._held_series, self._series_cutoff = self._series_cutoff, None
                 # A pending transition must reach the sender while the held state waits.
                 if self._controls is not None and self._controls[0]["run"]["state"] != _wire.RUN_PAUSING:
                     self._controls = None
@@ -466,45 +470,54 @@ class ControlsPort:
         pause is cancelled), else None and a look again soon.
         The server's thread."""
         self.server.producer.pump_once()          # the paused step's data, published first
-        if self._data_pending():
-            if not self._held_notice:
-                print("Waiting for data before pause. Press CTRL+C to quit.", file=sys.stderr)
-                self._held_notice = True
-            if not self.native and not self._recheck:
-                self._recheck = True
-                self.server._loop.call_later(RECHECK_S, self._look_again)
-            return None
         with self._lock:
-            held, self._held = self._held, None
-            self._data_fence = None
-            if self.native:
-                self.server.nio.reset_data_wait()
-        return held
+            if self._held is None:
+                return None
+            if not self._data_pending():
+                held, self._held = self._held, None
+                self._data_fence = None
+                self._held_series = None
+                if self.native:
+                    self.server.nio.reset_data_wait()
+                return held
+            notice = not self._held_notice
+            self._held_notice = True
+        if notice:
+            print("Waiting for data before pause. Press CTRL+C to quit.", file=sys.stderr)
+        if not self.native and not self._recheck:
+            self._recheck = True
+            self.server._loop.call_later(RECHECK_S, self._look_again)
+        return None
 
     def _look_again(self) -> None:
         self._recheck = False
         self.flush()
 
     def _data_pending(self) -> bool:
-        """Earlier snapshots or series values remain on a connection."""
-        with self._lock:
-            if self.native:
-                return self.server.nio.data_pending(ordered=True)
-            p = self.server.producer
-            if self._data_fence is None:
-                self._data_fence = [
-                    (ln, n, sub, sub.snapshots_sent + (sub.snap is not None), sub.series,
-                     p.history(sub.series).total if sub.series is not None else 0)
-                    for ln in list(p.links) if not ln.closed for n, sub in list(ln.subs.items())
-                ]
-            for ln, n, sub, snapshot_end, series, end in self._data_fence:
-                if ln.closed or ln.subs.get(n) is not sub:
+        """Earlier snapshots or series values remain on a connection, under _lock."""
+        if self.native:
+            return self.server.nio.data_pending(ordered=True)
+        p = self.server.producer
+        if self._data_fence is None:
+            self._data_fence = []
+            for ln in list(p.links):
+                if ln.closed:
                     continue
-                if sub.snap is not None and sub.snapshots_sent < snapshot_end:
-                    return True
-                if series is not None and sub.series is series and sub.next < end:
-                    return True
-            return False
+                for n, sub in list(ln.subs.items()):
+                    series = sub.series
+                    end = 0
+                    if series is not None:
+                        end = (p.history(series).total if self._held_series is None
+                               else self._held_series.get(series, 0))
+                    self._data_fence.append((ln, n, sub, sub.snapshots_sent + (sub.snap is not None), series, end))
+        for ln, n, sub, snapshot_end, series, end in self._data_fence:
+            if ln.closed or ln.subs.get(n) is not sub:
+                continue
+            if sub.snap is not None and sub.snapshots_sent < snapshot_end:
+                return True
+            if series is not None and sub.series is series and sub.next < end:
+                return True
+        return False
 
     def detach(self) -> None:
         self.programs.close()
@@ -561,6 +574,20 @@ class ControlsPort:
         except Exception:
             return None
 
+    def _begin_data_wait(self) -> None:
+        if self.server.closed:
+            return
+        ring = self.server.ring
+        thread = threading.get_ident()
+        with self._lock:
+            with ring.lock:
+                # Gathered refs on another thread can only be moved by their owner.
+                cutoff = {st: st.accepted - (st.nref if st.thread != thread else 0)
+                          for st in ring.series.values()}
+                if self.native:
+                    self.server.nio.begin_data_wait({st.name: end for st, end in cutoff.items()})
+                self._series_cutoff = cutoff
+
     def _before_wait(self) -> None:
         """On the training thread, before a pause waits and is announced: the
         open tick and the gathered series values go out, and their copies
@@ -573,14 +600,17 @@ class ControlsPort:
         # already present. Later view calls do not extend the pause wait.
         self.server.ring.flush(timeout=0)
         ring = self.server.ring
+        with self._lock:
+            cutoff = self._series_cutoff
         with ring.lock:
             copies = list(ring.pending)
-            copies += [c for st in list(ring.series.values()) for c in list(st.q) if hasattr(c, "ready")]
+            copies += [c for st in list(ring.series.values()) for c in list(st.q)
+                       if hasattr(c, "ready") and (cutoff is None or c.first < cutoff.get(st, 0))]
         while not self.server.closed and any(not copy.ready() for copy in copies):
             ctl._service()
             with ctl.lock:
                 if (ctl.state not in (_controls.RUN_PAUSED, _controls.RUN_FINISHED)
-                        or not self.route.attached or not ctl._has_route()):
+                        or not self.route._viable()):
                     return
                 from . import _managed
                 managed = _managed.current()

@@ -203,11 +203,13 @@ TEST_CASE("run controls: earlier data precedes pause and resume or route loss ca
 
     std::mutex mu;
     std::condition_variable cv;
+    bool captured = false;
     bool data_pending = true, route = true, observed = false, paused = false, returned = false;
     auto cs = std::make_shared<ControlsState>();
     ControlsTransportHooks hooks;
     hooks.has_transport = [&] { std::lock_guard<std::mutex> lock(mu); return route; };
     hooks.controllers_count = [] { return 0; };  // A route holds the pause through controller absence.
+    hooks.data_wait_begin = [&] { std::lock_guard<std::mutex> lock(mu); captured = true; };
     hooks.data_pending = [&] {
         std::lock_guard<std::mutex> lock(mu);
         observed = true;
@@ -238,6 +240,7 @@ TEST_CASE("run controls: earlier data precedes pause and resume or route loss ca
         std::unique_lock<std::mutex> lock(mu);
         cv.wait(lock, [&] { return observed || returned; });
         REQUIRE(observed);
+        CHECK(captured);
         CHECK_FALSE(paused);
         CHECK_FALSE(returned);
     }

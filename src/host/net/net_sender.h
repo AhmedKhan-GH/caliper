@@ -151,6 +151,7 @@ public:
 
     size_t queued(ConnId c);
     size_t control_bytes(ConnId c);
+    void begin_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends = std::nullopt);
     bool data_pending(bool ordered = false);
     void reset_data_wait();
     int controllers_count();
@@ -283,10 +284,11 @@ private:
 
     struct DataWait {
         std::string view;
-        uint64_t snapshot_end = 0;
+        std::optional<uint64_t> snapshot_end;
         uint64_t series_end = 0;
     };
     std::optional<std::map<std::pair<ConnId, uint32_t>, DataWait>> data_wait_;
+    void capture_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends);
 
     struct Asset {
         std::string content_type;

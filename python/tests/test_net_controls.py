@@ -464,6 +464,77 @@ def test_a_paused_run_shows_its_last_step(server, ctl):
     run(go())
 
 
+def test_pause_waits_only_for_series_accepted_before_its_boundary(server, ctl, monkeypatch):
+    from caliper._net_ring import Chunk
+
+    boundary = threading.Event()
+    continue_checkpoint = threading.Event()
+    earlier_ready = threading.Event()
+    later_ready = threading.Event()
+    earlier_queried = threading.Event()
+    train_thread = None
+    ready = Chunk.ready
+
+    def copy_ready(chunk):
+        if chunk.first == 1:
+            if threading.get_ident() == train_thread:
+                earlier_queried.set()
+            return earlier_ready.is_set() and ready(chunk)
+        return later_ready.is_set() and ready(chunk)
+
+    def after_boundary(*args):
+        boundary.set()
+        continue_checkpoint.wait()
+
+    def checkpoint():
+        nonlocal train_thread
+        train_thread = threading.get_ident()
+        ctl.step()
+
+    monkeypatch.setattr(Chunk, "ready", copy_ready)
+    monkeypatch.setattr(ctl, "_held_programs", after_boundary)
+
+    async def go():
+        ctl.step()
+        caliper.series(0.0, "loss")
+        async with Viewer(server) as viewer:
+            await viewer.expect(w.Views, lambda m: any(view["name"] == "loss" for view in m.views))
+            await viewer.send(w.Subscribe(1, "loss", 1))
+            initial = await viewer.expect(w.Series)
+            assert initial.values.array().tolist() == [0.0]
+            caliper.series(torch.tensor(1.0), "loss")
+            server.ring.flush(timeout=0)
+            assert (await viewer.control("pause")).status == w.STATUS_OK
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                held = executor.submit(checkpoint)
+                try:
+                    boundary.wait()
+                    caliper.series(torch.tensor(2.0), "loss")
+                    server.ring.flush(timeout=0)
+                    continue_checkpoint.set()
+                    earlier_queried.wait()
+                    assert not held.done()
+                    earlier_ready.set()
+                    with ctl.cond:
+                        ctl.cond.notify_all()
+                    paused = await viewer.state(lambda m: m.run["state"] == w.RUN_PAUSED)
+                    before = _before(viewer, paused)
+                    assert _last(before, w.Series, "loss", "total") == 2
+                    assert not later_ready.is_set()
+                    later_ready.set()
+                    late = await viewer.expect(w.Series, lambda m: m.start == 2)
+                    assert late.values.array().tolist() == [2.0]
+                    assert (await viewer.control("resume")).status == w.STATUS_OK
+                    await asyncio.wrap_future(held)
+                finally:
+                    continue_checkpoint.set()
+                    earlier_ready.set()
+                    later_ready.set()
+                    ctl._release()
+
+    run(go())
+
+
 def test_close_releases_a_paused_run(make_server, ctl):
     s = make_server()
 

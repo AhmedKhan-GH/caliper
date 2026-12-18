@@ -440,6 +440,12 @@ void SessionImpl::init_hooks() {
         std::lock_guard<std::mutex> lk(self->mu_);
         return self->net_ && self->net_->peer_may_control(c);
     };
+    ch.data_wait_begin = [weak]() {
+        if (auto self = weak.lock()) {
+            std::lock_guard<std::mutex> lk(self->mu_);
+            if (self->net_) self->net_->begin_data_wait();
+        }
+    };
     ch.data_pending = [weak]() -> bool {
         auto self = weak.lock();
         if (!self) return false;
