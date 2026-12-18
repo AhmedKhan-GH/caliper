@@ -39,6 +39,7 @@ export class RunBar {
   private readonly toggleBtn = document.createElement('button');
   private readonly stepBtn = document.createElement('button');
   private stopStatus = '';
+  private stopRequest: symbol | null = null;
   private stopClient: StreamClient | null = null;
   private stopRun: RunInfo | null = null;
   private stopSession = '';
@@ -71,30 +72,38 @@ export class RunBar {
   }
 
   pause(): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return Promise.resolve(null);
     this.stopStatus = '';
     return sendControl(this.client(), { op: 'pause' }, this.onReply);
   }
 
   async resume(): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return null;
     const client = this.client();
-    const stopping = client?.controls?.run.state === 'pausing';
-    if (stopping) {
+    const request = client?.controls?.run.state === 'pausing' ? Symbol() : null;
+    if (request) {
+      this.stopRequest = request;
       this.stopClient = client;
       this.stopSession = `${client?.session?.id ?? ''}/${client?.session?.start_unix_ms ?? 0}`;
       this.stopStatus = 'Stop requested.';
       this.update();
     }
-    const reply = await sendControl(client, { op: 'resume' }, this.onReply);
-    if (stopping && this.stopStatus === 'Stop requested.' && client === this.client()
-        && this.stopClient === client && client?.state === 'open') {
-      this.stopRun = client.controls?.run ?? null;
-      this.stopStatus = reply?.status === 'ok' ? 'Stopped.' : reply?.error?.message ?? 'Stop is unavailable.';
+    let reply: ControlReplyMsg | null = null;
+    try {
+      return reply = await sendControl(client, { op: 'resume' }, this.onReply);
+    } finally {
       this.update();
+      if (request && request === this.stopRequest) {
+        this.stopRequest = null;
+        this.stopRun = client?.controls?.run ?? null;
+        this.stopStatus = reply?.status === 'ok' ? 'Stopped.' : reply?.error?.message ?? 'Stop is unavailable.';
+        this.update();
+      }
     }
-    return reply;
   }
 
   step(n = 1): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return Promise.resolve(null);
     this.stopStatus = '';
     return sendControl(this.client(), { op: 'step', count: Math.max(1, Math.floor(n)) }, this.onReply);
   }
@@ -106,7 +115,10 @@ export class RunBar {
     const run = access?.shown ? c?.controls?.run : null;
     const session = `${c?.session?.id ?? ''}/${c?.session?.start_unix_ms ?? 0}`;
     if (c !== this.stopClient || session !== this.stopSession || !run || c?.state !== 'open'
-        || (this.stopStatus !== 'Stop requested.' && run !== this.stopRun)) this.stopStatus = '';
+        || (!this.stopRequest && run !== this.stopRun)) {
+      this.stopRequest = null;
+      this.stopStatus = '';
+    }
     const text = this.stopStatus || runText(run);
     this.badge.textContent = text;
     this.badge.hidden = !text;
@@ -123,7 +135,7 @@ export class RunBar {
     const why = !access.allowed ? access.reason : run.state === 'none' ? 'The script has no checkpoint' :
       run.state === 'finished' ? 'Start a new run.' : '';
     for (const b of [this.toggleBtn, this.stepBtn]) {
-      b.disabled = !!why || this.stopStatus === 'Stop requested.';
+      b.disabled = !!why || this.stopRequest !== null;
       b.title = why || (b === this.stepBtn ? 'Run one step, then pause' : run.state === 'pausing' ? 'Cancel the pause' : paused ? 'Resume the run' : 'Pause the run at its next checkpoint');
     }
   }

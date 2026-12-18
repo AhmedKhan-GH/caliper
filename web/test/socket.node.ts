@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { RECONNECT_BASE_MS, RECONNECT_CAP_MS, SocketClient } from '../src/client/socket.js';
 import type { ConnectionState } from '../src/client/stream.js';
+import { sendControl } from '../src/controls/run.js';
 import { decode, encode, MessageError } from '../src/protocol/codec.js';
 import { CAP, CAP_AUDIO, CLOSE, KIND_AUDIO, LIMITS, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message, type SnapshotMsg } from '../src/protocol/messages.js';
 
@@ -231,12 +232,13 @@ test('Socket Read-Only Session Callback Isolation', (t) => {
   let calls = 0;
   const oldId = client.control(read, () => calls++)!;
   peer.receive({ type: 'views', views: [] });
+  assert.equal(calls, 1);
   const before = peer.sent.length;
   assert.equal(client.control(read), null);
   assert.equal(client['sendControl'](read), null);
   assert.equal(peer.sent.length, before);
   peer.receive({ type: 'control_reply', request_id: oldId, op: 'interpret', status: 'ok', result: {} });
-  assert.equal(calls, 0);
+  assert.equal(calls, 1);
   const nextSession = { ...session, id: 'next' };
   peer.receive({ type: 'sessions', sessions: [nextSession] });
   peer.receive({ type: 'views', session: nextSession.id, views: [] });
@@ -245,7 +247,7 @@ test('Socket Read-Only Session Callback Isolation', (t) => {
   peer.receive({ type: 'control_reply', request_id: oldId, op: 'interpret', status: 'ok', result: {} });
   peer.receive({ type: 'control_reply', request_id: id, op: 'interpret', status: 'error', error: { code: 'refused' } });
   peer.receive({ type: 'control_reply', request_id: id, op: 'interpret', status: 'ok', result: {} });
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   peer.receive({ type: 'sessions', sessions: [{ ...nextSession, state: 'ended' }] });
   assert.equal(client.control(read), null);
   assert.equal(client['sendControl'](read), null);
@@ -282,9 +284,44 @@ test('Socket Read-Only Encoding and Send Callback Cleanup', (t) => {
   assert.equal(client.control(read, () => calls++), 3);
   client.close();
   peer.receive({ type: 'control_reply', request_id: 3, op: 'interpret', status: 'ok', result: {} });
-  assert.equal(calls, 0);
+  assert.equal(calls, 1);
   assert.equal(client.control(read), null);
   assert.equal(client['sendControl'](read), null);
+});
+
+test('Socket settles Stop on connection loss and a new Stop after reconnect', async (t) => {
+  const { client, peer, session } = connected(t);
+  const publishPausing = (target: PeerSocket) => target.receive({
+    type: 'controls', run: { state: 'pausing' }, params: [], actions: [],
+  });
+  publishPausing(peer);
+  const replies: ControlReplyMsg[] = [];
+  const stop = sendControl(client, { op: 'resume' }, (reply) => replies.push(reply));
+  const sent = peer.sent.at(-1);
+  if (sent?.type !== 'control') assert.fail('Expected Stop control');
+  peer.receive({ type: 'control_reply', request_id: sent.request_id, op: 'resume', status: 'queued' });
+  peer.finishClose(1006);
+  assert.deepEqual(replies.map((reply) => reply.status), ['queued', 'error']);
+
+  client.retryNow();
+  const replacement = PeerSocket.current;
+  assert.notEqual(replacement, peer);
+  replacement.onopen?.();
+  replacement.receive({ type: 'welcome', role: 'hub', capabilities: [...caps], control: true, minor: 2, session });
+  replacement.receive({ type: 'sessions', sessions: [session] });
+  replacement.receive({ type: 'views', session: session.id, views: [] });
+  publishPausing(replacement);
+  const failed = await stop;
+  assert.equal(failed?.error?.code, 'not_attached');
+  assert.equal(failed?.request_id, sent.request_id);
+
+  const next = sendControl(client, { op: 'resume' });
+  const active = replacement.sent.at(-1);
+  if (active?.type !== 'control') assert.fail('Expected Stop control after reconnect');
+  assert.ok(active.request_id > sent.request_id);
+  replacement.receive({ type: 'control_reply', request_id: active.request_id, op: 'resume', status: 'ok' });
+  assert.equal((await next)?.status, 'ok');
+  assert.equal(replies.length, 2);
 });
 
 test('Socket Encoding Failure Removes the Callback and Permits the Next Request', (t) => {
