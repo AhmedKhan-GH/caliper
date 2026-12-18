@@ -35,15 +35,11 @@ A waiting checkpoint stays interruptible, so the person who runs the script can 
 
 #### What a viewer may rely on when a run pauses
 
-The CONTROLS that reports a run as `paused` follows the data of the step at which the run stopped. This holds after a `pause` and after the steps of a `step`. It holds through `caliper.serve()` and on the connection of a producer to a hub. A run state follows the data sent before it on the same connection, as these steps show:
+After Pause or Step, the CONTROLS that reports `paused` follows the earlier data on the same connection. This applies to direct viewers and viewers of a hub. The producer records the series boundary at the start of the checkpoint wait. It sends the held state after the earlier snapshots and series values for the subscribed views leave the producer. Later series values do not extend the wait. This order also applies to the final control flush.
 
-1. The checkpoint runs the GPU programs that are due at the held step. Until then, the run reads `pausing`.
-2. Before its checkpoint waits, the producer sends the snapshots and series values that the view calls of the run took, and the output of those programs.
-3. It sends that CONTROLS after its earlier snapshots and series values leave the producer. Later series values do not extend the wait.
+Python can run due GPU programs before the checkpoint reports `paused`. A program that already ran at that step keeps its output. The checkpoint can report `paused` before a program produces output if no controller is attached or a program cannot complete. For example, the program can have a missing input, an error or an outstanding input request. Python can try those programs again while the checkpoint waits. Piece resources can also arrive after `paused` when the link has a full backlog.
 
-Thus when a viewer reads `paused` on a connection, every SERIES message of the step at which the run stopped has already arrived on it. The last SNAPSHOT of each view that the viewer subscribes to there has also arrived, and so has the output of each GPU program at the held step. A program that already ran at that step, as in the hold of a paced run, keeps its output and does not run again. This order also applies to the final control flush.
-
-The run reports `paused` without the output of a program of the held step in three cases. The first case is when no connection that may control the run is attached, because the programs run at a held step only for such a connection. The second case is a program that cannot run at the held step: its input has no tensor yet, it raises, or the native pass does not run it. When a try raises, every program that is due at the held step counts as tried, also a program that the try did not reach, and the output of those programs comes after `paused`. The third case is a program whose input a pending request would produce: when the GPU is idle, that input counts as waiting, and the output of the program comes after `paused`. The run tries such programs again while it waits. The resources of a piece can also arrive after `paused` when the backlog of a link to the piece is full.
+The C++ checkpoint runs the step's due GPU programs after the pause returns. Their output can follow the held state. The earlier snapshots and series values still precede it.
 
 The viewer shows “Waiting for data before pause.” in its status line while the run reads `pausing`. Its **Stop** sends `resume` through the existing controls. The viewer shows “Stop requested.” until the producer confirms the result, then “Stopped.” Device copies stay owned by the ring until they complete, even after cancellation.
 
