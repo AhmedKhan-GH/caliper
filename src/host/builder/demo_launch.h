@@ -25,10 +25,11 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
 // ended (finished, exited, failed or stopped) does not stop a new start, and the earlier run keeps its folder
 // and its entry in the run list. A changed, missing or linked script starts nothing and raises nothing;
 // demo_script_changed() tells the pages to say so. A refused start sets `error`. Always true: the launch is
-// settled in the call. On success, `started_id` names the child created by this request, if any.
+// settled in the call. `started_id` names only a newly created child. `selected_id` names
+// the run this launch uses, including an existing compatible run.
 bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace,
                     caliper_builder::ModelRunner& runner, bool by_person, std::string* error = nullptr,
-                    std::string* started_id = nullptr);
+                    std::string* started_id = nullptr, std::string* selected_id = nullptr);
 
 // True when the built-in demo's run script in `workspace` is a regular file inside it with the same bytes
 // as the app's own copy of the script. A missing, linked or edited script is the person's own.

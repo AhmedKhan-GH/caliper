@@ -74,11 +74,7 @@ void remember_demo_workspace(const std::string& id) {
 
 // On a switch, check the document in each workspace before leaving or replacing it.
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
-                            const std::string& instrument, std::string& pending_demo, std::string& pending_instrument) {
-    auto launch = [id = demo.id, instrument, &pending_demo, &pending_instrument] {
-        pending_demo = id;
-        pending_instrument = instrument;
-    };
+                            std::function<void()> launch) {
     const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace";
     std::error_code ec;
     if (!std::filesystem::equivalent(current, target, ec))
@@ -93,11 +89,14 @@ void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::
     prompt.ask("open " + demo.title, [navigation, part] {
         navigation.pending_document = part;
         navigation.source = {"ui"};
+        navigation.pending_mnist_script_open = navigation.mnist_script_launch;
         navigation.opening = true;
         navigation.pending_run = part;
+        navigation.pending_mnist_script_run = navigation.mnist_script_launch;
     }, part, [navigation, resume = std::move(resume), fallback = demo_start_instrument(demo)] {
         const std::string id = resume();
         navigation.pending_run = id.empty() ? fallback : id;
+        navigation.pending_mnist_script_run = navigation.mnist_script_launch;
     }, requested.empty());
 }
 

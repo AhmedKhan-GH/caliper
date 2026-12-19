@@ -140,13 +140,16 @@ bool shipped_run_script_unchanged(const BuiltInDemo& demo, const std::string& wo
 }
 
 bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::ModelRunner& runner,
-                    bool by_person, std::string* error, std::string* started_id) {
+                    bool by_person, std::string* error, std::string* started_id, std::string* selected_id) {
     if (started_id) started_id->clear();
+    if (selected_id) selected_id->clear();
     if (!demo.demo_dir.empty() || demo.run_script.empty() || !by_person) return true;
     for (const auto& run : runner.list()) {
         if (run.managed && run.script == demo.run_script && run.args == demo.run_args &&
-            (run.state == "starting" || run.state == "running" || run.state == "paused"))
+            (run.state == "starting" || run.state == "running" || run.state == "paused")) {
+            if (selected_id) *selected_id = run.id;
             return true;   // the instrument shows that run, and a second one would race it
+        }
     }
     if (!shipped_run_script_unchanged(demo, workspace)) return true;
     cb::RunStartRequest request;
@@ -163,6 +166,7 @@ bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::M
     cb::RunEntry started;
     const auto failure = runner.start(request, &started);
     if (failure && error) *error = failure.message;
+    if (!failure && selected_id) *selected_id = started.id;
     if (!failure && started_id) *started_id = std::move(started.id);
     return true;
 }

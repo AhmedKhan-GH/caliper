@@ -81,6 +81,7 @@
 #include "app_paths.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cstdint>
 #include <cstdio>
@@ -103,6 +104,7 @@
 #include <system_error>
 #include <chrono>
 #include <thread>
+#include <utility>
 #ifdef _WIN32
 #include <io.h>
 #endif
@@ -800,7 +802,8 @@ public:
                 pending_demo_launch_id_.clear();
                 const std::string instrument = std::move(pending_demo_instrument_);
                 pending_demo_instrument_.clear();
-                launch_builtin_demo_now(demo_id, instrument);
+                const bool mnist_script = std::exchange(pending_mnist_script_launch_, false);
+                launch_builtin_demo_now(demo_id, instrument, {}, mnist_script);
             }
             if (!pending_project_.empty()) {
                 const std::string folder = std::move(pending_project_);
@@ -833,11 +836,17 @@ public:
                 caliper_host::can_run_demo_again(*active_demo_, workspace_dir_, demo_runs_cache_, demo_script_check_);
             if (show_run_again) {
                 blueprint_page_->set_run_again([this] {
-                    if (!active_demo_) return;
+                    if (!active_demo_ || page_run_again_) return;
+                    page_run_again_.emplace();
+                    page_run_again_failed_ = false;
                     demo_without_run_ = false;
                     demo_launch_by_person_ = true;
                     const std::string current = blueprint_page_->instrument_id();
+                    if (auto* s = session_->session())
+                        s->set_page_run_transition(caliper_builder::Session::PageRunTransition::starting);
                     pending_demo_run_ = current.empty() ? caliper_host::demo_start_instrument(*active_demo_) : current;
+                    pending_mnist_script_run_ = active_demo_->id == "mnist" && active_demo_->demo_dir.empty() &&
+                        blueprint_ui_ && blueprint_ui_->take_mnist_launch_click(caliper_host::BlueprintUiDriver::MnistLaunch::again);
                 });
             } else {
                 blueprint_page_->set_run_again({});
@@ -909,6 +918,25 @@ public:
             const auto latest_demo_run = std::find_if(demo_runs_cache_.rbegin(), demo_runs_cache_.rend(), demo_run);
             const bool starting_demo = !stream_demo_ && latest_demo_run != demo_runs_cache_.rend() &&
                 latest_demo_run->state == "starting" && latest_demo_run->id != live_managed_run_;
+            if (auto* s = session_->session()) {
+                using Transition = caliper_builder::Session::PageRunTransition;
+                if (page_run_again_) {
+                    const auto& id = *page_run_again_;
+                    const auto entry = std::find_if(demo_runs_cache_.begin(), demo_runs_cache_.end(),
+                        [&](const auto& run) { return run.id == id; });
+                    if ((id.empty() && pending_demo_run_.empty()) ||
+                        (entry != demo_runs_cache_.end() &&
+                         (entry->state == "failed" || entry->state == "exited" || entry->state == "stopped"))) {
+                        page_run_again_.reset();
+                        page_run_again_failed_ = true;
+                    } else if (!id.empty() && live_.attached() && live_managed_run_ == id && s->history().run() == id) {
+                        page_run_again_.reset();
+                    }
+                }
+                s->set_page_run_transition(page_run_again_ || !pending_demo_run_.empty()
+                    ? Transition::starting : page_run_again_failed_ ? Transition::failed
+                    : starting_demo ? Transition::starting : Transition::none);
+            }
             caliper_host::LoadingRun run_frame(session_->run_control(), live_, mnist_project, mnist_attachment, starting_demo);
 #endif
 
@@ -1061,7 +1089,11 @@ public:
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
                 if (!builtin_demos_.empty() || !external_demos_.empty()) {
                     ctx.demos = build_landing_demos();
-                    ctx.launch_demo = [this](const std::string& id) { request_launch_demo(id); };
+                    ctx.launch_demo = [this](const std::string& id) {
+                        const bool mnist_script = id == "mnist" && blueprint_ui_ &&
+                            blueprint_ui_->take_mnist_launch_click(caliper_host::BlueprintUiDriver::MnistLaunch::initial);
+                        request_launch_demo(id, {}, true, mnist_script);
+                    };
                     ctx.update_demo = [this](const std::string& id) {
                         agent_settings_.set_open(true);
                         agent_settings_.update_demo(id);
@@ -1170,6 +1202,7 @@ public:
                 // Reopening a project or using an external stream never starts a local trainer.
                 if ((demo_without_run_ || stream_demo_) && !pending_demo_run_.empty()) {
                     pending_demo_run_.clear();
+                    pending_mnist_script_run_ = false;
                     demo_without_run_ = false;
                 }
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
@@ -1177,9 +1210,15 @@ public:
                     // and no panel come up, and a launch by an agent or the API starts nothing.
                     std::string run_error;
                     std::string started_id;
+                    const bool mnist_script = std::exchange(pending_mnist_script_run_, false);
+                    if (!page_run_again_) page_run_again_failed_ = false;
                     caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_,
-                                                 &run_error, &started_id);
-                    if (!run_error.empty()) landing_.log("run failed", active_demo_->title, run_error);
+                                                 &run_error, &started_id,
+                                                 page_run_again_ ? &*page_run_again_ : nullptr);
+                    if (!run_error.empty()) {
+                        landing_.log("run failed", active_demo_->title, run_error);
+                        if (mnist_script && blueprint_ui_) blueprint_ui_->mnist_launch_refused();
+                    }
                     if (demo_launch_by_person_) {
                         if (started_id.empty()) demo_launch_without_child_ = run_error;
                         else demo_launch_run_id_ = std::move(started_id);
@@ -2207,6 +2246,7 @@ private:
         }
         pending_blueprint_open_ = first;
         pending_blueprint_source_ = {"ui"};
+        pending_mnist_script_open_ = false;
     }
 
     // New Instrument on the workspace page (F3, the "+" at the end of the
@@ -2227,6 +2267,9 @@ private:
         pending_demo_run_.clear();
         demo_launch_run_id_.clear();
         demo_launch_without_child_.reset();
+        pending_mnist_script_run_ = false;
+        page_run_again_.reset();
+        page_run_again_failed_ = false;
         demo_runs_cache_.clear();
         if (from != "demo") {
             active_demo_.reset();
@@ -2242,6 +2285,8 @@ private:
 #endif
 
         pending_blueprint_open_.clear();
+        pending_mnist_script_open_ = false;
+        mnist_script_open_inflight_ = false;
         demo_open_inflight_ = false;
         new_requested_ = false;
         new_pending_ = false;
@@ -2457,7 +2502,8 @@ private:
         }
     }
 
-    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true) {
+    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true,
+                             bool mnist_script = false) {
         demo_without_run_ = false;   // the person's Launch starts the run
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
@@ -2471,8 +2517,12 @@ private:
             }
             if (item.checking || !item.installing_feature.empty() || item.demo.status == "Installing") return;
         }
-        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, instrument,
-                                             pending_demo_launch_id_, pending_demo_instrument_);
+        mnist_script = mnist_script && demo->id == "mnist" && demo->demo_dir.empty();
+        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, [this, demo_id, instrument, mnist_script] {
+            pending_demo_launch_id_ = demo_id;
+            pending_demo_instrument_ = instrument;
+            pending_mnist_script_launch_ = mnist_script;
+        });
     }
 
 #ifdef __APPLE__
@@ -2493,7 +2543,7 @@ private:
 #endif
 
     void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {},
-                                 const std::string& stream = {}) {
+                                 const std::string& stream = {}, bool mnist_script = false) {
         const auto* found = find_builtin_demo(demo_id);
         if (!found) return;
         caliper_host::BuiltInDemo demo = *found;
@@ -2505,6 +2555,11 @@ private:
                           std::filesystem::equivalent(workspace_dir_, target, ec) && !ec;
         if (!same) {
             std::string workspace, error;
+            const auto preparation_failed = [&] {
+                landing_.log("demo failed", demo.title, error);
+                if (local_run_requested) demo_launch_without_child_ = error;
+                if (mnist_script && blueprint_ui_) blueprint_ui_->mnist_launch_refused();
+            };
             auto skipped = [&](const std::string& path) { landing_.log("demo update skipped", demo.title, path); };
             auto noted = [&](const std::string& event, const std::string& detail) {
                 std::cerr << "[demo] " << event << ": " << detail << std::endl;
@@ -2512,14 +2567,12 @@ private:
             };
             if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error,
                                                           skipped, noted)) {
-                landing_.log("demo failed", demo.title, error);
-                if (local_run_requested) demo_launch_without_child_ = error;
+                preparation_failed();
                 return;
             }
             caliper_builder::blueprint::Blueprint capture;
             if (!caliper_host::prepare_demo_launch(demo, workspace, &capture, &error)) {
-                landing_.log("demo failed", demo.title, error);
-                if (local_run_requested) demo_launch_without_child_ = error;
+                preparation_failed();
                 return;
             }
             active_demo_ = std::move(demo);
@@ -2544,7 +2597,8 @@ private:
         // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
         const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
         caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
-            {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
+            {pending_blueprint_open_, pending_blueprint_source_, pending_mnist_script_open_, demo_open_inflight_,
+             pending_demo_run_, pending_mnist_script_run_, mnist_script},
             [this] { open_blueprint_page(); return blueprint_page_->instrument_id(); });
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
     }
@@ -2563,7 +2617,7 @@ private:
     }
 
 #else
-    void launch_builtin_demo_now(const std::string&, const std::string& = {}) {}
+    void launch_builtin_demo_now(const std::string&, const std::string&, const std::string&, bool) {}
 #endif
 
     // The instrument page's teardown, run only after the frame that drew the
@@ -2765,6 +2819,7 @@ private:
         if (!ws_id.empty()) {
             pending_blueprint_open_ = ws_id;
             pending_blueprint_source_ = source;
+            pending_mnist_script_open_ = false;
             return true;
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
@@ -2779,55 +2834,84 @@ private:
         return true;
     }
 
+    void note_blueprint_open_answers() {
+        std::string error;
+        bool was_new = false;
+        while (blueprint_page_->request_answered(&error, &was_new)) {
+            const bool mnist_script = !was_new && std::exchange(mnist_script_open_inflight_, false);
+#if CALIPER_WITH_BUILDER
+            if (!error.empty() && !was_new &&
+                (mnist_script || (demo_open_inflight_ && demo_launch_by_person_ && !pending_demo_run_.empty())))
+                demo_launch_without_child_ = error;
+#endif
+            if (!was_new && (!mnist_script || pending_blueprint_open_.empty())) demo_open_inflight_ = false;
+            if (error.empty()) continue;
+            landing_.log(was_new ? "new failed" : "launch failed", was_new ? "blueprint.new" : "instrument.open", error);
+#if CALIPER_WITH_BUILDER
+            if (!was_new) {
+                if (mnist_script && blueprint_ui_) {
+                    // Queue and registry failures use command.*. A stale document
+                    // returns history.conflict before instrument.open calls the loader.
+                    const auto code = std::string_view(error).substr(0, error.find(':'));
+                    if (code.rfind("command.", 0) != 0 && code != caliper_codes::kHistoryConflict)
+                        blueprint_ui_->mnist_launch_refused();
+                }
+                if (!mnist_script || pending_mnist_script_run_) {
+                    pending_demo_run_.clear();
+                    pending_mnist_script_run_ = false;
+                }
+            }
+#endif
+            if (was_new) {
+                new_pending_ = false;
+                drop_new_error_ = error;   // a drop that asked for it says why it goes
+            }
+        }
+    }
+
     // Once per frame, after the session's: a pending launch of a workspace
     // blueprint-based instrument goes out as instrument.open, its refusal goes to
     // Activity, and every instrument.open that succeeded shows the blueprint
     // page. Completed file commands also refresh the workspace's instrument list.
     void note_blueprint_instruments() {
-        if (!pending_blueprint_open_.empty()) {
+        // request_open replaces the page's open future. Consume the script's
+        // own answer before a later launch can use that slot.
+        if (mnist_script_open_inflight_) note_blueprint_open_answers();
+        if (!mnist_script_open_inflight_ && !pending_blueprint_open_.empty()) {
             if (session_->session()) {
-                if (!blueprint_page_->request_open(*session_, pending_blueprint_open_, pending_blueprint_source_)) {
+                const bool submitted = blueprint_page_->request_open(*session_, pending_blueprint_open_,
+                                                                     pending_blueprint_source_);
+                mnist_script_open_inflight_ = std::exchange(pending_mnist_script_open_, false) && submitted;
+                if (!submitted) {
                     demo_open_inflight_ = false;
 #if CALIPER_WITH_BUILDER
                     pending_demo_run_.clear();
+                    pending_mnist_script_run_ = false;
 #endif
                 }
                 pending_blueprint_open_.clear();
-            } else if (!session_->open_error().empty()) {
-                landing_.log("launch failed", pending_blueprint_open_, session_->open_error());
+            } else if (const std::string open_error = session_->open_error(); !open_error.empty()) {
+                landing_.log("launch failed", pending_blueprint_open_, open_error);
 #if CALIPER_WITH_BUILDER
                 if (demo_open_inflight_ && demo_launch_by_person_ && !pending_demo_run_.empty())
-                    demo_launch_without_child_ = session_->open_error();
+                    demo_launch_without_child_ = open_error;
 #endif
                 pending_blueprint_open_.clear();
                 demo_open_inflight_ = false;
 #if CALIPER_WITH_BUILDER
+                if (pending_mnist_script_open_ && pending_mnist_script_run_ && blueprint_ui_)
+                    blueprint_ui_->mnist_launch_refused();
                 pending_demo_run_.clear();
+                pending_mnist_script_run_ = false;
 #endif
+                pending_mnist_script_open_ = false;
             } else {
                 // A launch before the session started (CALIPER_AUTOLAUNCH)
                 // opens the default workspace here.
                 session_->ensure_open();
             }
         }
-        std::string error;
-        bool was_new = false;
-        while (blueprint_page_->request_answered(&error, &was_new)) {
-#if CALIPER_WITH_BUILDER
-            if (!error.empty() && !was_new && demo_open_inflight_ && demo_launch_by_person_ && !pending_demo_run_.empty())
-                demo_launch_without_child_ = error;
-#endif
-            if (!was_new) demo_open_inflight_ = false;
-            if (error.empty()) continue;
-#if CALIPER_WITH_BUILDER
-            if (!was_new) pending_demo_run_.clear();
-#endif
-            landing_.log(was_new ? "new failed" : "launch failed", was_new ? "blueprint.new" : "instrument.open", error);
-            if (was_new) {
-                new_pending_ = false;
-                drop_new_error_ = error;   // a drop that asked for it says why it goes
-            }
-        }
+        note_blueprint_open_answers();
         if (blueprint_page_->take_open(*session_)) {
             demo_open_inflight_ = false;
             // An agent never ends the person's running instrument: on a
@@ -3306,6 +3390,9 @@ private:
             restore_previous(previous);
             return;
         }
+#if CALIPER_WITH_BUILDER
+        page_run_again_failed_ = false;
+#endif
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
         live_script_ = st.script.empty() ? script : st.script;
@@ -3402,6 +3489,10 @@ private:
         if (!live_.attach_url(renderer_.get(), link, &err)) {
 #if CALIPER_WITH_BUILDER
             if (request.intent == caliper_host::StreamAttachIntent::Demo) stream_demo_ = false;
+            if (!managed.empty() && page_run_again_ && *page_run_again_ == managed) {
+                page_run_again_.reset();
+                page_run_again_failed_ = true;
+            }
 #endif
             landing_.log("attach failed", shown, err);
             caliper_host::StderrLine() << "[live] attach failed: " << shown << ": " << err;
@@ -3410,6 +3501,7 @@ private:
         }
 #if CALIPER_WITH_BUILDER
         live_managed_run_ = managed;
+        page_run_again_failed_ = false;
 #endif
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
@@ -4099,6 +4191,10 @@ private:
     std::string pending_demo_run_;
     std::string demo_launch_run_id_;
     std::optional<std::string> demo_launch_without_child_;
+    bool pending_mnist_script_run_ = false;
+    // The browser waits for this exact launch. An empty ID means the action has not reached the runner.
+    std::optional<std::string> page_run_again_;
+    bool page_run_again_failed_ = false;
     std::vector<caliper_builder::RunEntry> demo_runs_cache_;
     std::string live_managed_run_;   // existing runner ID for the current attachment
     std::string home_instrument_title_;   // last instrument shown in this workspace
@@ -4112,6 +4208,7 @@ private:
 #endif
     std::string pending_demo_instrument_;
     std::string pending_demo_launch_id_;                    // built-in demo id to launch after save prompt
+    bool pending_mnist_script_launch_ = false;
     // The start screen's recent projects (pages/recent_projects.h), in
     // recent-projects.json in the app-data folder, and a folder that Open
     // Project or New Project opens as the workspace once the save prompt has
@@ -4150,6 +4247,8 @@ private:
     std::string workspace_dir_;       // the session's workspace, whose blueprint-based instruments are listed
     std::string pending_blueprint_open_;   // a workspace blueprint-based instrument to open once the session is open
     caliper_api::CommandSource pending_blueprint_source_{"ui"};
+    bool pending_mnist_script_open_ = false;   // the queued instrument.open belongs to the hidden script's initial launch
+    bool mnist_script_open_inflight_ = false;  // ownership of the submitted instrument.open until its answer
     std::vector<std::vector<std::string>> pending_drops_;   // files dropped on the window, in order
     bool new_requested_ = false;      // a new blueprint waits for the session
     bool new_pending_ = false;        // its blueprint.new is in the queue
