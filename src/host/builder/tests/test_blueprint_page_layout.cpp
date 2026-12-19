@@ -12,6 +12,7 @@
 #include "builder/chat_pane.h"
 #include "builder/save_prompt.h"
 #include "instrument_loader.h"
+#include "pages/instrument_page.h"
 #include "builder/side_chat.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -282,6 +283,117 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
         CHECK(releases == 1);
         CHECK(home_activations == 0);
         CHECK(detach_activations == 1);
+    }
+}
+
+TEST_CASE("live click driver: a jobs tray preserves the Detach press") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-live-jobs-tray";
+    std::filesystem::create_directories(ws);
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    BlueprintUiDriver driver("worker busy", "");
+    driver.set_page("live");
+
+    JobsTray tray;
+    JobSystem::JobView job;
+    job.id = 1;
+    job.label = "instrument.list";
+    job.running = true;
+    double now = 0.0;
+    ImVec2 detach_point;
+    int presses = 0, releases = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        tray.begin_frame({job}, now);
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            const bool bar = sternbild::page_bar_begin();
+            CHECK(bar);
+            if (!bar) return;
+            if (sternbild::key_button("", "Detach")) ++detach_activations;
+            detach_point = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:detach");
+            ImGui::EndMainMenuBar();
+            tray.draw();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+    const auto scan = [&](const std::function<void()>& sequence) {
+        bool ran = false;
+        fixture.during_scan = [&] {
+            ran = true;
+            sequence();
+        };
+        caliper_builder::CommandInvocation list;
+        list.name = "instrument.list";
+        auto result = app.session()->queue().submit(std::move(list));
+        auto& queue = app.session()->queue();
+        while (queue.peek()) app.frame();
+        CHECK(ran);
+        CHECK(result.get().ok);
+    };
+
+    SUBCASE("The scripted press survives the first tray draw") {
+        driver = BlueprintUiDriver("worker busy;click page:detach", "");
+        driver.set_page("live");
+        scan([&] {
+            feed();
+            draw();
+            feed();  // Move to the drawn Detach button.
+            draw();
+            feed();  // Press before the tray opens.
+            now = JobsTrayPresence::kOpenDelay;
+            draw();  // The tray appears after Detach captures the press.
+            CHECK(tray.open());
+            CHECK(io.MouseDown[0]);
+            const ImGuiID detach_id = ui.ctx->ActiveId;
+            CHECK(detach_id != 0);
+            CHECK(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == detach_id);
+            feed();  // Check capture and queue the release.
+            CHECK_MESSAGE(driver.error().empty(), driver.error());
+            draw();
+            CHECK(detach_activations == 1);
+            CHECK(app.worker_busy());
+            feed();  // Verify the release.
+            CHECK(driver.done());
+            CHECK(driver.released());
+            CHECK(driver.error().empty());
+            CHECK(presses == 1);
+            CHECK(releases == 1);
+        });
+    }
+
+    SUBCASE("A held press spans the first tray draw") {
+        scan([&] {
+            feed();
+            draw();
+            io.AddMousePosEvent(detach_point.x, detach_point.y);
+            draw();
+            io.AddMouseButtonEvent(0, true);
+            draw();
+            const ImGuiID detach_id = ui.ctx->ActiveId;
+            CHECK(detach_id != 0);
+            now = JobsTrayPresence::kOpenDelay;
+            draw();
+            CHECK(tray.open());
+            CHECK(io.MouseDown[0]);
+            CHECK(ui.ctx->ActiveId == detach_id);
+            CHECK(ui.ctx->ActiveIdMouseButton == 0);
+            CHECK(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == detach_id);
+            CHECK(detach_activations == 0);
+            CHECK(app.worker_busy());
+            io.AddMouseButtonEvent(0, false);
+            draw();
+            CHECK(detach_activations == 1);
+            CHECK(presses == 1);
+            CHECK(releases == 1);
+        });
     }
 }
 
