@@ -1144,6 +1144,8 @@ Two internal C++17 static libraries separate headless script validation from Dea
 
 Caliper Web uses the same C++ Luau runtime and ImGui and ImPlot bindings as Caliper App. The `caliper-views.wasm` module includes the blueprint runtime and draws the instrument page on one WebGPU canvas. The page reads its data through `page.snapshot`. The module also includes the Sternbild fonts, input code, theme, and WebGPU renderer. `web/wasm/emscripten-version.txt` pins the Emscripten version. When WebGPU is unavailable, the page shows a notice.
 
+The browser session and viewer link both set `ctx.can_evaluate` to `false`. A piece can draw evaluation results from the app and show its read-only notice. The page keeps picks and cursor changes local.
+
 Emscripten builds require native WebAssembly exceptions across Luau and every C++ binding unit. `Luau.VM`, `Luau.Compiler`, `Luau.Analysis`, and the binding library in `web/wasm/CMakeLists.txt` compile and link with `-fwasm-exceptions`. With `-fwasm-exceptions`, `luaL_error`, `LUA_ERRMEM`, and `Luau::ParseError` unwind cleanly and run C++ RAII destructors (such as `UiCheckpoint`) without WebAssembly module aborts.
 
 The instrument page uses the Sternbild `ground` style through `sternbild::apply_style()`. Standalone `<caliper-view>` cards use `apply_page_style()` in `web/wasm/src/page_style.cpp`. That style paints `kPlate` over window and plot backgrounds.

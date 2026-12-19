@@ -106,6 +106,10 @@ handle.destroy();                                // BYE, the GPU released, the c
 
 With `header: false` a view shows only itself: no title bar, no diagnostics line (size, path, sequence number, latency, updates, drops) and no Pause or Fit button, while hover values stay (`CaliperCore::views_bare`; the native app keeps all of it). In the browser the views also take the page palette (`src/page_style.cpp`): the view's ground is the plate colour, a series line is parchment, hover marks and selections are bronze, a fitted y range reaches 6% of the data's span past it on each side, and rules and tick labels are drawn as the TypeScript views draw them, so the two renderers of the element look alike.
 
+With `feed: 'session'`, supply `instrument` for a pinned viewer. Omit it to follow the instrument open in the app. Pass the full `page.snapshot` envelope to `applySnapshot()` as text. If `pageInfo().answer` is `pending`, use the next `snapshotRequest()` to get the replacement. The mirror keeps the last valid frame in the interval.
+
+For this feed, `onPageDraw(covered)` runs after the module renders a frame. The argument reports whether the frame shows a cover. Call `setPageInputEnabled(false)` to disable input and cancel captured pointer input.
+
 The loader exports `CALIPER_VIEWS_KINDS`, which lists `heatmap`, `image`, `points`, `series`, `histogram` and `scene`.
 The module's scene view uses library pieces through `src/host/draw/scene_pieces.h` and the draw runtime on WebGPU.
 Its facts include entity counts, item counts, copied bytes and GPU time.
