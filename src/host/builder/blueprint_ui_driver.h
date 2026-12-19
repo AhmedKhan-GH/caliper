@@ -1392,7 +1392,7 @@ private:
         std::string name, page;
         ImVec2 point;
         int button = 0;
-        ImGuiID live_id = 0, window = 0, hover_id = 0;
+        ImGuiID live_id = 0, window = 0, hover_id = 0, release_id = 0;
         ImU32 move_end = 0, input_end = 0;
     };
 
@@ -1458,7 +1458,23 @@ private:
                 !g.HoveredWindow || g.HoveredWindow->ID != click_.window || g.HoveredIdIsDisabled ||
                 (click_.hover_id && owner != ImGuiKeyOwner_NoOwner && owner != click_.hover_id) ||
                 (click_.hover_id && g.HoveredId != click_.hover_id && g.ActiveId != click_.hover_id))
-                error_ = prefix + "disabled or wrong target";
+                return void(error_ = prefix + "disabled or wrong target");
+            // ButtonBehavior records the mouse button on capture. Tabs can
+            // already have fired on press. Text inputs do not use that capture.
+            if (steps_[at_].verb == "click" && click_.hover_id && owner == click_.hover_id &&
+                !g.ActiveIdHasBeenPressedBefore) {
+                if (g.ActiveId == click_.hover_id && g.ActiveIdMouseButton == button)
+                    click_.release_id = g.ActiveId;
+                else if (!g.ActiveId && g.DeactivatedItemData.ID == click_.hover_id)
+                    error_ = prefix + "the button did not capture the press";
+            }
+        } else if (const ImGuiID id = click_.release_id) {
+            // Default buttons set the pressed flag after deactivation.
+            // MenuItem uses Selectable, which marks the released item edited.
+            const auto& item = g.DeactivatedItemData;
+            if (g.ActiveIdPreviousFrame != id || item.ID != id ||
+                !(g.ActiveIdHasBeenPressedBefore || item.HasBeenEditedBefore))
+                error_ = prefix + "the release did not activate the button";
         }
     }
 

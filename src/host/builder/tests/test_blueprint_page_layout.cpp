@@ -278,6 +278,35 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
         CHECK(driver.take_log().empty());
         CHECK(driver.released());
     }
+    SUBCASE("Home loses capture before release") {
+        feed();
+        draw();
+        feed();
+        draw();
+        REQUIRE(ImGui::GetIO().MouseDown[0]);
+        REQUIRE(ui.ctx->ActiveId != 0);
+        std::string expected;
+        SUBCASE("Before the driver checks capture") {
+            ImGui::ClearActiveID();
+            feed();
+            expected = "click page:home: the button did not capture the press";
+            CHECK(driver.error() == expected);
+        }
+        SUBCASE("After the driver queues the release") {
+            feed();
+            REQUIRE(driver.error().empty());
+            ImGui::ClearActiveID();
+            expected = "click page:home: the release did not activate the button";
+        }
+        CHECK_FALSE(driver.released());
+        draw();
+        CHECK(ImGui::GetIO().MouseReleased[0]);
+        CHECK_FALSE(home);
+        feed();
+        CHECK(driver.released());
+        CHECK(driver.error() == expected);
+        CHECK(driver.take_log().empty());
+    }
     SUBCASE("A scan blocks the press but not the release") {
         driver = BlueprintUiDriver("worker busy;click page:home", "");
         driver.set_page("blueprint");
