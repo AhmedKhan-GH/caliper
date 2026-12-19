@@ -212,8 +212,24 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
     SUBCASE("A lost capture fails after one release") {
         REQUIRE(io.MouseDown[0]);
         ImGui::ClearActiveID();
-        feed();
         const std::string failure = "click page:detach: the button did not capture the press";
+        const auto next_event = ui.ctx->InputEventsNextEventId;
+        SUBCASE("Input resumes with the button held") {
+            io.SetAppAcceptingEvents(false);
+            feed();
+            CHECK(driver.error() == failure);
+            CHECK_FALSE(driver.released());
+            draw();
+            feed();
+            CHECK(io.MouseDown[0]);
+            CHECK_FALSE(driver.released());
+            CHECK(ui.ctx->InputEventsNextEventId == next_event);
+            io.SetAppAcceptingEvents(true);
+        }
+        SUBCASE("A release is already queued") { io.AddMouseButtonEvent(0, false); }
+        SUBCASE("ImGui accepts the release immediately") { REQUIRE(io.AppAcceptingEvents); }
+        feed();
+        CHECK(ui.ctx->InputEventsNextEventId == next_event + 1);
         CHECK(driver.error() == failure);
         CHECK_FALSE(driver.released());
         draw();
@@ -224,6 +240,26 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
         CHECK(driver.take_log().empty());
         CHECK(presses == 1);
         CHECK(releases == 1);
+        CHECK(detach_activations == 0);
+    }
+    SUBCASE("Focus loss clears the held button while input is off") {
+        REQUIRE(io.MouseDown[0]);
+        io.SetAppAcceptingEvents(false);
+        feed();
+        const std::string failure = "click page:detach: ImGui rejected the release";
+        CHECK(driver.error() == failure);
+        CHECK_FALSE(driver.released());
+        io.AddFocusEvent(false);
+        draw();
+        REQUIRE_FALSE(io.MouseDown[0]);
+        feed();
+        io.SetAppAcceptingEvents(true);
+        CHECK(driver.released());
+        CHECK(driver.error() == failure);
+        CHECK(driver.take_log().empty());
+        CHECK(presses == 1);
+        CHECK(releases == 0);
+        CHECK(detach_activations == 0);
     }
     SUBCASE("The captured press activates Detach") {
         feed();  // Check capture and queue the release.

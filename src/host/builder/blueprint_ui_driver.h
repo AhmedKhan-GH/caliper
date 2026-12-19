@@ -386,6 +386,12 @@ public:
                 }
                 return;
             }
+            // ImGui drops mouse input while a native dialog suspends events.
+            // Keep the press until input resumes or focus loss clears it.
+            if (io.MouseDown[click_.button] && !io.AppAcceptingEvents) {
+                if (error_.empty()) error_ = "click " + click_.name + ": ImGui rejected the release";
+                return;
+            }
         }
         const ImU32 before_release = g.InputEventsNextEventId;
         for (ImGuiKey k : held_keys_) io.AddKeyEvent(k, false);
@@ -1422,9 +1428,20 @@ private:
             click_.input_end = g.InputEventsNextEventId;
             return;
         }
+        if (error_.empty()) error_ = "click " + click_.name + ": ImGui rejected the " + (down ? "press" : "release");
+        // AddMouseButtonEvent filters duplicates. Drain an existing release
+        // without crediting it to the script or sending a second one.
+        if (!down) {
+            for (const auto& e : g.InputEventsQueue) {
+                if (e.Type == ImGuiInputEventType_MouseButton && e.MouseButton.Button == click_.button &&
+                    !e.MouseButton.Down) {
+                    click_.input_end = e.EventId + 1;
+                    return;
+                }
+            }
+        }
         mouse_down_ = right_down_ = false;
         click_.input_end = 0;
-        if (error_.empty()) error_ = "click " + click_.name + ": ImGui rejected the " + (down ? "press" : "release");
     }
 
     void check_click(BlueprintPage& page, bool down) {
