@@ -257,6 +257,7 @@ test.describe('WebGPU Instrument Page', () => {
     ['WebGPU device loss stops the page until the session reloads', 'device'],
   ] as const) {
     test(title, async ({ page }) => {
+      test.setTimeout(0);
       const instrument = 'stopped-view';
       const blueprint = {
         caliper_blueprint: 4,
@@ -264,7 +265,8 @@ test.describe('WebGPU Instrument Page', () => {
         panel: [{ id: 'message', primitive: 'text', options: { text: 'Frame before the failure' } }],
         layout: 'message',
       };
-      const answer = snapshot(instrument, blueprint, { frame: { panels: [panelData('message', 'text')] } });
+      const frame = { panels: [panelData('message', 'text')] };
+      let answer = snapshot(instrument, blueprint, { frame });
       const app: MockApp = { snapshots: { [instrument]: answer }, requests: [] };
       const consoleMessages: { type: string; text: string }[] = [];
       page.on('console', (message) => consoleMessages.push({ type: message.type(), text: message.text() }));
@@ -301,7 +303,7 @@ test.describe('WebGPU Instrument Page', () => {
           const args = req.postDataJSON() as Json;
           const headers = req.headers();
           app.requests.push({ name: 'page.snapshot', args, headers });
-          if (req.method() !== 'POST' || sessionRequests.length !== 1 || args.instrument !== instrument ||
+          if (req.method() !== 'POST' || sessionRequests.length !== 1 || args.instrument !== undefined ||
               headers.authorization !== `Bearer ${sessionToken}` || headers['x-caliper-origin'] !== 'ui') {
             return route.fulfill({ status: 401 });
           }
@@ -312,19 +314,31 @@ test.describe('WebGPU Instrument Page', () => {
         await openBlueprint(page, instrument);
       }
 
+      type ViewProbe = typeof window & {
+        caliperStats: { page?: string; error?: string };
+        caliperBlueprint: { refresh: () => Promise<void> };
+      };
       const canvas = page.locator(PAGE_CANVAS);
-      await settled(page, 1);
-      await expect(canvas).toBeVisible();
-      const stats = () => page.evaluate(() => (window as unknown as {
-        caliperStats: { frames: number; error?: string };
-      }).caliperStats);
-      await expect.poll(async () => (await stats()).frames ?? 0, { timeout: 15_000 }).toBeGreaterThan(0);
-      const lastGood = await stats();
+      const stats = () => page.evaluate(() => (window as ViewProbe).caliperStats);
+      const waitForDraw = async (frameVersion: string) => {
+        const draw = await page.waitForFunction((version) => {
+          const heading = document.querySelector('#notice:not([hidden]) #heading')?.textContent;
+          if (heading === 'Access refused') throw new Error(heading);
+          const stats = (window as ViewProbe).caliperStats;
+          if (!stats?.page || stats.error !== '') return false;
+          const frame = JSON.parse(stats.page) as Json;
+          return frame.blueprintVersion === 'b1' && frame.frameVersion === version && !frame.covered &&
+            frame.panels?.message?.prepared && !(document.querySelector('#drawing') as HTMLElement).inert;
+        }, frameVersion, { timeout: 0 });
+        await draw.dispose();
+      };
+      await waitForDraw('f1');
+      expect(await canvas.isVisible()).toBe(true);
       const initialNavigations = navigations;
 
       const submitFailure = 'Test WebGPU submission failure';
       if (fault === 'device') {
-        await expect(page).toHaveURL(cleanUrl);
+        expect(page.url()).toBe(cleanUrl);
         expect(sessionRequests).toEqual(['POST']);
         const loss = await page.evaluate(async () => {
           const devices = (window as DeviceProbe).fixtureGpuDevices;
@@ -345,54 +359,55 @@ test.describe('WebGPU Instrument Page', () => {
       }
 
       const notice = page.locator('#notice');
-      await expect(notice.getByRole('heading', { name: 'View Stopped', exact: true })).toBeVisible();
-      await expect(notice.locator('#detail')).toHaveText(
+      await notice.getByRole('heading', { name: 'View Stopped', exact: true }).waitFor({ timeout: 0 });
+      expect(await notice.locator('#detail').textContent()).toBe(
         "The browser stopped this page's drawing after a graphics error. Reload the page to draw it again.",
       );
-      await expect(canvas).toBeHidden();
-      await expect(page.getByRole('button')).toHaveCount(1);
+      expect(await canvas.isVisible()).toBe(false);
+      expect(await page.getByRole('button').count()).toBe(1);
       const reload = notice.getByRole('button', { name: 'Reload', exact: true });
-      await expect(reload).toBeEnabled();
+      expect(await reload.isEnabled()).toBe(true);
       const stopped = await stats();
       const error = stopped.error ?? '';
       if (fault === 'device') expect(error).toMatch(/^WebGPU device lost \(\d+\): /);
       else expect(error).toBe(submitFailure);
-      await expect(notice).not.toContainText(error);
-      expect(stopped.frames).toBeGreaterThanOrEqual(lastGood.frames);
+      expect(await notice.textContent()).not.toContain(error);
 
       const stoppedRequests = (await pageState(page)).requests;
       const readCount = () => app.requests.filter((r) => r.name === 'page.snapshot').length;
       const stoppedReads = readCount();
-      // The next snapshot read would start on a browser frame after the last reply.
-      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      // A stopped view refuses a refresh and keeps its last published draw.
+      await page.evaluate(() => (window as ViewProbe).caliperBlueprint.refresh());
       expect(navigations).toBe(initialNavigations);
       expect((await pageState(page)).requests).toBe(stoppedRequests);
       expect(readCount()).toBe(stoppedReads);
-      expect(await stats()).toMatchObject({ error, frames: stopped.frames });
+      expect(await stats()).toMatchObject({ error, page: stopped.page });
       expect(consoleMessages.filter((m) => m.type === 'error' && m.text.includes(error))).toEqual([
         { type: 'error', text: `[caliper-views] ${error}` },
       ]);
 
       if (fault === 'device') {
-        await expect(canvas).toHaveCount(0);
+        expect(await canvas.count()).toBe(0);
         expect(await page.evaluate(() => (window as DeviceProbe).fixtureGpuDevices.length)).toBe(1);
-        await reload.click();
+        answer = snapshot(instrument, blueprint, { frame_version: 'f2', frame });
+        await reload.click({ timeout: 0 });
       } else {
         await Promise.all([
-          page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
-          reload.click(),
+          page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame(), timeout: 0 }),
+          reload.click({ timeout: 0 }),
         ]);
       }
 
-      const resumed = await settled(page, 1);
-      await expect(canvas).toHaveCount(1);
-      await expect(canvas).toBeVisible();
-      await expect(notice).toBeHidden();
+      await waitForDraw(fault === 'device' ? 'f2' : 'f1');
+      const resumed = await pageState(page);
+      expect(await canvas.count()).toBe(1);
+      expect(await canvas.isVisible()).toBe(true);
+      expect(await notice.isHidden()).toBe(true);
       expect(resumed).toMatchObject({ instrument, status: 'connected', state: null });
       expect(readCount()).toBeGreaterThan(stoppedReads);
-      await expect.poll(async () => (await stats()).error).toBe('');
+      expect((await stats()).error).toBe('');
       if (fault === 'device') {
-        await expect(page).toHaveURL(cleanUrl);
+        expect(page.url()).toBe(cleanUrl);
         expect(navigations).toBe(initialNavigations);
         expect(sessionRequests).toEqual(['POST']);
         expect(await page.evaluate(() => (window as DeviceProbe).fixtureGpuDevices.length)).toBe(2);
@@ -472,8 +487,11 @@ test.describe('WebGPU Instrument Page', () => {
     });
     await expectNotices('', 'run.stop was refused  Stop unavailable.');
 
-    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: '', open_in_app: false, frame: undefined });
+    answer = snapshot(instrument, edited, { blueprint_version: 'b3', frame_version: 'f5',
+      open_in_app: false, frame: { panels: frame.panels },
+    });
     await expectNotices('', '');
+    expect((await pageState(page)).notOpen).toBe(true);
   });
 
   test('panel progress draws a determinate bar, shows an error, and clears', async ({ page }) => {

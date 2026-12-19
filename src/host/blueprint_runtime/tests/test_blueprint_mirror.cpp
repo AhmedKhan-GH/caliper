@@ -364,6 +364,7 @@ TEST_CASE("mirror: the saved copy drops app values even when it uses the same bl
     saved.blueprint_version = m.blueprint_version();
     saved.frame_version = "saved";
     saved.frame.emplace();
+    saved.frame->panels = snapshot(kInstrument, 50).frame->panels;
     REQUIRE(m.apply(std::move(saved)).why.empty());
     CHECK(m.values().value(state_ref("digit")) == 0);
     CHECK(m.values().value(state_ref("mode")) == "a");
@@ -428,4 +429,87 @@ TEST_CASE("mirror: the app's runtime keeps the refusals behind its notices, whic
     CHECK(rt.command_refusals().count("p") == 1);
     rt.note_command_result("p", "run.eval", cb::CommandResult::success("", json::object()), gen);
     CHECK(rt.command_refusals().empty());
+}
+
+TEST_CASE("mirror: a same-run tab keeps the hold and a different workspace clears it after a complete frame") {
+    BlueprintMirror m;
+    auto first = snapshot(kInstrument, 50);
+    first.frame->workspace_generation = "workspace-a";
+    REQUIRE(m.apply(std::move(first)).frame);
+    auto wanted = m.history().cursor();
+    wanted.live = false;
+    wanted.step = 20;
+    CHECK(m.history().set_cursor(wanted).step == 20);
+
+    auto tab = snapshot(kInstrument, 60);
+    tab.instrument = "second-tab";
+    tab.blueprint_text.reset();
+    tab.frame->workspace_generation = "workspace-a";
+    tab.frame->cursor.first = 30;
+    tab.frame->kept_steps = {30, 40, 60};
+    tab.frame->page_step = 30;
+    auto cold_tab = tab;
+    cold_tab.frame_version = "cold";
+    cold_tab.frame->cursor.first = cold_tab.frame->cursor.latest;
+    cold_tab.frame->kept_steps.clear();
+    cold_tab.frame->page_step = 20;
+    REQUIRE(m.apply(cold_tab).frame);
+    CHECK(m.page_step() == 20);
+    CHECK(m.history().frame_cursor().step == 20);
+
+    const auto applied_tab = m.apply(tab);
+    CHECK(applied_tab.frame);
+    CHECK_FALSE(applied_tab.scope);
+    CHECK(m.page_step() == 30);
+    CHECK(m.history().frame_cursor().step == 30);
+
+    REQUIRE(m.values().set_state("digit", 7, "p", cb::CommandOrigin::ui, nullptr).ok());
+    auto next = snapshot(kInstrument, 70);
+    next.instrument = tab.instrument;
+    next.frame->workspace_generation = "workspace-b";
+    next.frame->page_step = 30;
+    next.frame->progress = nullptr;
+    const auto needs_retake = m.apply(next);
+    CHECK(needs_retake.pending);
+    CHECK(needs_retake.drop_override);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.page_step() == 30);
+
+    next.frame->page_step.reset();
+    auto partial = next;
+    partial.frame->panels.clear();
+    CHECK(m.apply(std::move(partial)).pending);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.values().value(state_ref("digit")) == 7);
+
+    auto source_wait = next;
+    auto panel = std::make_shared<cb::PanelData>(*next.frame->panels.front());
+    panel->sources = {{"m.loss", "y", caliper::SourceState::pending}};
+    source_wait.frame->panels = {panel};
+    CHECK(m.apply(source_wait).pending);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.values().value(state_ref("digit")) == 7);
+    const auto explicit_unavailable = [&] {
+        auto unavailable = source_wait;
+        auto record = std::make_shared<cb::PanelData>(*panel);
+        record->sources.front().state = caliper::SourceState::unavailable;
+        unavailable.frame->panels = {record};
+        return unavailable;
+    }();
+    CHECK(m.apply(explicit_unavailable, true).stage_workspace);
+    auto terminal = source_wait;
+    terminal.frame->load_state = "failed";
+    CHECK(m.apply(terminal, true).stage_workspace);
+    CHECK(m.apply(next, true).stage_workspace);
+    CHECK(m.values().value(state_ref("digit")) == 7);
+
+    const auto applied_workspace = m.apply(std::move(next));
+    CHECK(applied_workspace.frame);
+    CHECK(applied_workspace.scope);
+    CHECK(m.instrument() == tab.instrument);
+    CHECK(m.history().run() == tab.frame->run);
+    CHECK(m.workspace_generation() == "workspace-b");
+    CHECK_FALSE(m.page_step());
+    CHECK(m.values().value(state_ref("digit")) == 4);
+    CHECK(m.run().progress_state().is_null());
 }

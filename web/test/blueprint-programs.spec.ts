@@ -555,6 +555,113 @@ function probeReply(instrument: string, blueprint: Json, states: Json, history: 
   }), args);
 }
 
+test('a finished workspace with a busy panel keeps the accepted programs until its instrument draws', async ({ page }) => {
+  test.setTimeout(0);
+  const makeBlueprint = (program: string) => {
+    const blueprint: Json = {
+      caliper_blueprint: 4,
+      instrument: { title: 'Workspace Display' },
+      source: [{ id: 'probe_data', catalog: 'live:probe' }],
+      panel: [{ id: 'view', primitive: 'scene' }, { id: 'details', primitive: 'text', options: { text: 'Details' } }],
+    };
+    attachDrawProbe(blueprint, 'view', { gain: 1, invert: 0 });
+    blueprint.program[0].id = program;
+    return blueprint;
+  };
+  const first = makeBlueprint('probe');
+  const second = makeBlueprint('replacement_probe');
+  const reply = (workspace: string, version: string, busy: boolean, args: Json) => {
+    const original = workspace === 'a';
+    const history = { version, run: 'same-run', step: 10, live: true, resources: [swatchResource(10, [1, 0, 0, 1])] };
+    const answer = probeReply(INSTRUMENT_ID, original ? first : second, {}, history, {});
+    answer.result.blueprint_version = workspace;
+    const frame = answer.result.frame;
+    frame.workspace_generation = workspace;
+    frame.load = { state: 'finished', shaders: busy ? [0, 1] : null };
+    if (!original) frame.resources[0].key = 'replacement_probe/swatch';
+    if (busy) frame.panels[1] = panelData('details', 'text', [], {
+      generation: 2, error: { code: 'resolve.busy', message: 'A loader is running.', where: 'worker' },
+    });
+    else if (!original) frame.panels[1].generation = 3;
+    return unchangedParts(answer, args);
+  };
+  let answer = (args: Json) => reply('a', 'accepted', false, args);
+  await mockApp(page, { session: true, snapshots: { '': (args) => answer(args) }, requests: [] });
+  await openBlueprint(page, INSTRUMENT_ID);
+  const active = async (version: string) => {
+    await page.waitForFunction((wanted) => {
+      const app = (window as any).caliperBlueprint?.debugState();
+      return app?.page.frameVersion === `${wanted}:follow` && !app.page.covered &&
+        app.page.programs.some((program: Json) => program.draw?.state === 'running') &&
+        !(document.querySelector('#drawing') as HTMLElement).inert;
+    }, version, { timeout: 0 });
+  };
+  await active('accepted');
+  await page.evaluate(() => (window as any).caliperBlueprint.setLayoutLocked(true));
+  const canvas = await page.locator('#canvas').elementHandle();
+
+  // Observe a canvas submission after the busy replacement reaches the renderer.
+  const watchStagedDraw = () => page.evaluate(() => {
+    const browser = window as any;
+    delete browser.stagedDraw;
+    const acquire = GPUCanvasContext.prototype.getCurrentTexture;
+    const submit = GPUQueue.prototype.submit;
+    let staged = false;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      const texture = acquire.call(this);
+      staged = this.canvas === document.querySelector('#canvas') && browser.caliperBlueprint.debugState().page.replacing;
+      return texture;
+    };
+    GPUQueue.prototype.submit = function (commands) {
+      submit.call(this, commands);
+      if (!staged) return;
+      staged = false;
+      GPUCanvasContext.prototype.getCurrentTexture = acquire;
+      GPUQueue.prototype.submit = submit;
+      queueMicrotask(() => { browser.stagedDraw = browser.caliperBlueprint.debugState(); });
+    };
+  });
+  const staged = async () => {
+    const observed = await page.waitForFunction(() => (window as any).stagedDraw, null, { timeout: 0 });
+    const state = await observed.jsonValue();
+    await observed.dispose();
+    expect(state.page.workspaceGeneration).toBe('a');
+    expect(state.page.covered).toBe(true);
+    expect(state.page.terminalCover).toBe(false);
+    expect(state.layoutLocked).toBe(true);
+    expect(state.page.programs.map((program: Json) => program.id)).toEqual(['probe']);
+  };
+  const stageBusyWorkspace = async () => {
+    // Keep the accepted page covered before the complete replacement arrives.
+    // Its first submission can then exercise the runtime's busy panel cover.
+    answer = (args) => {
+      const pending = reply('b', 'incomplete', false, args);
+      pending.result.frame.panels.pop();
+      return pending;
+    };
+    await page.waitForFunction(() => (window as any).caliperBlueprint.debugState().page.covered, null, { timeout: 0 });
+    await watchStagedDraw();
+    answer = (args) => reply('b', 'busy', true, args);
+    await staged();
+  };
+
+  await stageBusyWorkspace();
+  answer = (args) => reply('a', 'accepted', false, args);
+  await active('accepted');
+  const recovered = await facts(page, true);
+  expect(recovered.layoutLocked).toBe(true);
+  expect(recovered.programs.map((program: Json) => [program.id, program.draw.resource_step])).toEqual([['probe', 10]]);
+
+  await stageBusyWorkspace();
+  answer = (args) => reply('b', 'ready', false, args);
+  await active('ready');
+  const ready = await facts(page, true);
+  expect(ready.workspaceGeneration).toBe('b');
+  expect(ready.layoutLocked).toBe(false);
+  expect(ready.programs.map((program: Json) => program.id)).toEqual(['replacement_probe']);
+  expect(await canvas?.evaluate((element) => element === document.querySelector('#canvas'))).toBe(true);
+});
+
 async function sampleSceneRgb(
   page: Page, panel: string, fracX: number, fracY: number, scene?: string, requireProgram = true,
 ): Promise<[number, number, number]> {

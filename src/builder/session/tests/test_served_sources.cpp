@@ -15,6 +15,7 @@
 
 #include "helpers.h"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -97,11 +98,13 @@ public:
     ServedRequest last_request;
 };
 
-std::vector<float> packed_evaluation(char request, std::int64_t step, float ink, float activation) {
+std::vector<float> packed_evaluation(char request, std::int64_t step, float ink, float activation, char parent = '\0') {
     const json views = json::array({{"input", {1, 2}}, {"conv1.act", {1, 2}}});
-    const std::string header = json{
+    json metadata{
         {"format", "instrument_eval/1"}, {"id", std::string(32, request)}, {"step", step},
-        {"views", views}, {"single", true}}.dump();
+        {"views", views}, {"single", true}};
+    if (parent) metadata["parent"] = std::string(32, parent);
+    const std::string header = metadata.dump();
     std::vector<float> packed{static_cast<float>(header.size())};
     for (unsigned char byte : header) packed.push_back(static_cast<float>(byte));
     packed.insert(packed.end(), {ink, ink, activation, activation});
@@ -814,4 +817,117 @@ bind = { ink = "input", activation = "activation" }
             CHECK(data.at("tensors").at(source.at("slot").get<std::string>()).at("shape") == json{1, 2});
         }
     }
+}
+
+TEST_CASE("page.snapshot reads each instrument's owned evaluations and refreshes a held reply") {
+    SessionOptions options;
+    options.scope_instrument_evaluations = true;
+    auto s = open_session(fresh_dir("owned-page-snapshot") + "/workspace", options);
+    auto live = std::make_shared<FakeSource>();
+    REQUIRE(s->data_sources().set(CatalogKind::live, live));
+    const auto save = [&](const char* id) {
+        ok(*s, "blueprint.new");
+        ok(*s, "blueprint.set_text", {{"text", R"(
+caliper_blueprint = 4
+[instrument]
+title = "Owned Page"
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "ink"
+primitive = "ui"
+bind = { ink = "input" }
+[[panel]]
+id = "layer"
+primitive = "ui"
+bind = { activation = "activation" }
+)"}});
+        ok(*s, "instrument.save", {{"id", id}});
+        const auto open = s->open_blueprint();
+        REQUIRE(open);
+        return open->blueprint.find_source("input")->evaluation_catalog;
+    };
+    const std::string stroke = save("stroke_evidence");
+    const std::string morph = save("morph");
+    REQUIRE_FALSE(stroke.empty());
+    REQUIRE_FALSE(morph.empty());
+    REQUIRE(stroke != morph);
+
+    const auto publish = [&](const std::string& catalog, char request, float ink, float activation) {
+        const auto packed = packed_evaluation(request, 4, ink, activation, 'a');
+        live->put_tensor(catalog, {1, static_cast<std::int64_t>(packed.size())}, packed);
+        s->history().append_view(catalog, 4, live->read(catalog, {}).tensor);
+    };
+    const auto snapshot = [&](const json& args) {
+        auto decoded = page_snapshot_from_json(ok(*s, "page.snapshot", args, CommandOrigin::viewer));
+        REQUIRE_MESSAGE(decoded.ok(), decoded.why);
+        return std::move(decoded.snapshot);
+    };
+    const auto check_reply = [](const PageSnapshot& view, char request, float ink, float activation) {
+        REQUIRE(view.frame);
+        REQUIRE(view.frame->panels.size() == 2);
+        const std::array<float, 2> expected{ink, activation};
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto& panel = *view.frame->panels[i];
+            REQUIRE_MESSAGE(panel.error.ok(), panel.error.message);
+            REQUIRE(panel.slots.size() == 1);
+            REQUIRE(panel.sources.size() == 1);
+            CHECK(panel.slots.front().evaluation_id == std::string(32, request));
+            CHECK(panel.slots.front().parent_evaluation == std::string(32, 'a'));
+            CHECK(panel.sources.front().evaluation_id == std::string(32, request));
+            CHECK(panel.sources.front().parent_evaluation == std::string(32, 'a'));
+            CHECK(panel.slots.front().tensor.element(0) == expected[i]);
+        }
+    };
+
+    live->put_tensor("live:eval.single.input", {1, 2}, {99, 99});
+    publish(morph, 'b', 1, 2);
+    const auto first = snapshot({{"instrument", "morph"}});
+    CHECK(first.open_in_app);
+    check_reply(first, 'b', 1, 2);
+
+    const auto saved = snapshot({{"instrument", "stroke_evidence"}});
+    CHECK_FALSE(saved.open_in_app);
+    REQUIRE(saved.frame);
+    REQUIRE(saved.frame->panels.size() == 2);
+    for (const auto& panel : saved.frame->panels) CHECK(panel->slots.empty());
+
+    ok(*s, "instrument.open", {{"id", "stroke_evidence"}});
+    const auto cold = snapshot({{"known_blueprint", first.blueprint_version}, {"known_frame", first.frame_version}});
+    CHECK(cold.open_in_app);
+    CHECK(cold.instrument == "stroke_evidence");
+    REQUIRE(cold.frame);
+    REQUIRE(cold.frame->panels.size() == 2);
+    for (const auto& panel : cold.frame->panels) CHECK(panel->slots.empty());
+
+    publish(stroke, 'c', 3, 4);
+    const auto held = snapshot({{"cursor_step", 0}});
+    check_reply(held, 'c', 3, 4);
+    CHECK(held.frame->page_step == 4);
+    CHECK(held.frame->cursor.live);
+    const auto same = snapshot({{"cursor_step", 4}, {"known_frame", held.frame_version}});
+    CHECK(same.frame_version == held.frame_version);
+    CHECK_FALSE(same.frame);
+
+    const auto generation = live->generation(stroke);
+    const auto packed = packed_evaluation('d', 4, 5, 6, 'a');
+    std::vector<std::uint8_t> bytes(packed.size() * sizeof(float));
+    std::memcpy(bytes.data(), packed.data(), bytes.size());
+    const auto retained = TensorData::from_bytes(DType::f32, {1, static_cast<std::int64_t>(packed.size())},
+                                                std::move(bytes));
+    REQUIRE(retained.error.ok());
+    s->history().append_view(stroke, 4, retained.tensor);
+    REQUIRE(live->generation(stroke) == generation);
+    const auto replacement = snapshot({{"cursor_step", 4}, {"known_frame", held.frame_version}});
+    CHECK(replacement.frame_version != held.frame_version);
+    check_reply(replacement, 'd', 5, 6);
+    const auto other = snapshot({{"instrument", "morph"}});
+    CHECK_FALSE(other.open_in_app);
+    check_reply(other, 'b', 1, 2);
 }
