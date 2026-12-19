@@ -152,7 +152,7 @@ Every `FetchContent` download is an archive with a hash. To share the archives b
 
 On macOS, the wheel includes `_native`, `_live`, `_netio`, `_producer`, and `caliper/bin/caliper-viewer`. Each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
 
-The Linux wheel includes `_netio` for network streams, `_live` for local sessions, and `_producer` for headless GPU programs. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
+The Linux wheel includes `_netio` for network streams, `_live` for local sessions, and `_producer` for headless GPU programs. It sets `CALIPER_WITH_LINUX_PORTALS=OFF` to remove the GIO development dependency. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
 
 Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on `caliper.serve()` or `src/host/net/`. The script configures `python/netio/CMakeLists.txt`, compiles `python/src/_netio.cpp` and `caliper_net` in seconds without DuckDB, and copies `_netio` into `python/caliper/` and any installed package. Pass `--asan` for an AddressSanitizer debug build.
 
@@ -175,11 +175,11 @@ When you need `_producer` beside a full `release` build, configure a second pers
 
 ## Linux Training Build
 
-On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. On Linux, CMake uses an archive rescan group for DuckDB when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses.
+On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. On Linux, CMake uses an archive rescan group for DuckDB when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses. The Caliper App build needs `libglib2.0-dev` for the GIO headers.
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build git pkg-config \
-  python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev \
+  python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev libglib2.0-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
   libwayland-dev wayland-protocols libxkbcommon-dev
 ```

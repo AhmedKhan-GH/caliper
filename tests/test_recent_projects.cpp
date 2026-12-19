@@ -10,6 +10,8 @@
 #include "pages/recent_projects.h"
 #include "ui/sternbild_theme.h"
 
+#include <ImGuiFileDialog.h>
+
 #include <atomic>
 #include <cmath>
 #include <filesystem>
@@ -598,7 +600,7 @@ TEST_CASE("landing screen: Open Project asks the platform's folder chooser, and 
     ui.frame(draw);
     REQUIRE(chooser.requests.size() == 1);
     CHECK(chooser.requests[0].prompt == "Open");
-    CHECK_FALSE(f.rect("folder-dialog", r));   // never the in-app dialog with a chooser
+    CHECK_FALSE(f.rect("folder-dialog", r));
     // A second Open Project while the chooser is up asks nothing more.
     REQUIRE(f.rect("button:open-project", r));
     ui.click_center(r, draw);
@@ -607,6 +609,7 @@ TEST_CASE("landing screen: Open Project asks the platform's folder chooser, and 
     chooser.answer("");
     ui.frame(draw);
     ui.frame(draw);
+    CHECK_FALSE(f.rect("folder-dialog", r));
     CHECK(f.opened.empty());
     // The next request's folder opens.
     REQUIRE(f.rect("button:open-project", r));
@@ -639,6 +642,10 @@ TEST_CASE("landing screen: New Project's Browse asks the folder chooser for the 
     // The driver's answer, as a hidden app's: the held request takes it.
     REQUIRE(f.landing.choose_folder(f.t.path.string()));
     ui.frame(draw);
+    REQUIRE(chooser.requests[0].unavailable);
+    chooser.requests[0].unavailable();
+    ui.frame(draw);
+    CHECK_FALSE(f.rect("folder-dialog", r));
     REQUIRE(f.rect("new-project:name", r));
     ui.click_center(r, draw);
     ui.type("Gamma", draw);
@@ -647,6 +654,71 @@ TEST_CASE("landing screen: New Project's Browse asks the folder chooser for the 
     REQUIRE(f.created.size() == 1);
     CHECK(f.created[0] == std::make_pair(std::string("Gamma"), f.t.path.string()));
     CHECK(f.opened.empty());   // the location is not a project to open
+}
+
+TEST_CASE("Landing Screen Folder Chooser Fallback") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    FakeChooser chooser;
+    f.ctx.choose_folder = chooser.chooser();
+    auto draw = [&] { f.draw(); };
+    ui.frame(draw);   // measure the Projects buttons
+    ui.frame(draw);   // place the buttons with the measured width
+    float r[4] = {};
+
+    auto choose_fallback = [&](const char* key, const std::string& start) {
+        REQUIRE(chooser.requests.size() == 1);
+        CHECK(chooser.requests[0].start == start);
+        REQUIRE(chooser.requests[0].unavailable);
+        const auto* parent_modal = ImGui::GetTopMostPopupModal();
+        auto* dialog = ImGuiFileDialog::Instance();
+        chooser.requests[0].unavailable();
+        CHECK_FALSE(dialog->isOpened(key));
+        ui.frame(draw);
+        REQUIRE(f.rect("folder-dialog", r));
+        REQUIRE(dialog->isOpened(key));
+        const auto* folder_modal = ImGui::GetTopMostPopupModal();
+        REQUIRE(folder_modal != nullptr);
+        REQUIRE(folder_modal != parent_modal);
+        std::error_code ec;
+        CHECK(fs::equivalent(dialog->getCurrentPath(), start, ec));
+
+        REQUIRE(f.landing.choose_folder(f.t.str("beta")));
+        ui.frame(draw);
+        CHECK_FALSE(dialog->isOpened(key));
+        REQUIRE_MESSAGE(ImGui::GetTopMostPopupModal() == parent_modal,
+                        "The folder chooser popup must close after folder selection.");
+    };
+
+    SUBCASE("Open Project") {
+        REQUIRE(f.rect("button:open-project", r));
+        ui.click_center(r, draw);
+        ui.frame(draw);   // submit the Open Project request after the button click
+        choose_fallback("open_project", f.t.path.string());
+        CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    }
+    SUBCASE("New Project Location") {
+        REQUIRE(f.rect("button:new-project", r));
+        ui.click_center(r, draw);
+        ui.frame(draw);   // place the New Project popup after ImGui measures it
+        REQUIRE(f.rect("new-project:location", r));
+        ui.click_center(r, draw);
+        const std::string start = f.t.str("alpha");
+        ui.type(start.c_str(), draw);
+        REQUIRE(f.rect("new-project:browse", r));
+        ui.click_center(r, draw);
+        choose_fallback("location", start);
+
+        REQUIRE(f.rect("new-project:name", r));
+        ui.click_center(r, draw);
+        ui.type("Gamma", draw);
+        REQUIRE(f.rect("new-project:create", r));
+        ui.click_center(r, draw);
+        REQUIRE(f.created.size() == 1);
+        CHECK(f.created.front().first == "Gamma");
+        CHECK(f.created.front().second == f.t.str("beta"));
+        CHECK(f.opened.empty());
+    }
 }
 
 TEST_CASE("landing screen: without a native chooser Open Project opens the in-app folder dialog, and its folder goes to the app") {
