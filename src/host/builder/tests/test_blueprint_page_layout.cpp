@@ -121,6 +121,7 @@ struct PageSession {
     std::ostringstream err;
     AppSession app;
     BlueprintPage page;
+    std::function<void()> during_worker;
 
     explicit PageSession(const std::filesystem::path& ws) {
         AppSession::Options opts;
@@ -129,7 +130,8 @@ struct PageSession {
         opts.from = "--workspace";
         AppSession::Hooks hooks;
         hooks.err = &err;
-        hooks.run_job = [](const std::string&, std::function<void()> work) {
+        hooks.run_job = [this](const std::string&, std::function<void()> work) {
+            if (during_worker && app.worker_busy()) during_worker();
             work();
             return std::string();
         };
@@ -219,6 +221,64 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
     CHECK(releases == 1);
     CHECK(home_activations == 0);
     CHECK(detach_activations == 1);
+}
+
+TEST_CASE("click driver: Home requires a current draw and an idle worker only before the press") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-home";
+    std::filesystem::create_directories(ws);
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    BlueprintUiDriver driver("click page:home", "");
+    driver.set_page("blueprint");
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+    bool home = false;
+    const auto draw = [&] { ui.frame([&] { home = page.draw(app, "headless", nullptr).home; }); };
+    feed();
+    CHECK(driver.released());
+    draw();
+    float rect[4];
+    REQUIRE(page.item_rect("page:home", rect));
+
+    SUBCASE("The instrument has no Home rectangle yet") {
+        driver.set_page("instrument");
+        feed();
+        CHECK(driver.released());
+        CHECK_FALSE(driver.done());
+    }
+    SUBCASE("A scan blocks the press but not the release") {
+        int scans = 0;
+        fixture.during_worker = [&] {
+            ++scans;
+            feed();
+        };
+        const auto scan = [&] {
+            caliper_builder::CommandInvocation list;
+            list.name = "instrument.list";
+            auto result = app.session()->queue().submit(std::move(list));
+            app.frame();
+            REQUIRE(result.get().ok);
+        };
+        scan();
+        REQUIRE(scans == 1);
+        CHECK(driver.released());
+        draw();
+        CHECK_FALSE(ImGui::GetIO().MouseClicked[0]);
+        feed();
+        draw();
+        CHECK(ImGui::GetIO().MouseClicked[0]);
+        scan();
+        REQUIRE(scans == 2);
+        draw();
+        CHECK(ImGui::GetIO().MouseReleased[0]);
+        CHECK(home);
+        CHECK(driver.done());
+        CHECK(driver.error().empty());
+    }
 }
 
 TEST_CASE("blueprint page layout: every combination of Build, Text and Chat at two sizes") {
