@@ -7,6 +7,7 @@
 #include "builder/app_session.h"
 #include "builder/blueprint_page.h"
 #include "builder/blueprint_page_layout.h"
+#include "builder/blueprint_ui_driver.h"
 #include "builder/builder_pane.h"
 #include "builder/chat_pane.h"
 #include "builder/save_prompt.h"
@@ -31,6 +32,11 @@
 
 // BlueprintPage::draw_bars() writes the host status bar via draw_host_status_items() (normally in landing_screen.cpp).
 void draw_host_status_items(const char*) {}
+
+// The headless target does not draw Landing. The Live script uses its page items.
+bool caliper_host::LandingScreen::item_rect(const std::string&, float[4]) const {
+    return false;
+}
 
 using namespace caliper_host;
 
@@ -158,6 +164,62 @@ void write_instrument(const std::filesystem::path& ws, const std::string& id, co
 }
 
 }  // namespace
+
+TEST_CASE("live click driver: Detach uses the verified position for the press") {
+    HeadlessPageUi ui;
+    BlueprintPage page;
+    AppSession app;
+    BlueprintUiDriver driver("click page:detach", "");
+    driver.set_page("live");
+
+    ImVec2 home;
+    bool detach_hovered = false;
+    int presses = 0, releases = 0;
+    int home_activations = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            REQUIRE(sternbild::page_bar_begin());
+            if (sternbild::key_button("", "Home")) ++home_activations;
+            home = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:home");
+            if (sternbild::key_button("", "Detach")) ++detach_activations;
+            detach_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+            driver.remember_page_item("page:detach");
+            ImGui::EndMainMenuBar();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+
+    draw();
+    feed();  // Queue the move to Detach.
+    draw();
+    REQUIRE(detach_hovered);
+
+    // Queue another move after the hover draw and before the driver's press.
+    const ImU32 move_id = ui.ctx->InputEventsNextEventId;
+    io.AddMousePosEvent(home.x, home.y);
+    REQUIRE(ui.ctx->InputEventsNextEventId != move_id);
+    feed();
+    draw();
+    feed();  // Check capture and queue the release.
+    REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+    draw();
+    feed();  // Check activation.
+
+    REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+    CHECK(driver.done());
+    CHECK(driver.take_log() == std::vector<std::string>{"clicked page:detach"});
+    CHECK(presses == 1);
+    CHECK(releases == 1);
+    CHECK(home_activations == 0);
+    CHECK(detach_activations == 1);
+}
 
 TEST_CASE("blueprint page layout: every combination of Build, Text and Chat at two sizes") {
     for (const auto& size : {std::pair<float, float>{2560, 1440}, {1440, 900}}) {

@@ -1381,6 +1381,8 @@ private:
             return next("clicked " + name);
         }
         const bool down = click.event == LiveClick::Press;
+        // A queued move can replace the position from the hover frame.
+        if (down) g.IO.AddMousePosEvent(click.point.x, click.point.y);
         const ImU32 before = g.InputEventsNextEventId;
         g.IO.AddMouseButtonEvent(0, down);
         click.input_end = g.InputEventsNextEventId;
