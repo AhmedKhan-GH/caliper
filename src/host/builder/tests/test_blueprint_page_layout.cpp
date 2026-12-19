@@ -34,7 +34,7 @@
 void draw_host_status_items(const char*) {}
 
 // The headless target does not draw Landing. The Live script uses its page items.
-bool caliper_host::LandingScreen::item_rect(const std::string&, float[4]) const {
+bool LandingScreen::item_rect(const std::string&, float[4]) const {
     return false;
 }
 
@@ -121,7 +121,7 @@ struct PageSession {
     std::ostringstream err;
     AppSession app;
     BlueprintPage page;
-    std::function<void()> during_worker;
+    std::function<void()> during_scan;
 
     explicit PageSession(const std::filesystem::path& ws) {
         AppSession::Options opts;
@@ -130,8 +130,8 @@ struct PageSession {
         opts.from = "--workspace";
         AppSession::Hooks hooks;
         hooks.err = &err;
-        hooks.run_job = [this](const std::string&, std::function<void()> work) {
-            if (during_worker && app.worker_busy()) during_worker();
+        hooks.run_job = [this](const std::string& label, std::function<void()> work) {
+            if (during_scan && label == "instrument.list" && app.worker_busy()) during_scan();
             work();
             return std::string();
         };
@@ -252,15 +252,17 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
     }
     SUBCASE("A scan blocks the press but not the release") {
         int scans = 0;
-        fixture.during_worker = [&] {
+        fixture.during_scan = [&] {
             ++scans;
             feed();
         };
         const auto scan = [&] {
             caliper_builder::CommandInvocation list;
             list.name = "instrument.list";
-            auto result = app.session()->queue().submit(std::move(list));
-            app.frame();
+            auto& queue = app.session()->queue();
+            auto result = queue.submit(std::move(list));
+            // The page can have other work ahead of this scan.
+            while (queue.peek()) app.frame();
             REQUIRE(result.get().ok);
         };
         scan();
