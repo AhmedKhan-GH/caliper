@@ -209,18 +209,36 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
     REQUIRE(ui.ctx->InputEventsNextEventId != move_id);
     feed();
     draw();
-    feed();  // Check capture and queue the release.
-    REQUIRE_MESSAGE(driver.error().empty(), driver.error());
-    draw();
-    feed();  // Check activation.
+    SUBCASE("A lost capture fails after one release") {
+        REQUIRE(io.MouseDown[0]);
+        ImGui::ClearActiveID();
+        feed();
+        const std::string failure = "click page:detach: the button did not capture the press";
+        CHECK(driver.error() == failure);
+        CHECK_FALSE(driver.released());
+        draw();
+        feed();
+        CHECK(driver.released());
+        CHECK_FALSE(io.MouseDown[0]);
+        CHECK(driver.error() == failure);
+        CHECK(driver.take_log().empty());
+        CHECK(presses == 1);
+        CHECK(releases == 1);
+    }
+    SUBCASE("The captured press activates Detach") {
+        feed();  // Check capture and queue the release.
+        REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+        draw();
+        feed();  // Check activation.
 
-    REQUIRE_MESSAGE(driver.error().empty(), driver.error());
-    CHECK(driver.done());
-    CHECK(driver.take_log() == std::vector<std::string>{"clicked page:detach"});
-    CHECK(presses == 1);
-    CHECK(releases == 1);
-    CHECK(home_activations == 0);
-    CHECK(detach_activations == 1);
+        REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+        CHECK(driver.done());
+        CHECK(driver.take_log() == std::vector<std::string>{"clicked page:detach"});
+        CHECK(presses == 1);
+        CHECK(releases == 1);
+        CHECK(home_activations == 0);
+        CHECK(detach_activations == 1);
+    }
 }
 
 TEST_CASE("click driver: Home requires a current draw and an idle worker only before the press") {
@@ -250,7 +268,19 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
         CHECK(driver.released());
         CHECK_FALSE(driver.done());
     }
+    SUBCASE("ImGui rejects the press") {
+        feed();
+        draw();
+        ImGui::GetIO().SetAppAcceptingEvents(false);
+        feed();
+        ImGui::GetIO().SetAppAcceptingEvents(true);
+        CHECK(driver.error() == "click page:home: ImGui rejected the press");
+        CHECK(driver.take_log().empty());
+        CHECK(driver.released());
+    }
     SUBCASE("A scan blocks the press but not the release") {
+        driver = BlueprintUiDriver("worker busy;click page:home", "");
+        driver.set_page("blueprint");
         int scans = 0;
         fixture.during_scan = [&] {
             ++scans;
@@ -265,22 +295,69 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
             while (queue.peek()) app.frame();
             REQUIRE(result.get().ok);
         };
-        scan();
+        scan();  // Satisfy "worker busy". Home still needs idle.
         REQUIRE(scans == 1);
+        draw();
+        scan();
         CHECK(driver.released());
         draw();
         CHECK_FALSE(ImGui::GetIO().MouseClicked[0]);
+        feed();  // Move.
+        draw();
+        scan();  // The worker became busy after hover.
+        draw();
+        CHECK_FALSE(ImGui::GetIO().MouseClicked[0]);
+        REQUIRE(driver.take_log() == std::vector<std::string>{"the worker is busy", "waiting for an idle worker"});
         feed();
         draw();
         CHECK(ImGui::GetIO().MouseClicked[0]);
-        scan();
-        REQUIRE(scans == 2);
+        CHECK_FALSE(driver.done());
+        CHECK(driver.take_log().empty());
+        scan();  // Release during work.
+        REQUIRE(scans == 4);
         draw();
         CHECK(ImGui::GetIO().MouseReleased[0]);
         CHECK(home);
+        CHECK_FALSE(driver.done());
+        CHECK(driver.take_log().empty());
+        feed();  // Verify the release before the driver retires.
         CHECK(driver.done());
+        CHECK(driver.released());
         CHECK(driver.error().empty());
+        CHECK(driver.take_log() == std::vector<std::string>{"clicked page:home"});
     }
+}
+
+TEST_CASE("click driver: a visible disabled tab cannot receive a click") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-tab";
+    write_instrument(ws, "board", "Board");
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    InstrumentLoader loader({}, (ws / "data").string());
+    loader.set_workspace(fixture.app.workspace());
+    loader.scan((ws / "instruments").string());
+    SavePrompt prompt;
+    prompt.instruments.set_catalog(loader, nullptr);
+    fixture.open("board");
+    REQUIRE(prompt.ask("close", [] {}));
+    BlueprintUiDriver driver("click tab:board", "");
+    driver.set_save_prompt(&prompt);
+    driver.set_page("blueprint");
+    const auto draw = [&] {
+        driver.clear_page_items();
+        ui.frame([&] { fixture.page.draw(fixture.app, "headless", nullptr, false, &prompt); });
+    };
+    draw();
+    fixture.app.session()->queue().drain();
+    draw();
+    float rect[4];
+    REQUIRE(fixture.page.item_rect("tab:board", rect));
+    driver.feed(fixture.page, fixture.app);
+    draw();
+    driver.feed(fixture.page, fixture.app);
+    CHECK_FALSE(driver.error().empty());
+    CHECK(driver.released());
+    CHECK(driver.take_log().empty());
 }
 
 TEST_CASE("click driver: Graph omits the previous canvas targets") {
