@@ -933,7 +933,9 @@ public:
                         page_run_again_.reset();
                     }
                 }
-                s->set_page_run_transition(page_run_again_ || !pending_demo_run_.empty()
+                // Opening an instrument can reuse the attached run or start no child.
+                // Only a run transition supersedes the snapshot's run state.
+                s->set_page_run_transition(page_run_again_
                     ? Transition::starting : page_run_again_failed_ ? Transition::failed
                     : starting_demo ? Transition::starting : Transition::none);
             }
@@ -2504,10 +2506,8 @@ private:
 
     void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true,
                              bool mnist_script = false) {
-        demo_without_run_ = false;   // the person's Launch starts the run
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
-        demo_launch_by_person_ = by_person;
         for (const auto& item : build_landing_demos()) {
             if (item.demo.id != demo_id) continue;
             if (!item.demo.launchable || !item.missing_features.empty()) {
@@ -2518,7 +2518,9 @@ private:
             if (item.checking || !item.installing_feature.empty() || item.demo.status == "Installing") return;
         }
         mnist_script = mnist_script && demo->id == "mnist" && demo->demo_dir.empty();
-        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, [this, demo_id, instrument, mnist_script] {
+        caliper_host::request_demo_workspace(save_prompt_, workspace_dir_, *demo, [this, demo_id, instrument, by_person, mnist_script] {
+            demo_without_run_ = false;
+            demo_launch_by_person_ = by_person;
             pending_demo_launch_id_ = demo_id;
             pending_demo_instrument_ = instrument;
             pending_mnist_script_launch_ = mnist_script;

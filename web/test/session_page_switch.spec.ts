@@ -32,20 +32,29 @@ test.describe('Browser Display Transitions', () => {
   test.describe.configure({ timeout: 0 });
 
   test('the app session covers an incomplete tab and a same-name workspace replacement', async ({ page }, info) => {
-    let answer = frame(instrument, 'first', 'a');
+    const paused = { state: 'paused', shaders: null };
+    let answer = frame(instrument, 'first', 'a', { load: paused });
     const mock: MockApp = { session: true, snapshots: { '': () => answer }, requests: [] };
     await mockApp(page, mock);
     await openBlueprint(page, instrument);
     await waitForDraw(page, 'first', false);
     const canvas = await page.locator('#canvas').elementHandle();
 
-    answer = frame('digit_occlusion', 'tab', 'a', { panels: panels.slice(0, 1) });
+    answer = frame('digit_occlusion', 'tab', 'a', { panels: panels.slice(0, 1), load: paused });
     await waitForDraw(page, 'first', true);
     expect((await pageState(page)).instrument).toBe(instrument);
     await page.screenshot({ path: shotPath(info, 'tab-replacement-cover'), timeout: 0 });
-    answer = frame('digit_occlusion', 'tab', 'a');
+    answer = frame('digit_occlusion', 'tab', 'a', { load: paused });
     await waitForDraw(page, 'tab', false);
     expect((await pageState(page)).instrument).toBe('digit_occlusion');
+    expect((await pageState(page)).page.run).toBe('same-run');
+    expect((await pageState(page)).page.loadState).toBe('paused');
+
+    // When the ordinary open produces no new selection, the old run can draw again.
+    answer = frame(instrument, 'unavailable-tab', 'a', { panels: panels.slice(0, 1), load: paused });
+    await waitForDraw(page, 'tab', true);
+    answer = frame('digit_occlusion', 'resumed-tab', 'a', { load: paused });
+    await waitForDraw(page, 'resumed-tab', false);
 
     await page.evaluate(() => (window as any).caliperBlueprint.setLayoutLocked(true));
     expect((await pageState(page)).layoutLocked).toBe(true);
@@ -53,7 +62,7 @@ test.describe('Browser Display Transitions', () => {
       sources: [{ source: 'live:probe', slot: 'text', state: 'pending', on_demand: false }],
     });
     answer = frame('digit_occlusion', 'workspace-wait', 'b', { panels: [panels[0], pending] });
-    await waitForDraw(page, 'tab', true);
+    await waitForDraw(page, 'resumed-tab', true);
     expect((await pageState(page)).workspaceGeneration).toBe('a');
     expect((await pageState(page)).layoutLocked).toBe(true);
     await page.screenshot({ path: shotPath(info, 'workspace-replacement-cover'), timeout: 0 });
