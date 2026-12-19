@@ -516,16 +516,18 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
         REQUIRE_MESSAGE(script_stop(app).empty(), app.text);
         return reached;
     };
-    REQUIRE_MESSAGE(wait_for_step([&] { return app.text.find("[ui] page live\n") != std::string::npos; }), app.text);
+    const bool live_ready = wait_for_step([&] { return app.text.find("[ui] page live\n") != std::string::npos; });
+    REQUIRE_MESSAGE(live_ready, app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
     const auto token = start_token(app);
     // The attach log can still show the endpoint and pid zero. The catalog identifies the producer.
     const std::string first_session = "attention-" + std::to_string(first.pid);
-    REQUIRE_MESSAGE(wait_for_step([&] {
+    const bool first_session_ready = wait_for_step([&] {
         const auto live = live_entries(port, token);
         const auto entry = live.find("live:attn.entropy");
         return entry != live.end() && entry->second["origin"].value("session", std::string()) == first_session;
-    }), app.text);
+    });
+    REQUIRE_MESSAGE(first_session_ready, app.text);
     // The first Home visit starts instrument.list. Hold that scan until the
     // Detach button release takes effect and cancels the queued URL.
     {
@@ -533,8 +535,8 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
         caliper_workspace::WorkspaceLock edit(t.str("ws"), ec);
         REQUIRE_MESSAGE(!ec, ec.message());
         REQUIRE(std::ofstream(t.str("held")).good());
-        REQUIRE_MESSAGE(wait_for_step([&] { return fs::exists(t.str("detached")); }),
-                        "The app exited before the Detach marker\n" << app.text);
+        const bool reached_detach = wait_for_step([&] { return fs::exists(t.str("detached")); });
+        REQUIRE_MESSAGE(reached_detach, "The app exited before the Detach marker\n" << app.text);
     }
     // A surviving request can open Live before the script confirms Landing.
     const bool finished = wait_for_step([&] { return app.text.find("[ui] done\n") != std::string::npos; });
