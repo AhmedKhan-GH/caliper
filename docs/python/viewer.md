@@ -7,6 +7,18 @@ figure: none
 
 Caliper App and Caliper Viewer (`caliper-viewer`) attach to a live session or a stream and show its views, with the options, states, and displays below.
 
+## Linux Desktop Viewer
+
+The native Linux desktop build includes `caliper-viewer` when it has the Vulkan desktop backend. The viewer uses a CUDA device and the Vulkan device that matches it. Run `caliper-viewer` on a desktop to open the session list. Pass `--session` or `--url` to attach at startup. Use `--headless` with either attach option to run the offscreen canvas without a display server.
+
+The Python install component of a desktop build puts the viewer in `caliper/bin/caliper-viewer`. The Linux desktop wheel uses the same path. After the native build, run this command from the repository root. Adjust the executable path to match your native build directory. The desktop wheel uses a separate build directory because CMake keeps the executable path in its cache.
+
+```sh
+uv build --wheel --python 3.12 \
+  --config-setting 'build-dir=build/desktop/{wheel_tag}' \
+  --config-setting cmake.define.CALIPER_VIEWER_EXECUTABLE="$PWD/build/linux/caliper-viewer"
+```
+
 ## Options
 
 `caliper-viewer` takes these options. An attach that fails ends with exit status 2.
@@ -16,12 +28,16 @@ Caliper App and Caliper Viewer (`caliper-viewer`) attach to a live session or a 
 | `--session <token>` | Attach to this session at once |
 | `--url <link>` | Attach to a network stream by its link ([Network Streams](stream-links.md)) |
 | `--data-dir <root>` | Session-file root, `$CALIPER_DATA_DIR` by default, then the app-data folder |
-| `--exit-after <s>` | Close the window after `s` seconds |
-| `--size <w>x<h>` | Window size in points, 1280x800 by default |
+| `--exit-after <s>` | Close the viewer after `s` seconds |
+| `--size <w>x<h>` | Window size in points or offscreen canvas size in pixels. The default is 1280x800 |
 | `--stats` | Print a stats line to stderr each 2 s. The line includes fps, updates, dropped counts, renderer statistics, memory use, and the timing data below. See [Copy Counters and Frame Statistics](../instruments/rendering.md#copy-counters-and-frame-statistics). |
 | `--latency-log <file>` | Write each shared-memory latency sample as `t_ns lat_ms` on one line. This option also sets `--stats`. |
 | `--headless` | Use an offscreen canvas and no window, for CI and tests. It needs `--session` or `--url`, and prints one `received` line for each view when it exits |
 | `--dump-dir <dir>` | With `--headless`, write the pixels or values of each view to `<dir>` when its sequence number changes |
+
+Create the dump directory before you start the viewer. The viewer uses the percent-encoded view name as the stem for the data and JSON files. It keeps the unreserved characters from RFC 3986 section 2.3, so `ramp` stays `ramp` and `/` becomes `%2F`. The JSON file records the sequence number and stores the encoded data filename in the `file` field. Texture data uses RGBA8 and series and histogram data use 32-bit floats. When the headless viewer exits, it prints the session status and the last sequence number of each view to stderr.
+
+On Linux, the stats line reports resident memory in `rss_mb` and uses `-1` for `footprint_mb`.
 
 ## Session List
 
@@ -56,7 +72,7 @@ The window title is `Caliper - <script> (pid <pid>)`, with ` - session ended` ad
 
 ### Status Window
 
-The window title of Caliper Viewer is `caliper: <script> (<pid>)` while attached, with ` - starting` or ` - session ended` added when that applies. One window for each view shows the live data. A status window in the bottom-right corner has these lines.
+The window title of Caliper Viewer is `Caliper Viewer: <script> (<pid>)` while attached, with ` - starting` or ` - session ended` added when that applies. One window for each view shows the live data. A status window in the bottom-right corner has these lines.
 
 | Line | Content |
 |---|---|

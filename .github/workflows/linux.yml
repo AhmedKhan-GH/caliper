@@ -108,14 +108,23 @@ jobs:
           cmake --preset release-notorch -B "$BUILD_DIR" \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           grep -E '^(CALIPER_WITH_TORCH|CALIPER_WITH_BUILDER|USE_CUDA):' "$BUILD_DIR/CMakeCache.txt"
-      # The app link, the fast unit suite, and the builder and Caliper C++ test binaries of the selections below.
+      # Link the app and viewer and build the CPU test binaries.
       - id: build
         name: Build
         env:
           CARGO_NET_OFFLINE: "true"
         run: >-
-          cmake --build "$BUILD_DIR" --target caliper caliper_tests
+          cmake --build "$BUILD_DIR" --target caliper caliper-viewer caliper_tests
           caliper_builder_acp_tests caliper_cpp_wire_tests caliper_cpp_controls_tests
+      - name: Viewer CLI
+        run: |
+          viewer="$BUILD_DIR/caliper-viewer"
+          usage=$("$viewer" --help 2>&1)
+          grep -F -- '[--headless --dump-dir <dir>]' <<< "$usage"
+          status=0
+          message=$("$viewer" --headless 2>&1) || status=$?
+          test "$status" -eq 64
+          grep -F -- '--headless needs --session or --url' <<< "$message"
       - run: sccache --show-stats
         continue-on-error: true
       # The tests of the Linux track's CPU gate, in a private data folder.

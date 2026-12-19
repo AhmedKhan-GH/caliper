@@ -1175,9 +1175,10 @@ void caliper_live_frame(CaliperCore* core) {
             L->fps_frames = 0;
         }
     }
-    // No chrome for tests (offscreen) or a hosted core: the host (the Caliper
-    // app's live page) draws its own bar and status line from the status calls.
-    if (core->hosted || core->canvas_mode == caliper_host::HostRenderer::CANVAS_OFFSCREEN) return;
+    // Offscreen canvases have no chrome. A hosted core draws the viewer chrome
+    // only if its host enables the picker. The app draws its own live page bar.
+    if (core->canvas_mode == caliper_host::HostRenderer::CANVAS_OFFSCREEN ||
+        (core->hosted && !L->picker_enabled)) return;
 
     const float lw = (float)core->canvas_w / core->scale;
     const float lh = (float)core->canvas_h / core->scale;

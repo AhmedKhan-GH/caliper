@@ -631,7 +631,7 @@ endif()
 # src/host/live: the live-streaming attach (typed views fed from shared-memory
 # or network snapshots). Listed explicitly so new files enter libcaliper and
 # caliper_embed only by design; its .mm files compile with ARC like the backend.
-# viewer_main.mm belongs only to caliper-viewer below.
+# The standalone viewer sources belong only to caliper-viewer below.
 set(CALIPER_LIVE_SOURCES
     src/host/live/live_controls.cpp
     src/host/live/live_points.cpp
@@ -738,11 +738,9 @@ endif()
 # cmake/CaliperEmbed.cmake describes the package. macOS and Windows only.
 include(cmake/CaliperEmbed.cmake)
 
-# caliper-viewer — the standalone live viewer process (src/host/live/
-# viewer_main.mm): an AppKit window hosting the embed core attached to a
-# training process's live session. Thin shell; the attach logic is in libcaliper.
+# The AppKit viewer also supplies the executable for the native API tests.
 if(APPLE AND CALIPER_BUILD_VIEWER)
-    add_executable(caliper-viewer src/host/live/viewer_main.mm)
+    add_executable(caliper-viewer src/host/live/viewer.cpp src/host/live/viewer_main.mm)
     set_source_files_properties(src/host/live/viewer_main.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(caliper-viewer PRIVATE libcaliper caliper::sdk
@@ -1185,6 +1183,15 @@ add_subdirectory(src/host/producer)
 
 # Finalize the optional lazy GPU producer shared library (macOS) and C++ test suites.
 include(cpp/producer_and_tests.cmake)
+
+# The include above adds the Linux desktop backend after the producer targets.
+# The SKBUILD producer wheel omits that backend.
+if(CALIPER_BUILD_VIEWER AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND NOT CMAKE_CROSSCOMPILING AND TARGET caliper_vulkan_backend)
+    add_executable(caliper-viewer src/host/live/viewer.cpp src/host/live/viewer_linux.cpp)
+    target_link_libraries(caliper-viewer PRIVATE libcaliper caliper::sdk glfw)
+    set_target_properties(caliper-viewer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+endif()
 
 # The unified Caliper C++ CMake package (Caliper::Caliper and Caliper::Embed)
 # installed under component `cpp`.
