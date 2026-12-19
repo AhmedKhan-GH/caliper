@@ -587,10 +587,11 @@ public:
             if (live_click_.id || (page_ == "live" && (name == "page:home" || name == "page:detach" ||
                                                        name == "page:actions" || name == "page:chat")))
                 return click_live_button(name, {x, y});
+            const bool reentry = page_ == "instrument" && !ImGui::IsMousePosValid(&io.MousePos);
             io.AddMousePosEvent(x, y);
-            // Landing rows use AllowOverlap. Move onto the row before the press,
-            // as the platform does when the pointer crosses into another pane.
-            if (page_ == "landing" && !click_hovered_) {
+            // Landing rows and instrument controls reentering from outside need
+            // the pointer move before the press, as the platform delivers it.
+            if ((page_ == "landing" || reentry) && !click_hovered_) {
                 click_hovered_ = true;
                 return;
             }
