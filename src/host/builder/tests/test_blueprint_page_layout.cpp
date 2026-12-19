@@ -211,6 +211,8 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
     draw();
     SUBCASE("A lost capture fails after one release") {
         REQUIRE(io.MouseDown[0]);
+        const ImGuiID detach_id = ui.ctx->ActiveId;
+        REQUIRE(detach_id != 0);
         ImGui::ClearActiveID();
         const std::string failure = "click page:detach: the button did not capture the press";
         const auto next_event = ui.ctx->InputEventsNextEventId;
@@ -231,6 +233,12 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
         feed();
         CHECK(ui.ctx->InputEventsNextEventId == next_event + 1);
         CHECK(driver.error() == failure);
+        const auto diagnostic = driver.take_log();
+        REQUIRE(diagnostic.size() == 1);
+        CHECK(diagnostic[0].find("click page:detach capture diagnostic: lost capture;") != std::string::npos);
+        CHECK(diagnostic[0].find("registration target=" + std::to_string(detach_id) +
+                                 " active=" + std::to_string(detach_id)) != std::string::npos);
+        CHECK(diagnostic[0].find("check target=" + std::to_string(detach_id) + " active=0") != std::string::npos);
         CHECK_FALSE(driver.released());
         draw();
         feed();

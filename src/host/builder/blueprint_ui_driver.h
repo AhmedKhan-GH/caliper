@@ -337,6 +337,8 @@ public:
         // Read it here, before another item can take the active ID or the page can change.
         item.fired = g.HoveredId == item.id && ImGui::IsMouseReleased(0, item.id) &&
                      ImGui::IsItemDeactivated() && g.ActiveIdHasBeenPressedBefore;
+        if (click_.input_end && click_.live_id == item.id && g.IO.MouseClicked[0])
+            click_.registration = live_capture(item.id, item.hovered);
     }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
@@ -1394,13 +1396,56 @@ private:
         ImGuiID id = 0;
         bool hovered = false, fired = false;
     };
+    struct LiveCapture {
+        ImGuiID target = 0, active = 0, owner = 0;
+        ImGuiInputSource source = ImGuiInputSource_None;
+        int button = -1;
+        bool hovered = false, valid = false;
+        ImVec2 pointer, press;
+    };
     struct Click {
         std::string name, page;
         ImVec2 point;
         int button = 0;
         ImGuiID live_id = 0, window = 0, hover_id = 0, release_id = 0;
         ImU32 move_end = 0, input_end = 0;
+        LiveCapture registration;
     };
+
+    LiveCapture live_capture(ImGuiID target, bool hovered) const {
+        const auto& g = *ImGui::GetCurrentContext();
+        return {target,
+                g.ActiveId,
+                ImGui::GetKeyOwner(ImGuiKey_MouseLeft),
+                g.ActiveIdSource,
+                g.ActiveIdMouseButton,
+                hovered,
+                true,
+                g.IO.MousePos,
+                g.IO.MouseClickedPos[0]};
+    }
+
+    static bool captured(const LiveCapture& capture) {
+        return capture.active == capture.target && capture.owner == capture.target &&
+               capture.source == ImGuiInputSource_Mouse && capture.button == 0;
+    }
+
+    static std::string capture_values(const char* stage, const LiveCapture& capture) {
+        return std::string(stage) + " target=" + std::to_string(capture.target) +
+               " active=" + std::to_string(capture.active) + " owner=" + std::to_string(capture.owner) +
+               " source=" + std::to_string(capture.source) + " button=" + std::to_string(capture.button) +
+               " hovered=" + std::to_string(capture.hovered) + " pointer=" + std::to_string(capture.pointer.x) +
+               "," + std::to_string(capture.pointer.y) + " press=" + std::to_string(capture.press.x) +
+               "," + std::to_string(capture.press.y);
+    }
+
+    void log_capture_failure(const LiveCapture& check, bool same) {
+        const char* outcome = !click_.registration.valid ? "no registration" :
+                              captured(click_.registration) ? "lost capture" : "no capture";
+        log_.push_back("click " + click_.name + " capture diagnostic: " + outcome + "; " +
+                       capture_values("registration", click_.registration) + "; " +
+                       capture_values("check", check) + " same=" + std::to_string(same));
+    }
 
     static bool input_pending(ImU32 end) {
         for (const auto& event : ImGui::GetCurrentContext()->InputEventsQueue)
@@ -1462,8 +1507,10 @@ private:
             const auto it = page_items_.find(click_.name);
             const bool same = it != page_items_.end() && it->second.id == id;
             if (down && (!same || g.ActiveId != id || g.ActiveIdSource != ImGuiInputSource_Mouse ||
-                         g.ActiveIdMouseButton != 0 || ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != id))
+                         g.ActiveIdMouseButton != 0 || ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != id)) {
+                log_capture_failure(live_capture(id, same && it->second.hovered), same);
                 error_ = prefix + "the button did not capture the press";
+            }
             if (!down && (!same || !it->second.fired))
                 error_ = prefix + "the release did not activate the button";
         } else if (down) {
