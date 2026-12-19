@@ -423,7 +423,10 @@ void SessionImpl::init_hooks() {
         auto self = weak.lock();
         if (!self) return false;
         std::lock_guard<std::mutex> lk(self->mu_);
-        return self->net_ != nullptr;
+        if (!self->net_) return false;
+        if (self->net_->listening()) return true;
+        const auto upstream = self->net_->upstream();
+        return upstream.state == "connecting" || upstream.state == "connected" || upstream.state == "waiting";
     };
     ch.controllers_count = [weak]() -> int {
         auto self = weak.lock();
@@ -437,11 +440,24 @@ void SessionImpl::init_hooks() {
         std::lock_guard<std::mutex> lk(self->mu_);
         return self->net_ && self->net_->peer_may_control(c);
     };
+    ch.data_wait_begin = [weak]() {
+        if (auto self = weak.lock()) {
+            std::lock_guard<std::mutex> lk(self->mu_);
+            if (self->net_) self->net_->begin_data_wait();
+        }
+    };
     ch.data_pending = [weak]() -> bool {
         auto self = weak.lock();
         if (!self) return false;
         std::lock_guard<std::mutex> lk(self->mu_);
-        return self->net_ && self->net_->data_pending();
+        return self->net_ && (self->deferred_snapshot_active_ || !self->deferred_snaps_.empty() ||
+                              self->net_->data_pending(/*ordered=*/true));
+    };
+    ch.data_wait_done = [weak]() {
+        if (auto self = weak.lock()) {
+            std::lock_guard<std::mutex> lk(self->mu_);
+            if (self->net_) self->net_->reset_data_wait();
+        }
     };
     ch.reply = [weak](ConnId c, const wire::Message& m) {
         auto self = weak.lock();
@@ -1493,6 +1509,7 @@ bool SessionImpl::retry_deferred_snapshots() {
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (deferred_snaps_.empty()) return false;
+        deferred_snapshot_active_ = true;
         waiting.swap(deferred_snaps_);
         for (auto it = waiting.begin(); it != waiting.end();) {
             const auto group = groups_.find(it->first);
@@ -1506,6 +1523,7 @@ bool SessionImpl::retry_deferred_snapshots() {
     }
     for (const auto& [group_id, request] : waiting) publish_group_snapshot(group_id, request.first, request.second);
     std::lock_guard<std::mutex> lk(mu_);
+    deferred_snapshot_active_ = false;
     return !deferred_snaps_.empty();
 }
 

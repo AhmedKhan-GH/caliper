@@ -84,7 +84,9 @@ struct ControlsTransportHooks {
     std::function<bool()> has_transport;
     std::function<int()> controllers_count;
     std::function<bool(caliper_net::ConnId)> peer_may_control;
+    std::function<void()> data_wait_begin;
     std::function<bool()> data_pending;
+    std::function<void()> data_wait_done;
     std::function<void(caliper_net::ConnId, const caliper_net::wire::Message&)> reply;
     std::function<void(const caliper_net::wire::Message&, const std::string& cap)> broadcast;
     std::function<void()> views_changed;
@@ -185,7 +187,7 @@ private:
     uint32_t steps_left_ = 0;
     std::optional<std::chrono::steady_clock::time_point> last_step_broadcast_;
     std::optional<int64_t> reported_step_;
-    int release_grace_ms_ = CALIPER_NET_RELEASE_GRACE_MS;
+    std::optional<int> release_grace_ms_;  // Only an explicit caller value enables timed release.
     bool shutting_down_ = false;
 
     std::map<std::string, std::shared_ptr<ParamImpl>> params_;

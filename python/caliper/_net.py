@@ -457,6 +457,7 @@ class Sub:
     group: Group | None = None
     last_sent: float = -float("inf")
     snap: SnapData | None = None             # the pending snapshot (latest wins)
+    snapshots_sent: int = 0
     series: Any = None                       # SeriesState for a series subscription
     next: int = 0                            # series: the next absolute index to send
 
@@ -956,6 +957,7 @@ class Link:
             if _wire.CAP_EVAL_FULL_OCCLUDE in self.caps:
                 self._sending_eval = snap.eval_id
                 self._sending_required = snap.eval_id is not None
+            best.snapshots_sent += 1
             self.stats["snapshots_sent"] += 1
             return frame, None
         return None, wait

@@ -130,9 +130,12 @@ try {
       if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
       const control = window.caliperBlueprint.debugState().page.uiPieces?.mnist_ctrl;
       if (control?.errorCard || control?.stopped) throw new Error(`mnist_ctrl: ${control.message || control.state}`);
-      return control?.published && control.frames > before;
+      if (!control?.published || control.frames <= before) return false;
+      return { frame: control.frames, commandsQueued: control.commandsQueued };
     }, before, { timeout: 0 });
+    const draw = await drawn.jsonValue();
     await drawn.dispose();
+    return draw;
   };
 
   const clickWidget = async ({ x, y }) => {
@@ -157,12 +160,11 @@ try {
 
   await waitForGallery('confusion_matrix', true);
 
-  // Also click Pause in viewer mode to prove cmd.run stays suppressed, then return pointer to hover a matrix cell!
+  // Click Pause in viewer mode, then check the gallery after the control publishes again.
   const pausePt = await widgetPt('mnist_ctrl', 'Pause', 0.5, 0.5);
-  if (pausePt) {
-    await clickWidget(pausePt);
-    await waitForControlDraw();
-  }
+  if (!pausePt) throw new Error('Pause button not found in mnist_ctrl widgets');
+  await clickWidget(pausePt);
+  out.viewerPause = await waitForControlDraw();
   const hoverPt = await widgetPt('mnist_ctrl', 'Probe Confusion Matrix (512)', 0.64, 0.56);
   if (hoverPt) {
     await page.mouse.move(hoverPt.x, hoverPt.y);
@@ -227,8 +229,11 @@ try {
   out.afterBarPick = barPick;
   out.afterCellPick = pick;
   out.digitSamplesStates = states;
-  out.digitTileCount = (dig?.widgets ?? []).filter((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_')).length;
-  out.commandsQueued = ctrl?.commandsQueued ?? 0;
+  out.digitTileLabels = dig.widgets
+    .filter((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'))
+    .map((w) => w.label);
+  out.digitTileCount = out.digitTileLabels.length;
+  out.commandsQueued = ctrl.commandsQueued;
   out.ctrlStats = {
     frames: ctrl?.frames ?? 0,
     plotPointsDrawn: ctrl?.plotPointsDrawn ?? 0,

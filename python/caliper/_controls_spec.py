@@ -377,6 +377,11 @@ class Route:
     def detach(self) -> None:
         self.ctl._detach(self)
 
+    def _begin_data_wait(self) -> None:
+        begin = getattr(self.transport, "_begin_data_wait", None)
+        if self.attached and begin is not None:
+            begin()
+
     def _reply(self, conn, meta) -> None:
         if self.attached:
             try:
@@ -404,3 +409,7 @@ class Route:
             return int(fn())
         except Exception:
             return 0
+
+    def _viable(self) -> bool:
+        available = getattr(self.transport, "_route_available", None)
+        return self.attached and (available is None or available())

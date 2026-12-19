@@ -307,6 +307,7 @@ private:
     // Group snapshots whose observation is not complete on the device: group
     // id to view name and data view. The pump tries them again at each pass.
     std::map<int64_t, std::pair<std::string, caliper_net::Json>> deferred_snaps_;
+    bool deferred_snapshot_active_ = false;
 };
 
 }  // namespace caliper::detail

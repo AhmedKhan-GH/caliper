@@ -53,7 +53,7 @@ export class SocketClient implements StreamClient {
   /** 3.2 draft: latest decoded KIND_AUDIO = 9 snapshots (zero-copy Float32Array views) when audio is active. */
   readonly audioSnapshots = new Map<string, SnapshotMsg>();
   private controlFlag = false;
-  private readonly replies = new Map<number, (r: ControlReplyMsg) => void>();
+  private replies = new Map<number, { op: ControlMsg['op']; name?: string; notify: (r: ControlReplyMsg) => void }>();
   private readonly setTimes = new Map<string, number>();
   private readonly setWaiting = new Map<string, { req: ControlRequest; onReply?: (r: ControlReplyMsg) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -151,6 +151,7 @@ export class SocketClient implements StreamClient {
     }
     this.ws = null;
     this.setState('ended');
+    this.failControlReplies();
   }
 
   listen(listener: StreamListener): () => void {
@@ -243,7 +244,7 @@ export class SocketClient implements StreamClient {
   private sendControl(req: ControlRequest, onReply?: (reply: ControlReplyMsg) => void): number | null {
     if (!this.canControl(req)) return null;
     const id = this.nextRequest++;
-    if (onReply) this.replies.set(id, onReply);
+    if (onReply) this.replies.set(id, { op: req.op, name: req.name, notify: onReply });
     try {
       this.send({ ...req, type: 'control', request_id: id });
     } catch (error) {
@@ -253,15 +254,28 @@ export class SocketClient implements StreamClient {
     return id;
   }
 
-  /** The session changed or went: its controls and selections go too. */
-  private dropSessionState(): void {
+  private failControlReplies(): void {
     for (const w of this.setWaiting.values()) clearTimeout(w.timer);
     this.setWaiting.clear();
-    this.replies.clear();
+    const replies = this.replies;
+    this.replies = new Map();
+    for (const [id, { op, name, notify }] of replies) {
+      try {
+        notify({ type: 'control_reply', request_id: id, op, name, status: 'error',
+          error: { code: 'not_attached', message: 'The run connection closed.' } });
+      } catch (error) {
+        console.error('caliper-view control reply listener', error);
+      }
+    }
+  }
+
+  /** The session changed or went: its controls and selections go too. */
+  private dropSessionState(): void {
     const had = this.controls !== null || this.selections.size > 0;
     this.controls = null;
     this.selections.clear();
     this.audioSnapshots.clear();
+    this.failControlReplies();
     if (had) emit(this.listeners, 'onControls', null);
   }
 
@@ -335,6 +349,7 @@ export class SocketClient implements StreamClient {
       if (this.ended || FINAL_CODES.has(ev.code)) {
         this.ended = true;
         this.setState('ended');
+        this.failControlReplies();
         return;
       }
       const delay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** Math.min(this.retries++, 20));
@@ -349,6 +364,7 @@ export class SocketClient implements StreamClient {
         }
       }, delay);
       emit(this.listeners, 'onStatus', this.state);
+      this.failControlReplies();
     };
   }
 
@@ -470,6 +486,7 @@ export class SocketClient implements StreamClient {
         const mine = this.attached && this.sessions.find((s) => s.id === this.attached);
         if (mine) {
           this.setSession(mine);
+          if (mine.state === 'ended') this.failControlReplies();
           break;
         }
         // A server with one live session attaches a new viewer to it; a viewer
@@ -485,8 +502,11 @@ export class SocketClient implements StreamClient {
       }
       case 'views': {
         // A viewer drops its controls and selections when VIEWS names another session or none.
-        if ((msg.session ?? null) !== this.attached) this.dropSessionState();
-        this.attached = msg.session ?? null;
+        if ((msg.session ?? null) !== this.attached) {
+          this.attached = msg.session ?? null;
+          this.ready = false;
+          this.dropSessionState();
+        }
         const info = this.attached ? this.sessions.find((s) => s.id === this.attached) : undefined;
         if (info) this.setSession(info);
         this.views = this.attached || !this.hub ? msg.views : [];
@@ -536,7 +556,7 @@ export class SocketClient implements StreamClient {
         const cb = this.replies.get(msg.request_id);
         // A queued run is answered once more, with its result.
         if (msg.status !== 'queued') this.replies.delete(msg.request_id);
-        cb?.(msg);
+        cb?.notify(msg);
         break;
       }
       case 'selection':
@@ -559,6 +579,7 @@ export class SocketClient implements StreamClient {
         break;
       case 'bye':
         this.ended = true;
+        this.failControlReplies();
         break;
       default:
         break;

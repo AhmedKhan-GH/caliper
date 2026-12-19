@@ -208,8 +208,8 @@ A slow viewer cannot block a producer, and a connection never blocks training. T
 | `CALIPER_NET_DETAIL_TEXT_MAX` | 256 | Bytes of a string in a selection's details (3.1) |
 | `CALIPER_NET_DETAILS_TIMEOUT_MS` | 2,000 | The time the details function of the script has (3.1) |
 | `CALIPER_NET_REPLY_WAIT_MS` | 60,000 | A hub answers a CONTROL `timeout` when the producer has not answered it by then (3.1) |
-| `CALIPER_NET_RELEASE_GRACE_MS` | 10,000 | A paused run resumes when no connection that may control it has been open this long (3.1) |
-| `CALIPER_NET_ORDER_WAIT_MS` | 2,000 | The producer waits up to this long for data before it sends a pause. The hub has no such limit (3.1). |
+| `CALIPER_NET_RELEASE_GRACE_MS` | 10,000 | Legacy constant. By default, a route holds a pause until resume or route removal. |
+| `CALIPER_NET_ORDER_WAIT_MS` | 2,000 | Legacy constant. Earlier data precedes pause without an elapsed limit. |
 
 With the defaults, a heatmap snapshot is at most 1 MiB, an image snapshot is at most 1 MiB, and a 2-D points snapshot with values is at most 1.2 MB.
 

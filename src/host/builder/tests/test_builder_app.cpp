@@ -909,7 +909,7 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; tab ready spare; "
         "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; tab ready meter_copy_copy_2; "
         "menu tab:spare; click tab-menu:remove; dialog Remove; key enter; "
-        "click tab:meter; tab meter; click bar:build; "
+        "tabs meter,meter_copy,meter_copy_copy_2; worker idle; click tab:meter; tab meter; click bar:build; "
         "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; tab marks meter Original · unsaved; "
         // Home while another process holds the workspace's lock: the start screen
         // lists no project instruments, so it has no loading state. Enter on the

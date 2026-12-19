@@ -86,8 +86,8 @@ bool caliper::detail::await_selection_details(std::future<SelectionDetailsOutcom
 
 TEST_CASE("run controls: a frame built before a state change never reaches the transport after the newer state") {
     // The transport keeps the newest CONTROLS frame that it receives for a link. The pump thread builds "pausing"
-    // for a viewer's PAUSE and is held between the build and the hand-off until the trainer thread has set
-    // "paused" (the data_pending hook runs after that and before the trainer publishes). When the trainer could
+    // for a viewer's PAUSE and is held between the build and the hand-off until the trainer thread reaches
+    // the data wait (the data_pending hook runs before the trainer publishes "paused"). When the trainer could
     // hand "paused" off first, the stale "pausing" arrived last and the viewer showed "pausing" for a paused run
     // (caliper_cpp_sending_tests, CI run 47525282639). With the publish lock the order is fixed and the test cannot
     // fail. Without it, the released pump and the trainer race for the test's lock after data_pending, thus the
@@ -192,6 +192,82 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     INFO("delivered: " << order);
     CHECK_FALSE(stale_after_paused);
     CHECK(delivered.back() == CALIPER_NET_RUN_PAUSED);
+}
+
+TEST_CASE("run controls: earlier data precedes pause and resume or route loss cancels the wait") {
+    enum class Release { Data, Resume, Route };
+    Release release = Release::Data;
+    SUBCASE("Earlier data leaves") {}
+    SUBCASE("Resume cancels the pending pause") { release = Release::Resume; }
+    SUBCASE("The last route disappears") { release = Release::Route; }
+
+    std::mutex mu;
+    std::condition_variable cv;
+    bool captured = false;
+    bool data_pending = true, route = true, observed = false, paused = false, returned = false;
+    auto cs = std::make_shared<ControlsState>();
+    ControlsTransportHooks hooks;
+    hooks.has_transport = [&] { std::lock_guard<std::mutex> lock(mu); return route; };
+    hooks.controllers_count = [] { return 0; };  // A route holds the pause through controller absence.
+    hooks.data_wait_begin = [&] { std::lock_guard<std::mutex> lock(mu); captured = true; };
+    hooks.data_pending = [&] {
+        std::lock_guard<std::mutex> lock(mu);
+        observed = true;
+        cv.notify_all();
+        return data_pending;
+    };
+    hooks.broadcast = [&](const wire::Message& message, const std::string&) {
+        if (run_state(message) == CALIPER_NET_RUN_PAUSED) {
+            std::lock_guard<std::mutex> lock(mu);
+            paused = true;
+            cv.notify_all();
+        }
+    };
+    cs->set_hooks(std::move(hooks));
+    cs->step(1);
+    REQUIRE(cs->pause());
+    struct Trainer {
+        std::shared_ptr<ControlsState> state;
+        std::thread thread;
+        ~Trainer() { state->notify_shutdown(); if (thread.joinable()) thread.join(); }
+    } trainer{cs, std::thread([&] {
+        cs->step(2);
+        std::lock_guard<std::mutex> lock(mu);
+        returned = true;
+        cv.notify_all();
+    })};
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return observed || returned; });
+        REQUIRE(observed);
+        CHECK(captured);
+        CHECK_FALSE(paused);
+        CHECK_FALSE(returned);
+    }
+    cs->deliver_controls_snapshot([&](const wire::Controls& snapshot) {
+        CHECK(run_state(snapshot) == CALIPER_NET_RUN_PAUSING);
+    });
+    if (release == Release::Resume) {
+        cs->resume();
+    } else {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (release == Release::Data) data_pending = false;
+            else route = false;
+        }
+        cs->notify_transport_change();
+        if (release == Release::Data) {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [&] { return paused || returned; });
+            CHECK(paused);
+            CHECK_FALSE(returned);
+            lock.unlock();
+            cs->resume();
+        }
+    }
+    std::unique_lock<std::mutex> lock(mu);
+    cv.wait(lock, [&] { return returned; });
+    CHECK(paused == (release == Release::Data));
 }
 
 TEST_CASE("selection: a frame built before a newer selection never reaches the transport after it") {

@@ -24,7 +24,7 @@ When `step()` runs, it executes three phases in deterministic order:
 
 1. Move every queued parameter value into its active value and increment each changed parameter version.
 2. Execute queued actions in FIFO order on the worker thread. Send each return text or error back to viewers that wait.
-3. If the run state is `RUN_PAUSING`, wait briefly for in-flight frames to drain, then enter `RUN_PAUSED`. After pause exits, run due GPU derive programs.
+3. If the run state is `RUN_PAUSING`, wait for earlier snapshots and series data to leave the producer, then enter `RUN_PAUSED`. After pause exits, run due GPU derive programs.
 
 While paused inside `step()`, the checkpoint continues to apply new parameter edits and execute newly queued actions as soon as they arrive.
 
@@ -37,7 +37,7 @@ flowchart TD
     none["RUN_NONE (Before First step)"] -->|first step| run["RUN_RUNNING"]
     run -->|pause or Pause| pausing["RUN_PAUSING"]
     pausing -->|checkpoint waits| paused["RUN_PAUSED"]
-    paused -->|resume or grace expiry| run
+    paused -->|resume or last route loss| run
     paused -->|Step N| stepping["RUN_STEPPING"]
     stepping -->|N reaches 0| pausing
 ```
@@ -46,11 +46,13 @@ Before the first `step()` call, the session sits in `RUN_NONE`. In that initial 
 
 Program code can also trigger a halt with `session.pause()`, which returns `true` when a network transport exists and schedules a pause at the next `step()`. Call `session.resume()` from another thread or an action to release the pause, and read `session.paused()` or `session.current_step()` to inspect run state.
 
-### Disconnect Grace
+### Pause Route Lifetime
 
-A paused binary never deadlocks permanently if every viewer with control permission disconnects. Once zero control connections remain attached, `step()` starts a grace timer that defaults to 10 seconds (`10,000` ms).
+By default, a route holds a pause when no controller is attached. A controller can reconnect and resume the run. The pause ends on explicit resume or removal of the last route. A call to `session.close()` also ends the pause.
 
-If no controller reconnects before that timer expires, `step()` resumes automatically. Call `session.set_release_grace_ms(ms)` to shorten or lengthen that grace window for tests or interactive runs. A call to `session.close()` ends any pause immediately.
+The viewer shows “Waiting for data before pause.” with **Stop** while data waits. Stop sends `resume` and shows “Stop requested.” until its reply, then “Stopped.” The terminal reports “Waiting for a controller.” during controller absence and includes “Press CTRL+C to quit”.
+
+By default, controller absence has no elapsed release limit. An explicit `session.set_release_grace_ms(ms)` call sets the grace for controller absence. Negative values become zero. A controller reconnection starts a new grace interval at the next absence. If the interval expires, the producer resumes and cancels any pending pause announcement.
 
 ## Parameters and Actions
 

@@ -563,7 +563,10 @@ json control_data_result(const blueprint::Blueprint& blueprint, const blueprint:
             if (p.name == t->name) d["value"] = p.pending.is_null() ? p.value : p.pending;
         d["text"] = t->name;
     } else if (t && (t->kind == T::action || t->kind == T::run_pause)) {
-        d["text"] = t->kind == T::run_pause ? (st.state == "paused" ? "Resume" : "Pause") : c.title.value_or(t->name);
+        if (t->kind == T::run_pause)
+            d["text"] = st.state == "pausing" ? "Stop" : st.state == "paused" ? "Resume" : "Pause";
+        else
+            d["text"] = c.title.value_or(t->name);
     } else if (t && t->kind == T::cursor) {
         if (in.history) {
             const CursorState cur = in.cursor();

@@ -100,7 +100,6 @@ def ctl(monkeypatch):
 
 @pytest.fixture
 def fast(monkeypatch):
-    monkeypatch.setattr(C, "RELEASE_GRACE_S", 0.3)
     monkeypatch.setattr(C, "WAIT_POLL_S", 0.01)
 
 
@@ -216,7 +215,6 @@ def test_strings_and_limits_mirror_the_codec():
     assert C.MAX_SELECTION == w.MAX_EVENT_INDICES
     assert C.ACTION_WAIT_S * 1000 == w.ACTION_WAIT_MS
     assert C.DETAILS_TIMEOUT_S * 1000 == w.DETAILS_TIMEOUT_MS
-    assert C.RELEASE_GRACE_S * 1000 == w.RELEASE_GRACE_MS
 
 
 def test_intervention_strings_and_limits_mirror_the_codec():
@@ -479,6 +477,49 @@ def test_pause_and_step_need_a_checkpoint(ctl):
     assert ctl.state == "none"
 
 
+def test_concurrent_publish_cannot_announce_pause_before_ordered_publish(ctl, timers):
+    waiting = threading.Event()
+    announced = threading.Event()
+    caller = threading.get_ident()
+
+    class PublishLock:
+        def __init__(self):
+            self.lock = threading.RLock()
+
+        def __enter__(self):
+            if threading.get_ident() != caller:
+                waiting.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    class Transport(Fake):
+        def broadcast(self, type_, meta, after_data=False):
+            super().broadcast(type_, meta, after_data)
+            if after_data:
+                announced.set()
+
+    transport = Transport()
+    route = ctl.attach(transport)
+    ctl._send = PublishLock()
+    ctl.step()
+    assert ctl.pause()
+    trainer = threading.Thread(target=ctl.step)
+    try:
+        with ctl._send:
+            trainer.start()
+            waiting.wait()
+            ctl._publish()
+            assert transport.controls()[-1]["run"]["state"] == w.RUN_PAUSING
+        announced.wait()
+        assert transport.controls()[-1]["run"]["state"] == w.RUN_PAUSED
+        assert transport.ordered[-1]
+    finally:
+        control(route, w.OP_RESUME)
+        trainer.join()
+
+
 def test_pause_and_resume_from_another_thread(ctl, fast):
     t = Fake()
     r = ctl.attach(t)
@@ -539,9 +580,11 @@ def test_step_from_running_pauses_after_that_many_checkpoints(ctl, fast):
         wait_for(lambda: ctl.state == "paused" and t.controls()[-1]["run"]["state"] == "paused")
         assert loop.still()
         stepping = next(m["run"] for m in t.controls() if m["run"]["state"] == "stepping")
+        pending = next(m["run"] for m in t.controls() if m["run"]["state"] == "pausing")
         paused = t.controls()[-1]["run"]
         assert stepping["steps_left"] == 4
         assert paused["step"] - stepping["step"] == 4
+        assert pending["step"] == paused["step"]
         assert ctl.n - before_n == 4
         assert loop.count - before_count == 3            # 3 returned; the 4th paused in step()
 
@@ -657,51 +700,51 @@ def test_a_closed_server_releases_a_paused_run(ctl, fast):
         assert ctl.state == "running"
 
 
-def test_the_last_controller_leaving_releases_after_the_grace(ctl, fast, monkeypatch):
-    class Reload(Fake):
-        """Records each count of controllers that the held run reads."""
-
+def test_controller_absence_keeps_a_pause_until_resume_or_route_loss(ctl):
+    class Observed(Fake):
         def __init__(self):
             super().__init__()
-            self.reads = []
+            self.paused = threading.Event()
+            self.absent = threading.Event()
+
+        def broadcast(self, type_, meta, after_data=False):
+            super().broadcast(type_, meta, after_data)
+            if meta.get("run", {}).get("state") == "paused":
+                self.paused.set()
 
         def controllers(self):
-            n = self.n
-            self.reads.append(n)
-            return n
+            count = super().controllers()
+            if count == 0:
+                self.absent.set()
+            return count
 
-    grace = C.RELEASE_GRACE_S
-    t = Reload()
+    t = Observed()
     r = ctl.attach(t)
-    with Loop() as loop:
+    caliper.step()
+    for release in ("resume", "detach"):
         control(r, "pause")
-        wait_for(lambda: ctl.state == "paused")
-        # A page reload: the held run sees no controller and then the controller again. The grace
-        # has no end during the reload, thus a slow runner cannot release the run in the gap.
-        monkeypatch.setattr(C, "RELEASE_GRACE_S", math.inf)
-        t.n = 0
-        wait_for(lambda: 0 in t.reads)
+        t.paused.clear()
+        done = threading.Event()
+        worker = threading.Thread(target=lambda: (caliper.step(), done.set()))
+        worker.start()
+        try:
+            t.paused.wait()
+            t.n = 0
+            t.absent.clear()
+            with ctl.lock:
+                ctl.cond.notify_all()
+            t.absent.wait()
+            assert ctl.state == "paused" and not done.is_set()
+            if release == "resume":
+                control(r, "resume")
+            else:
+                r.detach()
+            done.wait()
+            assert ctl.state == "running"
+        finally:
+            ctl._release()
+            worker.join()
         t.n = 1
-        seen = len(t.reads)
-        wait_for(lambda: 1 in t.reads[seen:])
-        # An absence time kept from the reload began before this point. The grace has no end
-        # until that time is older than the grace, thus such a kept time would release the run
-        # at the first poll that reads no controller. Only the clock condition waits here.
-        back = time.monotonic()
-        wait_for(lambda: time.monotonic() - back >= grace)
-        assert loop.still() and ctl.state == "paused"
-        monkeypatch.setattr(C, "RELEASE_GRACE_S", grace)
-        start = time.monotonic()
-        seen = len(t.reads)
-        t.n = 0
-        wait_for(lambda: ctl.state == "running")
-        # The clock starts before the last controller leaves, thus the run's own absence time,
-        # which starts at a later poll, cannot begin before it: the release waits the whole grace.
-        assert time.monotonic() - start >= C.RELEASE_GRACE_S
-        # One poll that reads no controller starts the absence, and a later one releases the run.
-        assert t.reads[seen:].count(0) >= 2
-        a = loop.count
-        wait_for(lambda: loop.count > a)
 
 
 def test_pause_from_the_script(ctl, fast):
@@ -717,8 +760,7 @@ def test_pause_from_the_script(ctl, fast):
         a = loop.count
         wait_for(lambda: loop.count > a)
     t.n = 0
-    with pytest.warns(RuntimeWarning, match="resumes after"):
-        caliper.pause()
+    assert caliper.pause() is True
 
 
 # ---------------------------------------------------------------------------

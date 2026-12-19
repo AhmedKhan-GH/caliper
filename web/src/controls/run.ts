@@ -9,6 +9,7 @@ import type { ControlReplyMsg, RunInfo } from '../protocol/messages.js';
 /** The badge's text for a run state, or '' for none. */
 export function runText(run: RunInfo | undefined | null): string {
   if (!run || run.state === 'none') return '';
+  if (run.state === 'pausing') return 'Waiting for data before pause.';
   if (run.state === 'paused' || run.state === 'finished') return run.step != null ? `${run.state} at ${run.step}` : run.state;
   if (run.state === 'stepping') return run.steps_left != null ? `stepping, ${run.steps_left} left` : 'stepping';
   return run.state;
@@ -37,6 +38,11 @@ export class RunBar {
   private readonly badge = document.createElement('span');
   private readonly toggleBtn = document.createElement('button');
   private readonly stepBtn = document.createElement('button');
+  private stopStatus = '';
+  private stopRequest: symbol | null = null;
+  private stopClient: StreamClient | null = null;
+  private stopRun: RunInfo | null = null;
+  private stopSession = '';
 
   /**
    * client gives the current client; buttons: show Pause or Resume and Step
@@ -66,14 +72,39 @@ export class RunBar {
   }
 
   pause(): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return Promise.resolve(null);
+    this.stopStatus = '';
     return sendControl(this.client(), { op: 'pause' }, this.onReply);
   }
 
-  resume(): Promise<ControlReplyMsg | null> {
-    return sendControl(this.client(), { op: 'resume' }, this.onReply);
+  async resume(): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return null;
+    const client = this.client();
+    const request = client?.controls?.run.state === 'pausing' ? Symbol() : null;
+    if (request) {
+      this.stopRequest = request;
+      this.stopClient = client;
+      this.stopSession = `${client?.session?.id ?? ''}/${client?.session?.start_unix_ms ?? 0}`;
+      this.stopStatus = 'Stop requested.';
+      this.update();
+    }
+    let reply: ControlReplyMsg | null = null;
+    try {
+      return reply = await sendControl(client, { op: 'resume' }, this.onReply);
+    } finally {
+      this.update();
+      if (request && request === this.stopRequest) {
+        this.stopRequest = null;
+        this.stopRun = client?.controls?.run ?? null;
+        this.stopStatus = reply?.status === 'ok' ? 'Stopped.' : reply?.error?.message ?? 'Stop is unavailable.';
+        this.update();
+      }
+    }
   }
 
   step(n = 1): Promise<ControlReplyMsg | null> {
+    if (this.stopRequest) return Promise.resolve(null);
+    this.stopStatus = '';
     return sendControl(this.client(), { op: 'step', count: Math.max(1, Math.floor(n)) }, this.onReply);
   }
 
@@ -82,7 +113,13 @@ export class RunBar {
     const c = this.client();
     const access = c?.controlAccess?.();
     const run = access?.shown ? c?.controls?.run : null;
-    const text = runText(run);
+    const session = `${c?.session?.id ?? ''}/${c?.session?.start_unix_ms ?? 0}`;
+    if (c !== this.stopClient || session !== this.stopSession || !run || c?.state !== 'open'
+        || (!this.stopRequest && run !== this.stopRun)) {
+      this.stopRequest = null;
+      this.stopStatus = '';
+    }
+    const text = this.stopStatus || runText(run);
     this.badge.textContent = text;
     this.badge.hidden = !text;
     this.badge.dataset.state = run?.state ?? 'none';
@@ -94,12 +131,12 @@ export class RunBar {
     }
     this.el.hidden = false;
     const paused = run.state === 'paused' || run.state === 'pausing';
-    this.toggleBtn.textContent = paused ? 'Resume' : 'Pause';
+    this.toggleBtn.textContent = run.state === 'pausing' ? 'Stop' : paused ? 'Resume' : 'Pause';
     const why = !access.allowed ? access.reason : run.state === 'none' ? 'The script has no checkpoint' :
       run.state === 'finished' ? 'Start a new run.' : '';
     for (const b of [this.toggleBtn, this.stepBtn]) {
-      b.disabled = !!why;
-      b.title = why || (b === this.stepBtn ? 'Run one step, then pause' : paused ? 'Resume the run' : 'Pause the run at its next checkpoint');
+      b.disabled = !!why || this.stopRequest !== null;
+      b.title = why || (b === this.stepBtn ? 'Run one step, then pause' : run.state === 'pausing' ? 'Cancel the pause' : paused ? 'Resume the run' : 'Pause the run at its next checkpoint');
     }
   }
 }

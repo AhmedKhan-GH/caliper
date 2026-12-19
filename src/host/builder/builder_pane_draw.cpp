@@ -1073,7 +1073,7 @@ bool BuilderPane::graph_trigger_live_control(const std::string& control_id) {
         std::string state = port_->live_snapshot(draw_ ? &draw_->live_catalog_cache : nullptr).run_state;
         if (state.empty() && draw_) state = draw_->live_snapshot.run_state;
         inv.name = "run.pause";
-        inv.args = {{"op", state == "paused" ? "resume" : "pause"}};
+        inv.args = {{"op", state == "paused" || state == "pausing" ? "resume" : "pause"}};
     } else if (ctl->bind.rfind("action:", 0) == 0) {
         inv.name = "run.action";
         inv.args = {{"name", ctl->bind.substr(7)}};

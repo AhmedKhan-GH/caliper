@@ -464,6 +464,181 @@ def test_a_paused_run_shows_its_last_step(server, ctl):
     run(go())
 
 
+def test_pause_waits_only_for_series_accepted_before_its_boundary(server, ctl, monkeypatch):
+    from caliper._net_ring import Chunk
+
+    boundary = threading.Event()
+    continue_checkpoint = threading.Event()
+    earlier_ready = threading.Event()
+    later_ready = threading.Event()
+    earlier_queried = threading.Event()
+    train_thread = None
+    ready = Chunk.ready
+
+    def copy_ready(chunk):
+        if chunk.first == 1:
+            if threading.get_ident() == train_thread:
+                earlier_queried.set()
+            return earlier_ready.is_set() and ready(chunk)
+        return later_ready.is_set() and ready(chunk)
+
+    def after_boundary(*args):
+        boundary.set()
+        continue_checkpoint.wait()
+
+    def checkpoint():
+        nonlocal train_thread
+        train_thread = threading.get_ident()
+        ctl.step()
+
+    monkeypatch.setattr(Chunk, "ready", copy_ready)
+    monkeypatch.setattr(ctl, "_held_programs", after_boundary)
+
+    async def go():
+        ctl.step()
+        caliper.series(0.0, "loss")
+        async with Viewer(server) as viewer:
+            await viewer.expect(w.Views, lambda m: any(view["name"] == "loss" for view in m.views))
+            await viewer.send(w.Subscribe(1, "loss", 1))
+            initial = await viewer.expect(w.Series)
+            assert initial.values.array().tolist() == [0.0]
+            caliper.series(torch.tensor(1.0), "loss")
+            server.ring.flush(timeout=0)
+            assert (await viewer.control("pause")).status == w.STATUS_OK
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                held = executor.submit(checkpoint)
+                try:
+                    boundary.wait()
+                    caliper.series(torch.tensor(2.0), "loss")
+                    server.ring.flush(timeout=0)
+                    continue_checkpoint.set()
+                    earlier_queried.wait()
+                    assert not held.done()
+                    earlier_ready.set()
+                    with ctl.cond:
+                        ctl.cond.notify_all()
+                    paused = await viewer.state(lambda m: m.run["state"] == w.RUN_PAUSED)
+                    before = _before(viewer, paused)
+                    assert _last(before, w.Series, "loss", "total") == 2
+                    assert not later_ready.is_set()
+                    later_ready.set()
+                    late = await viewer.expect(w.Series, lambda m: m.start == 2)
+                    assert late.values.array().tolist() == [2.0]
+                    assert (await viewer.control("resume")).status == w.STATUS_OK
+                    await asyncio.wrap_future(held)
+                finally:
+                    continue_checkpoint.set()
+                    earlier_ready.set()
+                    later_ready.set()
+                    ctl._release()
+
+    run(go())
+
+
+def test_pause_separates_unflushed_series_from_held_action_append(server, ctl, monkeypatch):
+    from caliper._net_ring import Chunk
+
+    ring = server.ring
+    reached_held_work = threading.Event()
+    action_queued = threading.Event()
+    first_copy_seen = threading.Event()
+    earlier_ready = threading.Event()
+    later_ready = threading.Event()
+    first_sizes = []
+    action_threads = []
+    train_thread = None
+    ready = Chunk.ready
+    held_programs = ctl._held_programs
+
+    def copy_ready(chunk):
+        if chunk.first == 1:
+            if threading.get_ident() == train_thread and not first_copy_seen.is_set():
+                first_sizes.append(chunk.n)
+                first_copy_seen.set()
+            if not earlier_ready.is_set():
+                return False
+            if chunk.n == 1:
+                return ready(chunk)
+        return later_ready.is_set() and ready(chunk)
+
+    def append_loss():
+        action_threads.append(threading.get_ident())
+        caliper.series(torch.tensor(2.0), "loss")
+
+    def service_held_action(*args):
+        reached_held_work.set()
+        action_queued.wait()
+        ctl._service()
+        held_programs(*args)
+
+    def checkpoint():
+        nonlocal train_thread
+        train_thread = threading.get_ident()
+        caliper.series(torch.tensor(1.0), "loss")
+        with ring.lock:
+            series = ring.series["loss"]
+            assert series.thread == train_thread
+            assert series.nref == 1 and series.queued == 1
+        ctl.step()
+
+    monkeypatch.setattr(ring, "_gated", lambda now: True)
+    monkeypatch.setattr(Chunk, "ready", copy_ready)
+    monkeypatch.setattr(ctl, "_held_programs", service_held_action)
+
+    async def go():
+        ctl.step()
+        ctl.action("append_loss", append_loss)
+        caliper.series(0.0, "loss")
+        async with Viewer(server) as viewer:
+            await viewer.expect(w.Views, lambda m: any(view["name"] == "loss" for view in m.views))
+            await viewer.send(w.Subscribe(1, "loss", 1))
+            initial = await viewer.expect(w.Series)
+            assert initial.values.array().tolist() == [0.0]
+            assert (await viewer.control("pause")).status == w.STATUS_OK
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                held = executor.submit(checkpoint)
+
+                def wake_on_exit(_):
+                    reached_held_work.set()
+                    first_copy_seen.set()
+
+                held.add_done_callback(wake_on_exit)
+                try:
+                    reached_held_work.wait()
+                    assert not held.done()
+                    accepted = await viewer.control("run", name="append_loss")
+                    assert accepted.status == w.STATUS_QUEUED
+                    action_queued.set()
+                    finished = await viewer.expect(w.ControlReply, lambda m: m.request_id == accepted.request_id)
+                    assert finished.status == w.STATUS_OK
+                    assert action_threads == [train_thread]
+                    first_copy_seen.wait()
+                    assert first_sizes == [1]
+                    assert not held.done()
+                    earlier_ready.set()
+                    with ctl.cond:
+                        ctl.cond.notify_all()
+                    earlier = await viewer.expect(w.Series, lambda m: m.start == 1)
+                    assert earlier.values.array().tolist() == [1.0]
+                    paused = await viewer.state(lambda m: m.run["state"] == w.RUN_PAUSED)
+                    assert any(m is earlier for m in _before(viewer, paused))
+                    assert not later_ready.is_set()
+                    assert not held.done()
+                    later_ready.set()
+                    later = await viewer.expect(w.Series, lambda m: m.start == 2)
+                    assert later.values.array().tolist() == [2.0]
+                    assert (await viewer.control("resume")).status == w.STATUS_OK
+                    await asyncio.wrap_future(held)
+                    assert ctl.state == w.RUN_RUNNING
+                finally:
+                    action_queued.set()
+                    earlier_ready.set()
+                    later_ready.set()
+                    ctl._release()
+
+    run(go())
+
+
 def test_close_releases_a_paused_run(make_server, ctl):
     s = make_server()
 
@@ -477,31 +652,6 @@ def test_close_releases_a_paused_run(make_server, ctl):
                 s.close()
                 await until(lambda: loop.alive() and loop.count > n)        # the released loop steps again
     run(go())
-
-
-def test_close_sends_a_held_run_state_before_bye(make_server, ctl, monkeypatch):
-    """The run state of a pause waits for the data of its step, here data that never goes out.
-    A close in that wait still sends it, before BYE and the close code 1001."""
-    from caliper import _net_controls
-    s = make_server()
-    monkeypatch.setattr(_net_controls.ControlsPort, "_data_pending", lambda self: True)
-
-    async def go():
-        async with Viewer(s) as v:
-            with Loop():
-                await v.state(lambda m: m.run["state"] == "running")
-                await v.control("pause")
-                await until(s.producer.controls.holding)
-                closing = asyncio.get_running_loop().run_in_executor(None, s.close)
-                bye = await v.expect(w.Bye)
-                await closing
-                await v.ws.wait_closed()
-                paused = [m for m in v.seen if isinstance(m, w.Controls)
-                          and m.run["state"] == "paused"]
-                assert paused and v.seen.index(paused[-1]) < v.seen.index(bye)
-                assert v.ws.close_code == w.CLOSE_GOING_AWAY
-    run(go())
-
 
 
 def test_close_leaves_the_controls_to_a_pump_thread_that_still_runs(monkeypatch):
@@ -1028,8 +1178,15 @@ def test_each_finish_announces_its_state_after_its_data(ctl, monkeypatch):
         (ctl._run_obj()["state"], after_data)))
     monkeypatch.setattr(ctl, "_finish_data", lambda programs: ctl._publish())   # a publish meanwhile
     for _ in range(2):
-        ctl._wait(finished_run=types.SimpleNamespace(stopping=True))         # returns once announced
+        finished = types.SimpleNamespace(stopping=False)
+        # The held loop services Stop after the ordered announcement.
+        monkeypatch.setattr(ctl, "_service", lambda: setattr(finished, "stopping", True))
+        ctl._wait(finished_run=finished)
     assert seen == [(C.RUN_RUNNING, False), (C.RUN_FINISHED, True)] * 2
+
+    seen.clear()
+    ctl._wait(finished_run=types.SimpleNamespace(stopping=True))
+    assert seen == [(C.RUN_RUNNING, False)]
 
 
 def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
@@ -1264,7 +1421,8 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
     )
     port = _net_controls.ControlsPort(server, allow=True, native=False)
     try:
-        port._data_pending = lambda: True
+        sub = types.SimpleNamespace(snap=object(), snapshots_sent=0, series=None, next=0)
+        link.subs[1] = sub
         meta = {
             "run": {"state": C.RUN_PAUSED, "step": 1},
             "params": [],
@@ -1277,7 +1435,12 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
         assert len(link.pushed) == 0
         assert getattr(link, "_iv_points_rev", None) is None
 
-        port._data_pending = lambda: False
+        # Closing cannot announce a pause before the snapshot either.
+        port.flush(final=True)
+        assert port.holding() and not link.pushed
+        # The first snapshot leaves. A later snapshot does not extend this pause's boundary.
+        sub.snapshots_sent += 1
+        sub.snap = object()
         port.flush(final=False)
         assert not port.holding()
         assert len(link.pushed) == 1
@@ -1289,6 +1452,28 @@ def test_controls_port_held_frame_does_not_mark_points_sent():
         port.flush(final=False)
         assert len(link.pushed) == 2
         assert "points" not in w.decode_frame(link.pushed[1]).meta["interventions"]
+
+        # Stop uses resume. It cancels an unsent pause even if more data remains.
+        port.broadcast_controls(meta, after_data=True, points_rev=1)
+        port.flush()
+        assert port.holding()
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_RUNNING, "step": 1}})
+        port.flush()
+        assert not port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_RUNNING
+
+        # The sender can flush the pending Step-to-Pause transition while its final state waits.
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_PAUSING, "step": 2}})
+        port.broadcast_controls({**meta, "run": {"state": C.RUN_PAUSED, "step": 2}}, after_data=True)
+        port.flush()
+        assert port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_PAUSING
+        port.flush()
+        assert port.holding()
+        sub.snapshots_sent += 1
+        port.flush()
+        assert not port.holding()
+        assert w.decode_frame(link.pushed[-1]).meta["run"]["state"] == C.RUN_PAUSED
     finally:
         port.detach()
 
@@ -1393,4 +1578,115 @@ def test_controls_port_coalesced_points_preserved_before_drain():
         assert fifth_meta["interventions"]["points"] == points
         assert getattr(link, "_iv_points_rev", None) == 1
     finally:
+        port.detach()
+
+
+def test_pause_device_copy_wait_completes_or_cancels(ctl):
+    from types import SimpleNamespace
+    from caliper import _net_controls
+
+    for release in ("complete", "resume", "detach"):
+        queried = threading.Event()
+        ready = threading.Event()
+        done = threading.Event()
+
+        class Copy:
+            def ready(self):
+                queried.set()
+                return ready.is_set()
+
+        copy = Copy()
+        ring = SimpleNamespace(lock=threading.Lock(), pending=[copy], series={}, flush=lambda **kw: 1)
+        producer = SimpleNamespace(links=[])
+        loop = SimpleNamespace(call_soon_threadsafe=lambda fn: None)
+        server = SimpleNamespace(closed=False, ring=ring, producer=producer, _loop=loop)
+        port = _net_controls.ControlsPort(server, allow=True, native=False)
+        with ctl.lock:
+            ctl.state = C.RUN_PAUSED
+        errors = []
+
+        def wait_copy():
+            try:
+                port._before_wait()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=wait_copy)
+        worker.start()
+        try:
+            queried.wait()
+            assert not done.is_set()
+            if release == "complete":
+                ready.set()
+            elif release == "resume":
+                ctl._release()
+            else:
+                port.route.detach()
+            with ctl.lock:
+                ctl.cond.notify_all()
+            done.wait()
+            assert not errors
+            assert ring.pending == [copy]  # Cancellation never frees an unfinished device copy.
+        finally:
+            ready.set()
+            with ctl.lock:
+                ctl.cond.notify_all()
+            worker.join()
+            port.detach()
+
+
+def test_step_during_device_copy_wait_retains_its_checkpoint_count(ctl):
+    from types import SimpleNamespace
+    from caliper import _net_controls
+
+    queried = threading.Event()
+    ready = threading.Event()
+    done = threading.Event()
+    errors = []
+
+    class Copy:
+        def ready(self):
+            queried.set()
+            return ready.is_set()
+
+    copy = Copy()
+    ring = SimpleNamespace(lock=threading.Lock(), pending=[copy], series={}, flush=lambda **kw: 1)
+    link = SimpleNamespace(closed=False, may_control=True)
+    server = SimpleNamespace(
+        closed=False, ring=ring, producer=SimpleNamespace(links=[link]),
+        _loop=SimpleNamespace(call_soon_threadsafe=lambda fn: None),
+    )
+    port = _net_controls.ControlsPort(server, allow=True, native=False)
+    ctl.step()
+    assert ctl.pause()
+
+    def checkpoint():
+        try:
+            ctl.step()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            queried.set()
+            done.set()
+
+    worker = threading.Thread(target=checkpoint)
+    worker.start()
+    try:
+        queried.wait()
+        assert not errors
+        assert not done.is_set()
+        reply = port.route.on_control(link, w.Control(1, w.OP_STEP, count=2).to_meta())
+        assert reply["status"] == w.STATUS_OK
+        done.wait()
+        assert not errors
+        assert ctl.state == C.RUN_STEPPING and ctl.steps_left == 2
+        assert not ready.is_set() and ring.pending == [copy]
+        ctl.step()
+        assert ctl.state == C.RUN_STEPPING and ctl.steps_left == 1
+    finally:
+        ready.set()
+        ctl._release()
+        worker.join()
         port.detach()

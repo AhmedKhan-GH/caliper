@@ -117,6 +117,7 @@ public:
     const Result* action_result(const std::string& name) const;
     // The last refused request (pause, resume, step, set) and why.
     const Result& notice() const { return notice_; }
+    bool stop_pending() const { return pause_stop_request_ != 0; }
     // The clock of the last update.
     uint64_t now_ns() const { return now_ns_; }
 
@@ -219,6 +220,7 @@ private:
     std::map<uint32_t, std::string> ops_;      // pause/resume/step request -> op
     std::map<std::string, Result> results_;
     Result notice_;
+    uint32_t pause_stop_request_ = 0;
     uint64_t sel_version_ = 0;
     std::vector<LinkedSelection> selections_;
     std::string details_space_;

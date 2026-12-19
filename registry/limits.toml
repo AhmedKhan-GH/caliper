@@ -483,27 +483,24 @@ copies = [
     { file = "src/host/net/hub_internal.h", pattern = 'kReplyWaitMs = (?P<value>\d+);' },
 ]
 
+# Jupyter Client status and JupyterLab Interrupt Kernel: report busy until output completes.
+# https://jupyter-client.readthedocs.io/en/stable/messaging.html#kernel-status
+# https://jupyterlab.readthedocs.io/en/stable/user/commands.html
 [limit.wire_release_grace_ms]
-summary = "Grace period in milliseconds before a paused run with no controller resumes automatically."
-source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
-status = "active"
+summary = "Former pause release deadline after controller absence."
+source = "A transport route now holds a pause until explicit resume or route removal."
+status = "retired"
+replaced_by = "pause_route_lifetime"
 class = "wait"
-value = 10000
-copies = [
-    { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_RELEASE_GRACE_MS\s+(?P<value>\d+)u' },
-    { file = "python/caliper/_wire_controls.py", pattern = '^RELEASE_GRACE_MS = 10_000$' },
-]
+copies = []
 
 [limit.wire_order_wait_ms]
-summary = "Maximum time in milliseconds that a producer waits for data before it sends a pause. The hub has no such limit."
-source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
-status = "active"
+summary = "Former deadline before a producer sent a pause without its earlier data."
+source = "Earlier snapshots and series data now precede pause, with cancellation through resume."
+status = "retired"
+replaced_by = "pause_data_order"
 class = "wait"
-value = 2000
-copies = [
-    { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_ORDER_WAIT_MS\s+(?P<value>\d+)u' },
-    { file = "python/caliper/_wire_controls.py", pattern = '^ORDER_WAIT_MS = (?P<value>\d+)$' },
-]
+copies = []
 
 [limit.wire_recording_linger_ms]
 summary = "Duration in milliseconds that an opened recording remains listed after its last viewer leaves."
@@ -5565,14 +5562,12 @@ copies = [
 ]
 
 [limit.py_pause_copy_wait_s]
-summary = "Maximum wait in seconds for device copies to finish at a run pause."
-source = "Hang guard in `python/caliper/_net_controls.py` before the paused control state broadcasts."
-status = "active"
+summary = "Former device copy deadline at a run pause."
+source = "Earlier device copies now complete before pause. Resume cancels the wait and the ring retains the copies."
+status = "retired"
+replaced_by = "pause_device_copy_completion"
 class = "wait"
-value = 1.0
-copies = [
-    { file = "python/caliper/_net_controls.py", pattern = '^COPY_WAIT_S = (?P<value>[0-9.]+)\b' },
-]
+copies = []
 
 [limit.py_net_close_final_s]
 summary = "Maximum drain wait in seconds for final control frames during server shutdown."

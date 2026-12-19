@@ -3943,6 +3943,37 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
 // caliper.step(step) up to 1,999 sends {"state": "running", "step": 0} once
 // and no CONTROLS after it. The bar and the log name a step for a paused or
 // finished run, which stands at that step.
+TEST_CASE("live/controls: Stop cancels a pending pause and waits for the producer reply") {
+    ScriptedSource source;
+    source.ctl.run_state = CALIPER_NET_RUN_PAUSING;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+    REQUIRE(controls.resume());
+    REQUIRE(source.sent.size() == 1);
+    CHECK(source.sent[0].op == CALIPER_NET_OP_RESUME);
+    CHECK(controls.notice().text == "Stop requested.");
+    source.reply(1, CALIPER_NET_STATUS_QUEUED);
+    controls.update(&source, 0);
+    CHECK_FALSE(controls.why_not(CALIPER_NET_OP_RESUME).empty());
+    CHECK_FALSE(controls.why_not(CALIPER_NET_OP_STEP).empty());
+    CHECK_FALSE(controls.resume());
+    CHECK_FALSE(controls.step(1));
+    CHECK_FALSE(controls.pause());
+    CHECK(source.sent.size() == 1);
+    CHECK(controls.notice().text == "Stop requested.");
+    source.reply(1, CALIPER_NET_STATUS_OK);
+    controls.update(&source, 0);
+    CHECK(controls.notice().text == "Stopped.");
+    CHECK(controls.why_not(CALIPER_NET_OP_RESUME).empty());
+    REQUIRE(controls.resume());
+    source.session = "another-session";
+    controls.update(&source, 0);
+    CHECK(controls.notice().text.empty());
+    source.reply(2, CALIPER_NET_STATUS_OK);
+    controls.update(&source, 0);
+    CHECK(controls.notice().text.empty());
+}
+
 TEST_CASE("live/controls: the run state names a step where a paused or finished run stands") {
     caliper_live::Controls c;
     c.run_state = CALIPER_NET_RUN_RUNNING;
@@ -3952,7 +3983,7 @@ TEST_CASE("live/controls: the run state names a step where a paused or finished 
     c.step = 1500;   // resumed at step 1,500
     CHECK(caliper_live::run_state_text(c) == "running");
     c.run_state = CALIPER_NET_RUN_PAUSING;   // still the step of the last change
-    CHECK(caliper_live::run_state_text(c) == "pausing");
+    CHECK(caliper_live::run_state_text(c) == "Waiting for data before pause.");
     c.run_state = CALIPER_NET_RUN_PAUSED;
     c.step = 1999;
     CHECK(caliper_live::run_state_text(c) == "paused at step 1999");

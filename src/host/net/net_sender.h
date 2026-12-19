@@ -151,7 +151,9 @@ public:
 
     size_t queued(ConnId c);
     size_t control_bytes(ConnId c);
-    bool data_pending();
+    void begin_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends = std::nullopt);
+    bool data_pending(bool ordered = false);
+    void reset_data_wait();
     int controllers_count();
     bool has_capability_peer(const std::string& cap);
     std::vector<ConnId> peers_with_capability(const std::string& cap);
@@ -227,6 +229,7 @@ private:
         uint64_t interval_ns = 16666667;
         uint64_t last_sent_ns = 0;
         std::shared_ptr<const Snap> snap;
+        uint64_t snapshots_sent = 0;
         std::string eval_id;
         uint64_t next = 0;
     };
@@ -278,6 +281,14 @@ private:
         std::map<uint32_t, Sub> subs;
         uint64_t frames_out = 0, bytes_out = 0, superseded = 0, snapshots_sent = 0, series_sent = 0;
     };
+
+    struct DataWait {
+        std::string view;
+        std::optional<uint64_t> snapshot_end;
+        uint64_t series_end = 0;
+    };
+    std::optional<std::map<std::pair<ConnId, uint32_t>, DataWait>> data_wait_;
+    void capture_data_wait(const std::optional<std::map<std::string, uint64_t>>& series_ends);
 
     struct Asset {
         std::string content_type;

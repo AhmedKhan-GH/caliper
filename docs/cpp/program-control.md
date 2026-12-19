@@ -61,7 +61,7 @@ Actions run on the worker thread inside `session.step()` right after queued para
 
 ## Checkpoints and Pause Control
 
-Call `session.step()` once per iteration on the worker thread. When a viewer clicks **Pause** or **Step**, `session.step()` waits. The wait ends on resume, step, disconnect grace expiry, or close.
+Call `session.step()` once per iteration on the worker thread. When a viewer clicks **Pause** or **Step**, `session.step()` waits. The wait ends on resume, step, loss of the last route, or close. An explicit controller absence grace can also end the wait.
 
 A program can also pause itself at the next checkpoint when it detects an anomaly:
 
@@ -72,7 +72,7 @@ if (!std::isfinite(loss)) {
 session.step(iter);
 ```
 
-Set a custom disconnect grace period with `session.set_release_grace_ms(ms)` (default `10000` ms). Do not call `session.step()` manually if you also passed an optimizer to `caliper::watch(model, optimizer)`, because the watch callback calls `step()` automatically.
+A route holds a pause without an elapsed limit by default. An explicit `session.set_release_grace_ms(ms)` call sets the grace in milliseconds for controller absence. Negative values become zero. Do not call `session.step()` manually if you also passed an optimizer to `caliper::watch(model, optimizer)`, because the watch callback calls `step()` automatically.
 
 ## Linked Item Spaces
 

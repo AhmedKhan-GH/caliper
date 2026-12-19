@@ -1750,9 +1750,9 @@ def step(step=None) -> None:
     A waiting `step()` returns in these cases:
 
     - A viewer resumes the run or asks for a number of single steps.
-    - The server closes.
-    - No connection that may control has been open for 10 seconds. A page reload stays well
-      within this time.
+    - The last control route closes.
+
+    A viewer can reconnect while the run stays paused. A disconnect alone does not resume the run.
 
     While it waits, it still sets values and runs actions as they arrive. Ctrl-C, or the
     interrupt of a notebook, ends the wait with `KeyboardInterrupt`, and the run is no longer
@@ -1815,8 +1815,8 @@ def pause() -> bool:
 
     Use it for example when the loss stops being finite. A viewer resumes the run. When no stream
     server runs, no viewer could resume it. The call then does nothing and warns with a
-    `RuntimeWarning`. When a server runs but no connection may control it, the call warns that the
-    run resumes after 10 seconds.
+    `RuntimeWarning`. If the server has no controller, the run waits for one.
+    You can interrupt the wait with Ctrl+C.
 
     Returns:
         bool: `True` when the run is paused, `False` when no stream server runs.
