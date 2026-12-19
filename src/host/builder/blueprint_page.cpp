@@ -1634,8 +1634,10 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     im.refresh(session);
     Result r;
     bool clicked_command = false;
-    for (auto it = im.items.begin(); it != im.items.end();)
-        it = it->first == "menu:remove" ? std::next(it) : im.items.erase(it);
+    // The hidden driver must not see an old popup, bar or skipped pane.
+    im.items.clear();
+    im.browser_rect[2] = 0.0f;
+    if (im.builder) im.builder->clear_item_rects();
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
     im.clicked_tab.clear();
     im.no_instruments = prompt && prompt->instruments.tabs.empty();

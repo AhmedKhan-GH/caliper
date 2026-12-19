@@ -177,6 +177,10 @@ void BuilderPane::piece_item(const std::string& name) {
     draw_->item(name, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
 }
 
+void BuilderPane::clear_item_rects() {
+    if (draw_) draw_->items.clear();
+}
+
 bool BuilderPane::item_rect(const std::string& name, BlueprintRect* out) const {
     if (!draw_) return false;
     const auto it = draw_->items.find(name);
