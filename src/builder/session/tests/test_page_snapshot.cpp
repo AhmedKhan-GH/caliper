@@ -757,3 +757,42 @@ TEST_CASE("page.snapshot carries only the published resources of approved draw a
     CHECK(keys(refused) == std::vector<std::string>{"dynamic_source/score", "inspector/score", "scene/points",
                                                    "scene_source/score"});
 }
+
+TEST_CASE("page.snapshot versions distinguish workspaces with the same run and instrument") {
+    Fixture first("page_snapshot_workspace_first");
+    Fixture second("page_snapshot_workspace_second");
+    first.s->history().select_run("same-run");
+    second.s->history().select_run("same-run");
+
+    const auto before = first.snapshot(json::object());
+    REQUIRE(before.frame);
+    CHECK(before.instrument == "run42");
+    CHECK(before.frame->run == "same-run");
+    CHECK_FALSE(before.frame->workspace_generation.empty());
+
+    // Save writes a copy. Open selects it for the unpinned snapshot.
+    ok(*first.s, "instrument.save", {{"id", "other"}});
+    ok(*first.s, "instrument.open", {{"id", "other"}});
+    const auto tab = first.snapshot(json::object());
+    REQUIRE(tab.frame);
+    CHECK(tab.open_in_app);
+    CHECK(tab.instrument == "other");
+    CHECK(tab.frame->run == before.frame->run);
+    CHECK(tab.frame->workspace_generation == before.frame->workspace_generation);
+
+    const auto replacement = second.snapshot({{"known_blueprint", before.blueprint_version},
+                                              {"known_frame", before.frame_version}});
+    REQUIRE(replacement.frame);
+    CHECK(replacement.instrument == before.instrument);
+    CHECK(replacement.frame->run == before.frame->run);
+    CHECK(replacement.blueprint_version == before.blueprint_version);
+    CHECK(replacement.frame_version != before.frame_version);
+    CHECK(replacement.frame->workspace_generation != before.frame->workspace_generation);
+
+    auto older = page_snapshot_json(before);
+    older["frame"].erase("workspace_generation");
+    const auto decoded = page_snapshot_from_json(older);
+    REQUIRE_MESSAGE(decoded.ok(), decoded.why);
+    REQUIRE(decoded.snapshot.frame);
+    CHECK(decoded.snapshot.frame->workspace_generation.empty());
+}

@@ -32,6 +32,7 @@
 //                        a wait that ran out does not. The log line adds what
 //                        the surface shows (BlueprintPage::widget_facts())
 //   shot <name>          read the next frame back into <name>.png
+//   shot-event <name>    use the read-back result to finish the capture
 //   chat open|close      the side chat's toggle (chat_pane.h)
 //   chat focus           puts the keyboard into the chat's input
 //   chat until <state>   wait until the chat's state is <state> (ready,
@@ -307,13 +308,32 @@ public:
 
     // The read-back of the frame armed for the current `shot` step.
     void write_shot(uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
-        if (at_ >= steps_.size() || steps_[at_].verb != "shot") return;
+        if (at_ >= steps_.size() || (steps_[at_].verb != "shot" && steps_[at_].verb != "shot-event")) return;
         std::string why;
         const std::string file = (std::filesystem::path(shots_) / (steps_[at_].arg + ".png")).string();
         if (!export_write_png_atomic(file, rgba.data(), w, h, &why)) error_ = "cannot write " + file + ": " + why;
         else next("shot " + steps_[at_].arg + " (" + std::to_string(w) + "x" + std::to_string(h) + ", " + facts_ + ")");
     }
     void shot_failed(const std::string& why) { error_ = "shot failed: " + why; }
+
+    enum class MnistLaunch { initial, again };
+    bool take_mnist_launch_click(MnistLaunch action) {
+        if (!mnist_click_ || mnist_click_->action != action || !mnist_click_->release_event ||
+            !ImGui::GetIO().MouseReleased[ImGuiMouseButton_Left]) return false;
+        const auto& trail = ImGui::GetCurrentContext()->InputEventsTrail;
+        for (int i = trail.Size - 1; i >= 0; --i) {
+            const auto& event = trail[i];
+            if (event.Type != ImGuiInputEventType_MouseButton || event.MouseButton.Button != ImGuiMouseButton_Left)
+                continue;
+            if (event.EventId != *mnist_click_->release_event || event.MouseButton.Down) return false;
+            mnist_click_.reset();
+            return true;
+        }
+        return false;
+    }
+    void mnist_launch_refused() {
+        if (!done()) error_ = "MNIST launch refused";
+    }
 
     // The page the app shows ("landing", "blueprint", "live"), and the function
     // a dropped file reaches; the app sets both before each feed().
@@ -399,7 +419,14 @@ public:
         for (ImGuiKey k : held_keys_) io.AddKeyEvent(k, false);
         held_keys_.clear();
         if (mouse_down_) {
+            const auto& ctx = *ImGui::GetCurrentContext();
+            const auto event = ctx.InputEventsNextEventId;
             io.AddMouseButtonEvent(0, false);
+            // ImGui can queue the release for a later frame. Claim it only where the native action consumes it.
+            if (mnist_click_ && !mnist_click_->release_event) {
+                if (ctx.InputEventsNextEventId != event) mnist_click_->release_event = event;
+                else mnist_click_.reset();
+            }
             mouse_down_ = false;
         }
         if (right_down_) {
@@ -674,7 +701,14 @@ public:
                 click_.move_end = g.InputEventsNextEventId;
                 return;
             }
+            const auto& ctx = *ImGui::GetCurrentContext();
+            const auto event = ctx.InputEventsNextEventId;
             io.AddMouseButtonEvent(0, true);
+            mnist_click_.reset();
+            if (ctx.InputEventsNextEventId != event) {
+                if (page_ == "landing" && name == "demo-launch:mnist") mnist_click_ = MnistClick{MnistLaunch::initial};
+                if (page_ == "blueprint" && name == "page:run-again") mnist_click_ = MnistClick{MnistLaunch::again};
+            }
             mouse_down_ = true;
             return record_edge(before_press, true);
         }
@@ -1076,7 +1110,7 @@ public:
                 return patience_for(seconds, why);
             }
             next("the surface is " + want + (facts.empty() ? "" : " (" + facts + ")"));
-        } else if (s.verb == "shot") {
+        } else if (s.verb == "shot" || s.verb == "shot-event") {
             if (!armed_) {
                 facts_ = "surface " + page.widget_state() + ", focus " +
                          (page.focused_panel().empty() ? std::string("none") : page.focused_panel()) + ", undo " +
@@ -1090,7 +1124,7 @@ public:
 #endif
                 shot_requested_ = true;
                 armed_ = true;
-            } else if (patience_s_ >= 0.0 && frames_ > kPatience) {
+            } else if (s.verb == "shot" && patience_s_ >= 0.0 && frames_ > kPatience) {
                 error_ = "shot " + s.arg + ": no frame was read back";
             }
         } else if (s.verb == "chat") {
@@ -1606,6 +1640,11 @@ private:
     std::chrono::steady_clock::time_point step_start_ = std::chrono::steady_clock::now();
     double patience_s_ = 0.0;
     bool armed_ = false, shot_requested_ = false, quit_ = false, mouse_down_ = false, right_down_ = false;
+    struct MnistClick {
+        MnistLaunch action;
+        std::optional<unsigned int> release_event = {};
+    };
+    std::optional<MnistClick> mnist_click_;
     std::vector<ImGuiKey> held_keys_;
     std::vector<std::string> log_;
     std::string error_, facts_;

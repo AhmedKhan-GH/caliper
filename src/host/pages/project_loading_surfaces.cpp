@@ -233,8 +233,9 @@ void ProjectLoading::strip(ImRect& area, const LoadSurface* status, const RunRea
     area.Min.y = bottom;
 }
 
-void ProjectLoading::draw_instrument(BlueprintRuntime& runtime, ImRect area, const BlueprintLook& look,
-                                     const std::optional<LoadSurface>& status, const LoadFacts& facts) {
+ProjectLoading::InstrumentDraw ProjectLoading::draw_instrument(BlueprintRuntime& runtime, ImRect area, const BlueprintLook& look,
+                                     const std::optional<LoadSurface>& status, const LoadFacts& facts,
+                                     bool group_panel_loading) {
     const ImRect full_area = area;
     strip(area, status ? &*status : nullptr, nullptr);
     // The stored page cover of the instrument scope (BlueprintRuntime::page_covered): while it is covered
@@ -242,20 +243,23 @@ void ProjectLoading::draw_instrument(BlueprintRuntime& runtime, ImRect area, con
     const bool page_cover = runtime.page_covered();
     ViewLoading loading(true, page_cover);
     runtime.draw(area, look);
-    if (loading.gate() && !loading.gate()->complete()) runtime.collect_loading_sources();
-    if (runtime.page_covered()) {
+    const bool waiting = loading.gate() && !loading.gate()->complete();
+    if (waiting) runtime.collect_loading_sources();
+    if (runtime.page_covered() || (group_panel_loading && waiting)) {
         const caliper::LoadStage stage =
             loading.stage().value_or(caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the first frame"});
         const LoadSurface surface = report(stage, facts, status);
         cover(surface.stopped ? full_area : area, surface);
-        return;
+        return surface.stopped && !surface.can_evaluate
+            ? InstrumentDraw::terminal_cover : InstrumentDraw::loading_cover;
     }
-    if (page_cover)
+    if (page_cover || group_panel_loading)
         if (const auto surface = settle_scan()) {
             cover(area, *surface);
-            return;
+            return InstrumentDraw::loading_cover;
         }
     (void)end(!loading.has_status());
+    return InstrumentDraw::instrument;
 }
 
 }  // namespace caliper_host

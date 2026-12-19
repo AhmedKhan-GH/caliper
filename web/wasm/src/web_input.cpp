@@ -116,6 +116,14 @@ EMSCRIPTEN_KEEPALIVE void caliper_input_char(unsigned int codepoint) {
     ++g_counts.chars;
 }
 
+EMSCRIPTEN_KEEPALIVE void caliper_input_reset() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    io.AddFocusEvent(false);
+}
+
 EMSCRIPTEN_KEEPALIVE void caliper_input_focus(int focused) {
     ImGui::GetIO().AddFocusEvent(focused != 0);
 }
@@ -134,7 +142,10 @@ EM_JS(void, caliper_listen, (), {
         target.addEventListener(type, fn, opts);
         list.push([target, type, fn, opts]);
     }
-    function on(type, fn, opts) { onTarget(c, type, fn, opts); }
+    var enabled = true;
+    function on(type, fn, opts) {
+        onTarget(c, type, function(e) { if (enabled) fn(e); }, opts);
+    }
     function src(e) { return e.pointerType === "touch" ? 1 : e.pointerType === "pen" ? 2 : 0; }
     function mods(e) { return (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0); }
     function hasCapture(id) {
@@ -151,6 +162,18 @@ EM_JS(void, caliper_listen, (), {
 
     var downButtons = 0;
     var capturedPointerId = null;
+
+    Module["caliperSetInputEnabled"] = function(value) {
+        if (enabled === value) return;
+        enabled = value;
+        if (enabled) return;
+        var id = capturedPointerId;
+        capturedPointerId = null;
+        downButtons = 0;
+        if (id !== null && hasCapture(id)) c.releasePointerCapture(id);
+        c.blur();
+        _caliper_input_reset();
+    };
 
     function isTracked(e) {
         return capturedPointerId === null || e.pointerId === capturedPointerId;
@@ -253,6 +276,7 @@ EM_JS(void, caliper_listen, (), {
 });
 
 EM_JS(void, caliper_unlisten, (), {
+    delete Module["caliperSetInputEnabled"];
     var list = Module["caliperListeners"] || [];
     for (var i = 0; i < list.length; ++i) list[i][0].removeEventListener(list[i][1], list[i][2], list[i][3]);
     Module["caliperListeners"] = [];

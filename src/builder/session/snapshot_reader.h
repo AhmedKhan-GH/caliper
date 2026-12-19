@@ -37,6 +37,16 @@ struct Reader {
         *out = v->get<std::string>();
         return true;
     }
+    bool optional_str(const json& o, const char* key, const std::string& path, std::string* out) {
+        const auto it = o.find(key);
+        if (it == o.end() || it->is_null()) {
+            out->clear();
+            return true;
+        }
+        if (!it->is_string()) return fail(path + "." + key, "not a string");
+        *out = it->get<std::string>();
+        return true;
+    }
     bool boolean(const json& o, const char* key, const std::string& path, bool* out) {
         const json* v = field(o, key, path);
         if (!v) return false;

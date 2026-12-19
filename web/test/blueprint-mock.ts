@@ -19,6 +19,8 @@ export interface MockApp {
   snapshots: Record<string, Envelope | ((args: Json) => Envelope | Promise<Envelope>)>;
   requests: { name: string; args: Json; headers: Record<string, string> }[];
   instruments?: Record<string, string>;
+  session?: boolean;
+  beforeSnapshot?: (args: Json) => number | 'abort' | undefined;
 }
 
 export function snapshot(instrument: string, blueprint: Json | string, overrides: Json = {}): Json {
@@ -100,7 +102,8 @@ export async function mockApp(page: Page, app: MockApp, assets = WASM): Promise<
         body: fs.readFileSync(file) });
     }
     if (req.method() === 'POST' && url.pathname === '/v0/session') {
-      return viewer ? reply(200, { origin: 'viewer' }) : reply(401, { error: 'the launch code is used or expired' });
+      if (!viewer) return reply(401, { error: 'the launch code is used or expired' });
+      return reply(200, app.session ? { token: TOKEN, asset_token: TOKEN } : { origin: 'viewer' });
     }
     const name = /^\/v0\/commands\/([a-z._]+)$/.exec(url.pathname)?.[1];
     if (req.method() !== 'POST' || !name) return reply(404, { error: 'no such endpoint' });
@@ -113,7 +116,10 @@ export async function mockApp(page: Page, app: MockApp, assets = WASM): Promise<
       return reply(200, { id: 'api-1', ok: true, result: { instruments } });
     }
     if (name === 'page.snapshot') {
-      const response = app.snapshots[args.instrument];
+      const failure = app.beforeSnapshot?.(args);
+      if (failure === 'abort') return route.abort();
+      if (failure) return reply(failure, { error: 'snapshot transport failure' });
+      const response = app.snapshots[args.instrument ?? ''];
       if (response === undefined) {
         return reply(200, { id: 'api-1', ok: false,
           error: { code: 'instrument.not_found', message: 'No such instrument.', where: 'args.instrument' } });
@@ -145,6 +151,8 @@ export interface PageState {
   panelCount?: number;
   sourceCount?: number;
   requests: number;
+  disconnected: boolean;
+  workspaceGeneration?: string;
   page: Json;
 }
 

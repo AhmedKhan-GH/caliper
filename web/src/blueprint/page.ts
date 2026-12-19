@@ -1,7 +1,8 @@
 // The instrument page hosts one module instance and reads the app's snapshots.
 import { MAX_ACTIONS_PER_FRAME, WebAudioPlayer, isBrowserAudioEnabled,
   type AudioAction, type AudioSourceMeta, type UiAudioInfo } from '../audio/player.js';
-import { CONTROL_NOT_FOUND, INSTRUMENT_NOT_FOUND, PANEL_NOT_FOUND } from '../codes.gen.js';
+import { COMMAND_HANDLER_FAILED, COMMAND_QUEUE_FULL, COMMAND_SHUTDOWN,
+  CONTROL_NOT_FOUND, INSTRUMENT_NOT_FOUND, PANEL_NOT_FOUND } from '../codes.gen.js';
 import { PRODUCTS } from '../names.gen.js';
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { hasAdapter, LOADER_FILE } from '../wasm.js';
@@ -10,6 +11,7 @@ export interface PageCredentials { token: string; assetToken: string; origin: 'v
 
 interface PageParts {
   drawing: HTMLElement;
+  disconnect: HTMLElement;
   notice: HTMLElement;
   heading: HTMLElement;
   detail: HTMLElement;
@@ -39,6 +41,10 @@ interface PageInfo {
   audioSources?: Record<string, AudioSourceMeta>;
   audioStep?: number | null;
   audioRun?: string;
+  workspaceGeneration?: string;
+  replacing?: boolean;
+  terminalCover?: boolean;
+  run?: string;
 }
 
 interface SessionHandle {
@@ -51,6 +57,7 @@ interface SessionHandle {
   pageStats(): Record<string, unknown> | null;
   pageAction(action: PageAction): CloseResult;
   setPageConnection(state: Connection): void;
+  setPageInputEnabled(enabled: boolean): void;
   feedUiAudio(info: UiAudioInfo): boolean;
   destroy(): void;
 }
@@ -64,6 +71,7 @@ interface Loader {
     audio?: boolean;
     onUiAudio?(panel: string, actionsJson: string): void;
     onStopped(message: string): void;
+    onPageDraw(covered: boolean): void;
   }): Promise<SessionHandle>;
 }
 
@@ -84,10 +92,17 @@ export class BlueprintPage {
   private inFlight: Promise<void> | null = null;
   private audioPlayer: WebAudioPlayer | null = null;
   private audioFrame = 0;
+  private hasDrawn = false;
+  private validAnswer = false;
+  private publishInfo = false;
 
   constructor(private readonly parts: PageParts, private readonly base: URL, private readonly credentials: PageCredentials,
               private readonly instrument: string) {
     parts.reload.addEventListener('click', () => { void this.reloadView(); });
+  }
+
+  private get snapshotInstrument(): string {
+    return this.credentials.origin === 'viewer' ? this.instrument : '';
   }
 
   start(): void {
@@ -138,23 +153,24 @@ export class BlueprintPage {
       banner: notOpen && !this.state ? NOT_OPEN_BANNER : '',
       notOpen,
       requests: this.requests,
+      disconnected: !this.parts.disconnect.hidden,
       page,
       audio: this.audioPlayer?.uiAudioInfo() ?? null,
     };
   }
 
   setLayoutLocked(locked: boolean): void {
-    this.handle?.pageAction({ kind: 'layout-lock', locked });
+    if (!this.parts.drawing.inert) this.handle?.pageAction({ kind: 'layout-lock', locked });
   }
 
   closePanel(id: string): CloseResult {
-    return this.handle?.pageAction({ kind: 'close-panel', id }) ?? {
+    return (!this.parts.drawing.inert && this.handle?.pageAction({ kind: 'close-panel', id })) || {
       ok: false, error: { code: PANEL_NOT_FOUND, message: `The blueprint has no panel ${id}.`, where: 'args.id' },
     };
   }
 
   closeControl(id: string): CloseResult {
-    return this.handle?.pageAction({ kind: 'close-control', id }) ?? {
+    return (!this.parts.drawing.inert && this.handle?.pageAction({ kind: 'close-control', id })) || {
       ok: false, error: { code: CONTROL_NOT_FOUND, message: `The blueprint has no control ${id}.`, where: 'args.id' },
     };
   }
@@ -218,9 +234,9 @@ export class BlueprintPage {
   }
 
   private async readSnapshot(): Promise<void> {
-    // Before the mount, the request names only the instrument. This read also checks the link
-    // before the loader fetches assets. Later requests come directly from the module.
-    const body = this.handle?.snapshotRequest() ?? JSON.stringify({ instrument: this.instrument });
+    // Validate access before the loader fetches assets. The app session follows the open instrument.
+    const instrument = this.snapshotInstrument;
+    const body = this.handle?.snapshotRequest() ?? JSON.stringify(instrument ? { instrument } : {});
     let response: Response;
     try {
       this.requests++;
@@ -232,8 +248,8 @@ export class BlueprintPage {
     if (this.reads.signal.aborted) return;
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      this.setStatus('connected');
-      this.showCommandError(`http.${response.status}`);
+      if (this.hasDrawn && [404, 408, 409, 503, 504].includes(response.status)) this.showOffline();
+      else this.showCommandError(`http.${response.status}`);
       return;
     }
     if (!this.handle && !(await hasAdapter())) {
@@ -258,20 +274,62 @@ export class BlueprintPage {
       return;
     }
     const took = handle.applySnapshot(text);
-    const previous = this.info;
-    const info = this.info = handle.pageInfo();
-    this.setStatus('connected');
+    const info = handle.pageInfo();
     if (!took || !info?.hasBlueprint) {
-      this.showCommandError(info && !took && info.answer !== 'ok' ? info.answer : '');
+      const answer = info?.answer ?? '';
+      if (answer === 'pending') {
+        this.validAnswer = false;
+        this.enableInput(false);
+        this.showDrawing();
+      } else if (this.hasDrawn && [COMMAND_QUEUE_FULL, COMMAND_SHUTDOWN, COMMAND_HANDLER_FAILED, 'invalid'].includes(answer)) {
+        this.showOffline();
+      } else {
+        this.showCommandError(answer === 'ok' ? '' : answer);
+      }
       return;
     }
-    this.syncAudio(info, previous);
-    const title = `${info.title || this.instrument} · ${PRODUCTS.web.title}`;
-    if (document.title !== title) document.title = title;
-    this.state = null;
+    this.validAnswer = true;
+    this.publishInfo = true;
+    const previous = this.info;
+    if (info.replacing || !previous || previous.instrument !== info.instrument || previous.openInApp !== info.openInApp ||
+        previous.workspaceGeneration !== info.workspaceGeneration || previous.run !== info.run)
+      this.enableInput(false);
+    this.showDrawing();
+  }
+
+  private showDrawing(): void {
+    this.state = this.parts.disconnect.hidden ? null : 'Disconnected from Caliper server';
     this.parts.notice.hidden = true;
     this.parts.status.hidden = true;
     this.parts.drawing.classList.remove('quiet');
+  }
+
+  private enableInput(enabled: boolean): void {
+    if (this.parts.drawing.inert === !enabled) return;
+    this.handle?.setPageInputEnabled(enabled);
+    this.parts.drawing.inert = !enabled;
+  }
+
+  private didDraw(covered: boolean): void {
+    if (!this.handle || this.reads.signal.aborted || this.parts.drawing.classList.contains('quiet')) return;
+    if (this.validAnswer) {
+      const info = this.publishInfo || (covered && this.status === 'offline') ? this.handle.pageInfo() : null;
+      if (!covered || info?.terminalCover) {
+        this.setStatus('connected');
+        this.parts.disconnect.hidden = true;
+        this.state = null;
+      }
+      if (!covered) this.hasDrawn = true;
+      if (info && !info.replacing) {
+        this.publishInfo = false;
+        const previous = this.info;
+        this.info = info;
+        this.syncAudio(info, previous);
+        const title = `${info.title || this.instrument} · ${PRODUCTS.web.title}`;
+        if (document.title !== title) document.title = title;
+      }
+    }
+    this.enableInput(this.validAnswer && !covered);
   }
 
   private async mount(): Promise<SessionHandle | null> {
@@ -281,12 +339,13 @@ export class BlueprintPage {
       const loader = await import(/* @vite-ignore */ assetBase + LOADER_FILE + assetQuery) as Loader;
       if (this.reads.signal.aborted) return null;
       const handle = await loader.mountCaliperViews(this.parts.drawing, {
-        feed: 'session', instrument: this.instrument, assetBase, assetQuery,
+        feed: 'session', instrument: this.snapshotInstrument, assetBase, assetQuery,
         ...(this.audioEnabled ? {
           audio: true,
           onUiAudio: (_panel: string, actionsJson: string) => this.applyAudioActions(actionsJson),
         } : {}),
         onStopped: (message) => this.showStopped(message),
+        onPageDraw: (covered) => this.didDraw(covered),
       });
       if (this.reads.signal.aborted) {
         handle.destroy();
@@ -297,6 +356,7 @@ export class BlueprintPage {
       await handle.ready;
       if (this.reads.signal.aborted) return null;
       handle.setPageConnection(this.status);
+      handle.setPageInputEnabled(false);
       return handle;
     } catch (error) {
       if (this.reads.signal.aborted) return null;
@@ -317,7 +377,8 @@ export class BlueprintPage {
 
   private syncAudio(info: PageInfo, previous: PageInfo | null): void {
     if (!this.audioEnabled) return;
-    if (previous && (info.instrument !== previous.instrument || info.audioRun !== previous.audioRun)) {
+    if (previous && (info.instrument !== previous.instrument || info.audioRun !== previous.audioRun ||
+        info.workspaceGeneration !== previous.workspaceGeneration)) {
       this.disposeAudio();
     }
     if (!this.audioPlayer) {
@@ -390,11 +451,13 @@ export class BlueprintPage {
     const handle = this.handle;
     this.handle = null;
     this.info = null;
+    this.hasDrawn = this.validAnswer = false;
     if (keepStats && handle) this.lastStats = handle.stats;
     handle?.destroy();
   }
 
   private showCommandError(code: string): void {
+    this.setStatus('connected');
     this.disposeAudio();
     if (code === 'http.401' || code === 'http.403') {
       this.stop();
@@ -442,12 +505,22 @@ export class BlueprintPage {
 
   private showOffline(): void {
     this.setStatus('offline');
-    if (this.parts.drawing.classList.contains('quiet')) this.showNotice('Offline', this.instrument);
+    this.validAnswer = false;
+    if (this.hasDrawn && !this.parts.drawing.classList.contains('quiet')) {
+      this.enableInput(false);
+      this.parts.disconnect.hidden = false;
+      this.showDrawing();
+    } else {
+      this.showNotice('Offline', this.instrument);
+    }
   }
 
   private showNotice(label: string, detail = '', reload = false): void {
     this.state = label;
     const parts = this.parts;
+    this.validAnswer = false;
+    this.enableInput(false);
+    parts.disconnect.hidden = true;
     parts.drawing.classList.add('quiet');
     parts.heading.textContent = label;
     parts.detail.textContent = detail;

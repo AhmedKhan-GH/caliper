@@ -98,7 +98,7 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
           onFrame, onUiState, onUiPick, onUiCursor, onUiAudio, audio = false, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '',
-          instrument = '', onStopped } = options;
+          instrument = '', onStopped, onPageDraw } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw webGpuUnavailable('caliper-views: this browser has no WebGPU');
 
@@ -220,6 +220,9 @@ export async function mountCaliperViews(container, options = {}) {
         ready();
       },
       onPageFailure,
+      onPageDraw: (covered) => {
+        if (!destroyed && readiness !== 'failed') onPageDraw?.(covered);
+      },
       onDataView: (v, dataView) => { if (onDataView && (!view || v === view)) onDataView(dataView, v); },
       onEvent: (v, type, detail) => {
         if (onEvent) onEvent({ view: v, type, detail });
@@ -400,6 +403,10 @@ export async function mountCaliperViews(container, options = {}) {
       } finally {
         module._free(ptr);
       }
+    },
+    // Blocks local input, including a gesture that already holds pointer capture.
+    setPageInputEnabled(enabled) {
+      if (!destroyed && feed === 'session') module['caliperSetInputEnabled']?.(enabled);
     },
     setPageConnection(state) {
       if (destroyed || feed !== 'session') return;

@@ -47,14 +47,19 @@ public:
     struct Applied {
         bool blueprint = false;   // a new blueprint: the runtime gets it with set_blueprint()
         bool reload_pieces = false;  // drop cached programs before the next draw
+        bool scope = false;       // a different instrument, app state, run or workspace
+        bool pending = false;     // retain the last complete view until a new snapshot arrives
+        bool stage_workspace = false; // ready for a separate browser draw before replacing this mirror
+        bool drop_override = false;
         bool frame = false;       // a new frame
         std::string why;          // why the snapshot was not applied; empty when it was
     };
     // Applies one snapshot. A part that is absent keeps what the mirror has.
-    Applied apply(caliper_builder::PageSnapshot snapshot);
+    Applied apply(const caliper_builder::PageSnapshot& snapshot, bool defer_workspace = false);
 
     const std::optional<caliper_builder::blueprint::Blueprint>& blueprint() const { return blueprint_; }
     const std::string& instrument() const { return instrument_; }
+    const std::string& workspace_generation() const { return workspace_generation_; }
     bool open_in_app() const { return open_in_app_; }
     // The versions that the next request names as known_blueprint and known_frame.
     const std::string& blueprint_version() const { return blueprint_version_; }
@@ -88,7 +93,7 @@ private:
 
     std::unique_ptr<Parts> parts_;
     std::optional<caliper_builder::blueprint::Blueprint> blueprint_;
-    std::string instrument_;
+    std::string instrument_, workspace_generation_;
     bool open_in_app_ = false;
     std::string blueprint_version_, frame_version_;
     std::uint64_t document_id_ = 0;

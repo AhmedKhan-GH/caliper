@@ -217,6 +217,7 @@ add_library(caliper_page_runtime STATIC
     ${_builder}/catalog/catalog_entry.cpp
     ${_builder}/catalog/text_util.cpp
     ${_builder}/commands/command.cpp
+    ${_builder}/commands/sha256.cpp
     ${_builder}/loaders/tensor.cpp
     ${_builder}/loaders/tensor_ops.cpp
     ${_builder}/programs/compose_derive.cpp

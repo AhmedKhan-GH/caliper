@@ -152,14 +152,22 @@ void WebGpuRenderer::release_retired() {
 }
 
 void WebGpuRenderer::render(int fb_w, int fb_h) {
-    if (!surface_ || fb_w <= 0 || fb_h <= 0) return release_retired();
+    submit_frame(fb_w, fb_h);
+}
+
+bool WebGpuRenderer::submit_frame(int fb_w, int fb_h) {
+    if (!surface_ || fb_w <= 0 || fb_h <= 0) {
+        release_retired();
+        return false;
+    }
     if (fb_w != surf_w_ || fb_h != surf_h_) configure_surface(fb_w, fb_h);
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(surface_, &st);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
         st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
-        return release_retired();
+        release_retired();
+        return false;
     }
     WGPUTextureView view = wgpuTextureCreateView(st.texture, nullptr);
 
@@ -208,6 +216,7 @@ void WebGpuRenderer::render(int fb_w, int fb_h) {
     wgpuTextureRelease(st.texture);
     // The views released during this frame: its bind groups are gone now.
     release_retired();
+    return true;
 }
 
 void WebGpuRenderer::on_work_done(double submitted_ms) {

@@ -2,7 +2,7 @@
 
 Caliper API is the HTTP interface to Caliper App. It lists instruments, launches an instrument, accepts data streams over the [Caliper Net](../reference/wire-protocol.md), and returns captures of the frame the app draws. It also runs command layer operations for blueprints, loaders, and sources with undo, journaling, and approvals, and it serves Caliper Web for blueprint-based instruments. The HTTP interface listens on `127.0.0.1` only, and tokens protect every request. It stays off unless the app starts with `--api` or the [side chat or Open in browser starts it](#app-startup).
 
-Frame capture works in the app window on Metal and in windowless mode, `caliper shot --api`. Command endpoints exist in the app, `caliper dev`, and `caliper shot` when built with `CALIPER_WITH_BUILDER`. A build without the builder answers 404 on them, and `caliper-mcp` reads that as an app without a command layer. The Windows build refuses `--api`, as [Caliper CLI](../reference/cli.md#windows-limits) describes.
+Frame capture works in Metal and Linux Vulkan app windows and in windowless mode, `caliper shot --api`. Command endpoints exist in the app, `caliper dev`, and `caliper shot` when built with `CALIPER_WITH_BUILDER`. A build without the builder answers 404 on them, and `caliper-mcp` reads that as an app without a command layer. The Windows build refuses `--api`, as [Caliper CLI](../reference/cli.md#windows-limits) describes.
 
 | Method and Path | Function |
 |---|---|
@@ -220,7 +220,7 @@ If a library launch returns HTTP `409` with `{"error":"The previous instrument p
 
 Returns the frame that the app draws as an opaque PNG. The app reads the frame back at the end of the next frame without extra redraws. Behavior depends on the mode:
 
-- In the app window, the PNG matches the presented window frame at framebuffer resolution. Capture works with a hidden window too ([`--hidden`](../reference/cli.md#hidden-window)), which lets tests and agents drive the full app offscreen. On GL and Vulkan renderers, capture answers 501 with the reason.
+- In the app window, the PNG matches the presented window frame at framebuffer resolution. Metal and Linux Vulkan support window capture, including hidden windows ([`--hidden`](../reference/cli.md#hidden-window)). Capture answers 501 with the reason if the renderer lacks window capture support.
 - In windowless mode, the PNG matches the offscreen canvas at `caliper shot --size` (1600 by 1000 by default).
 
 A capture answers 504 if no frame draws within 5 seconds.
@@ -350,7 +350,9 @@ The page shows `WebGPU unavailable` when the browser cannot use WebGPU. A render
 
 On a browser session page, `Reload` starts the renderer again with the session that the page holds in memory. On a viewer page, `Reload` opens the viewer link again. The page waits for this button after a graphics error.
 
-The app supplies live instrument data while the instrument is open. For a saved instrument that is not open, the page shows a banner. The snapshot then excludes the open session data, as described in [Page Snapshot](#page-snapshot).
+The browser session follows the open instrument. The page covers the display during a tab, run, or workspace change until every panel has a snapshot and the runtime can draw it. The viewer link stays on the named instrument. If the named instrument is closed, the viewer shows a banner and reads its saved data.
+
+During a temporary loss of the connection, the page dims the last view and shows **Disconnected from Caliper server**. The page restores input after it accepts a snapshot and draws the instrument. The page stops its reads if the app refuses the credential.
 
 ### Panel Data
 
@@ -380,7 +382,9 @@ The response has two parts. Each part has a version. The blueprint part holds th
 
 The frame part holds panel data, state and control values, picks, the cursor, retained steps, and resources at the cursor. It also holds run state, progress, load data, and panel notices. All panels read the same source publication in a frame. Resource data includes only published resources for eligible UI and scene programs and their bound inputs. Audio sample data stays on the audio route.
 
-The page sends `known_blueprint` and `known_frame` with the versions it has. The response omits each part whose version did not change. Omit `cursor_step` to use the app cursor. Use an integer to read at a held step or `null` to read the latest publication. The frame echoes the override as `page_step`. The request leaves the app cursor unchanged.
+The optional `frame.workspace_generation` is an opaque identifier for the workspace session. It stays the same across tab changes and changes when the app opens a new workspace session. The frame version includes this identifier. A frame from an earlier app can omit the identifier. A source or slot with an evaluation can carry `evaluation_id` and `parent_evaluation`.
+
+Omit `instrument` to read the open instrument. Set `instrument` to read a named instrument. The page sends `known_blueprint` and `known_frame` with the versions it has. The response omits each part whose version did not change. Omit `cursor_step` to use the app cursor. Use an integer to read at a held step or `null` to read the latest publication. The frame echoes the override as `page_step`. When retained steps exist, the app clamps an integer request to the current retained range. The request leaves the app cursor unchanged.
 
 For a saved instrument that is not open in the app, `open_in_app` is false. The response includes the saved blueprint, its pinned workspace pieces, and panel data as `panel.data` reads it. It excludes session values, picks, cursor, kept steps, resources, run data, and notices.
 
@@ -396,7 +400,9 @@ Requests that read or change app state wait for the app frame thread, which proc
 | Concurrent requests queued for frame thread | 8 | 503 with `Retry-After: 1` |
 | Request header size | 16 KiB | 431 |
 | Command body size | 1 MiB | 413 from header without body read |
-| Command body arrival timeout | 10 s | 408 |
+| Complete request head | 60 s | 408 |
+| Idle interval between command body reads that transfer bytes | 60 s | 408 |
+| Idle interval between response writes that transfer bytes | 60 s | Connection closes |
 | Held commands (active, pending approval, or queued) | 32 | 503 with `Retry-After: 1` |
 | Approval wait for `mcp` or `agent` command | 120 s | 200 with `command.approval_timeout` |
 | Result wait for a held command | 600 s | 504. The command may still complete |
@@ -407,7 +413,7 @@ Stream bounds match hub bounds ([Hub Setup](../python/stream-links.md#hub-setup)
 The development stand-in uses `CommandServer`. Its HTTP limits follow [nginx 1.28.0](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c).
 The complete request head must arrive within 60 seconds. Each body read and response write allows 60 seconds between byte transfers.
 Input expiry answers with HTTP 408. Output expiry closes the connection.
-Before close, unread input drains for at most 30 seconds, with at most 5 seconds between reads.
+Before close, the stand-in reads unread input for at most 30 seconds, with at most 5 seconds between reads that transfer bytes. It stops before the next read once it has drained at least 8 MiB. The last read can cross that threshold by part of a 16 KiB chunk.
 The [nginx HTTP core documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout) describes these intervals.
 
 ## Errors
@@ -418,16 +424,16 @@ The HTTP interface answers errors with a JSON object `{"error": "<what went wron
 |---|---|
 | 400 | Malformed instrument id or approval id. For a command: `X-Caliper-Origin` is not `viewer` with the viewer token, a checked header repeats, `Content-Length` is non-numeric, or body is not JSON. |
 | 401 | Token is missing, wrong, or revoked. |
-| 403 | `Host` or `Origin` header is refused, or the viewer token requests routes beyond the blueprint page, its three files, and its three commands. |
+| 403 | `Host` or `Origin` header is refused, or the viewer token requests routes beyond the blueprint page, its three files, and its four read commands. |
 | 404 | Unknown endpoint or instrument (`app.instrument_not_found`), or a command endpoint in an app without a command layer. |
 | 405 | Endpoint expects another method, named in `Allow`. |
-| 408 | Command body did not arrive within 10 s of its headers. |
+| 408 | The complete request head or the command body read exceeded its limit. |
 | 409 | The instrument cannot launch, or the workspace changed before command dispatch. |
 | 411 | Command request lacked `Content-Length`. |
 | 413 | Non-command request carried a body, or command body exceeded 1 MiB. |
 | 415 | Command body did not use `application/json`. |
 | 426 | `GET` on `/v3/stream` or `/v0/stream` was not a WebSocket upgrade. |
-| 501 | Window capture on GL or Vulkan renderer, or command sent with `Transfer-Encoding`. |
+| 501 | The renderer lacks window capture support, or the command uses `Transfer-Encoding`. |
 | 503 | Frame thread queue full, 32 commands held, or app shutdown in progress. |
 | 504 | Frame thread did not accept the request within 5 s, or held command returned no result within 600 s. |
 

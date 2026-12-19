@@ -67,5 +67,6 @@ struct RetainedEvaluation {
 // Select a logical tensor from an immutable, identified publication.
 EvaluationTensor read_evaluation_tensor(const TensorData& frame, std::string_view role);
 std::optional<std::int64_t> evaluation_frame_step(const TensorData& frame);
+std::string evaluation_frame_id(const TensorData& frame);
 
 }  // namespace caliper_builder

@@ -84,7 +84,7 @@ bool any_popup_open() {
     return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 constexpr const char* kRunAgainLabel = "Run Again";
-constexpr const char* kBrowserNote = "the browser shows the saved instrument";
+constexpr const char* kBrowserNote = "the browser shows the open instrument";
 
 // The data of the open blueprint's panels through the session, kept off the
 // session while its worker runs a long command (AppSession::worker_busy()):
@@ -867,8 +867,8 @@ struct BlueprintPage::Impl {
         browser_why = open_in_browser(saved_id);
         if (browser_why.empty()) browser_given = saved_id;
     }
-    // Open in browser uses the saved file: once its link is out, and the open blueprint has
-    // changes since, the page says that the browser shows the saved one.
+    // The saved instrument identifies the link. The app session follows the displayed blueprint,
+    // including unsaved changes.
     std::string browser_note() const {
         return dirty && !saved_id.empty() && browser_given == saved_id ? kBrowserNote : std::string();
     }

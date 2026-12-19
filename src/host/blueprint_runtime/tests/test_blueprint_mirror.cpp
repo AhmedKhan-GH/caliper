@@ -364,6 +364,7 @@ TEST_CASE("mirror: the saved copy drops app values even when it uses the same bl
     saved.blueprint_version = m.blueprint_version();
     saved.frame_version = "saved";
     saved.frame.emplace();
+    saved.frame->panels = snapshot(kInstrument, 50).frame->panels;
     REQUIRE(m.apply(std::move(saved)).why.empty());
     CHECK(m.values().value(state_ref("digit")) == 0);
     CHECK(m.values().value(state_ref("mode")) == "a");
@@ -412,6 +413,82 @@ TEST_CASE("mirror: an unchanged saved instrument keeps its blueprint and frame")
     CHECK(m.frame_version().empty());
 }
 
+TEST_CASE("mirror: a new retained evaluation refreshes the prepared panels at the same held step") {
+    auto first = snapshot(R"toml(caliper_blueprint = 4
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "ink"
+primitive = "ui"
+bind = { ink = "input" }
+[[panel]]
+id = "layer"
+primitive = "ui"
+bind = { activation = "activation" }
+)toml", 4);
+    first.frame->workspace_generation = "workspace-a";
+    first.frame->cursor = {4, 4, 4, false, false, 1.0};
+    first.frame->kept_steps = {4};
+    const auto evaluation = [](const char* panel, const char* slot, const char* binding, char id, float value) {
+        auto tensor = f32(slot, binding, {1}, {value});
+        tensor.evaluation_id = std::string(32, id);
+        tensor.parent_evaluation = std::string(32, 'a');
+        tensor.step = 4;
+        auto record = std::make_shared<cb::PanelData>(data({tensor}, blueprint::Primitive::ui, panel));
+        record->generation = 77;
+        return record;
+    };
+    first.frame->panels = {evaluation("ink", "ink", "input", 'c', 3),
+                           evaluation("layer", "activation", "activation", 'c', 4)};
+    BlueprintMirror mirror;
+    REQUIRE(mirror.apply(first).frame);
+    REQUIRE(mirror.blueprint());
+    auto held = mirror.history().cursor();
+    REQUIRE(mirror.history().set_cursor(held).step == 4);
+    BlueprintTextures textures;
+    BlueprintRuntime runtime(textures);
+    runtime.set_blueprint(*mirror.blueprint());
+    runtime.set_source(&mirror.panels());
+    runtime.set_instrument_state(&mirror.values(), &mirror.history());
+    const auto prepared = [&](const char* panel, const char* slot) -> const PreparedUiRawSource& {
+        const auto* view = runtime.prepared(panel);
+        REQUIRE(view);
+        REQUIRE(view->ui.raw_sources.count(slot));
+        return view->ui.raw_sources.at(slot);
+    };
+    runtime.update();
+    CHECK(prepared("ink", "ink").tensor.element(0) == 3);
+    CHECK(prepared("layer", "activation").tensor.element(0) == 4);
+    const auto revision = mirror.panels().revision();
+
+    auto next = first;
+    next.blueprint_text.reset();
+    next.frame_version = "evaluation-d";
+    next.frame->page_step = 4;
+    next.frame->panels = {evaluation("ink", "ink", "input", 'd', 5),
+                          evaluation("layer", "activation", "activation", 'd', 6)};
+    REQUIRE(mirror.apply(next).frame);
+    CHECK(mirror.panels().revision() == revision);
+    CHECK(mirror.page_step() == 4);
+    CHECK(mirror.history().frame_cursor().step == 4);
+    CHECK(mirror.workspace_generation() == "workspace-a");
+    runtime.update();
+    CHECK(prepared("ink", "ink").tensor.element(0) == 5);
+    CHECK(prepared("layer", "activation").tensor.element(0) == 6);
+
+    const auto serial = prepared("ink", "ink").serial;
+    next.frame_version = "same-evaluation-d";
+    REQUIRE(mirror.apply(next).frame);
+    runtime.update();
+    CHECK(prepared("ink", "ink").serial == serial);
+}
+
 TEST_CASE("mirror: the app's runtime keeps the refusals behind its notices, which page.snapshot carries") {
     BlueprintTextures textures;
     BlueprintRuntime rt(textures);
@@ -428,4 +505,87 @@ TEST_CASE("mirror: the app's runtime keeps the refusals behind its notices, whic
     CHECK(rt.command_refusals().count("p") == 1);
     rt.note_command_result("p", "run.eval", cb::CommandResult::success("", json::object()), gen);
     CHECK(rt.command_refusals().empty());
+}
+
+TEST_CASE("mirror: a same-run tab keeps the hold and a different workspace clears it after a complete frame") {
+    BlueprintMirror m;
+    auto first = snapshot(kInstrument, 50);
+    first.frame->workspace_generation = "workspace-a";
+    REQUIRE(m.apply(std::move(first)).frame);
+    auto wanted = m.history().cursor();
+    wanted.live = false;
+    wanted.step = 20;
+    CHECK(m.history().set_cursor(wanted).step == 20);
+
+    auto tab = snapshot(kInstrument, 60);
+    tab.instrument = "second-tab";
+    tab.blueprint_text.reset();
+    tab.frame->workspace_generation = "workspace-a";
+    tab.frame->cursor.first = 30;
+    tab.frame->kept_steps = {30, 40, 60};
+    tab.frame->page_step = 30;
+    auto cold_tab = tab;
+    cold_tab.frame_version = "cold";
+    cold_tab.frame->cursor.first = cold_tab.frame->cursor.latest;
+    cold_tab.frame->kept_steps.clear();
+    cold_tab.frame->page_step = 20;
+    REQUIRE(m.apply(cold_tab).frame);
+    CHECK(m.page_step() == 20);
+    CHECK(m.history().frame_cursor().step == 20);
+
+    const auto applied_tab = m.apply(tab);
+    CHECK(applied_tab.frame);
+    CHECK_FALSE(applied_tab.scope);
+    CHECK(m.page_step() == 30);
+    CHECK(m.history().frame_cursor().step == 30);
+
+    REQUIRE(m.values().set_state("digit", 7, "p", cb::CommandOrigin::ui, nullptr).ok());
+    auto next = snapshot(kInstrument, 70);
+    next.instrument = tab.instrument;
+    next.frame->workspace_generation = "workspace-b";
+    next.frame->page_step = 30;
+    next.frame->progress = nullptr;
+    const auto needs_retake = m.apply(next);
+    CHECK(needs_retake.pending);
+    CHECK(needs_retake.drop_override);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.page_step() == 30);
+
+    next.frame->page_step.reset();
+    auto partial = next;
+    partial.frame->panels.clear();
+    CHECK(m.apply(std::move(partial)).pending);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.values().value(state_ref("digit")) == 7);
+
+    auto source_wait = next;
+    auto panel = std::make_shared<cb::PanelData>(*next.frame->panels.front());
+    panel->sources = {{"m.loss", "y", caliper::SourceState::pending}};
+    source_wait.frame->panels = {panel};
+    CHECK(m.apply(source_wait).pending);
+    CHECK(m.workspace_generation() == "workspace-a");
+    CHECK(m.values().value(state_ref("digit")) == 7);
+    const auto explicit_unavailable = [&] {
+        auto unavailable = source_wait;
+        auto record = std::make_shared<cb::PanelData>(*panel);
+        record->sources.front().state = caliper::SourceState::unavailable;
+        unavailable.frame->panels = {record};
+        return unavailable;
+    }();
+    CHECK(m.apply(explicit_unavailable, true).stage_workspace);
+    auto terminal = source_wait;
+    terminal.frame->load_state = "failed";
+    CHECK(m.apply(terminal, true).stage_workspace);
+    CHECK(m.apply(next, true).stage_workspace);
+    CHECK(m.values().value(state_ref("digit")) == 7);
+
+    const auto applied_workspace = m.apply(std::move(next));
+    CHECK(applied_workspace.frame);
+    CHECK(applied_workspace.scope);
+    CHECK(m.instrument() == tab.instrument);
+    CHECK(m.history().run() == tab.frame->run);
+    CHECK(m.workspace_generation() == "workspace-b");
+    CHECK_FALSE(m.page_step());
+    CHECK(m.values().value(state_ref("digit")) == 4);
+    CHECK(m.run().progress_state().is_null());
 }

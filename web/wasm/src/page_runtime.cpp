@@ -125,7 +125,8 @@ struct PageAudio {
 };
 
 struct Page {
-    explicit Page(std::string id) : instrument(std::move(id)) {}
+    Page(CaliperCore* host, std::string id) : core(host), instrument(std::move(id)) {}
+    CaliperCore* const core;
     std::string instrument;   // the instrument that the page's address names; empty: the open one
     caliper_host::BlueprintTextures textures;
     caliper_host::BlueprintMirror mirror;
@@ -134,7 +135,13 @@ struct Page {
     // The loading surfaces of the app's blueprint page, over the mirror's run: the run's status strip, the
     // cover of the whole instrument while it loads, and the stage that the cover reports.
     caliper_host::ProjectLoading load;
-    std::string load_instrument;   // the instrument that `load` belongs to
+    bool waiting = false;         // the accepted mirror stays intact until the replacement arrives
+    bool starting = false;
+    bool drop_override = false;
+    bool group_loading = false;
+    bool covered = true;          // whether the draw being prepared covers the instrument
+    bool terminal_cover = false;
+    bool transition_cover = false;
     // The notices that the runtime shows now, from the last frame.
     std::map<std::string, cb::SnapshotNotice> notices;
     std::string answer = "connecting";   // the last answer's state: ok, or the refusal's code
@@ -153,6 +160,11 @@ struct Page {
     ImRect area;   // where the instrument drew in the last frame
 };
 std::unique_ptr<Page> g_page;
+std::unique_ptr<Page> g_replacement;
+bool g_submitted_cover = true;
+bool g_submitted_terminal = false;
+
+Page& drawing_page() { return g_replacement ? *g_replacement : *g_page; }
 
 std::string string_field(const json& object, const char* key) {
     const auto field = object.find(key);
@@ -178,7 +190,10 @@ json page_info(Page& p) {
     json info{{"answer", p.answer}, {"hasBlueprint", blueprint.has_value()}, {"instrument", p.mirror.instrument()},
             {"title", page_title(p)}, {"openInApp", p.mirror.open_in_app()}, {"layoutLocked", p.layout_locked},
             {"panelCount", panel_count(p)}, {"sourceCount", blueprint ? blueprint->sources.size() : 0},
-            {"progress", p.mirror.open_in_app() ? p.mirror.run().progress_state() : json()}};
+            {"progress", p.mirror.open_in_app() ? p.mirror.run().progress_state() : json()},
+            {"run", p.mirror.history().run()}, {"loadState", p.starting ? "starting" : p.mirror.load_state()},
+            {"workspaceGeneration", p.mirror.workspace_generation()}, {"replacing", bool(g_replacement)},
+            {"terminalCover", g_submitted_terminal}};
     if (caliper_audio::enabled()) {
         const auto cur = p.mirror.history().cursor();
         info["audioStep"] = cur.live ? cur.latest : cur.step;
@@ -397,7 +412,7 @@ json program_stats(const Page& p, const std::map<std::string, json>& drawn) {
     json programs = json::array();
     const auto& blueprint = p.mirror.blueprint();
     if (!blueprint) return programs;
-    for (const cb::ProgramStatus& st : caliper_host::app_draw_status_host()->status()) {
+    for (const cb::ProgramStatus& st : p.runtime.draw_program_status()) {
         const auto* program = blueprint->find_program(st.id);
         if (!program || !program->panel || p.closed.count(*program->panel)) continue;
         json item = {{"id", st.id}, {"panel", *program->panel}, {"state", st.state}};
@@ -416,11 +431,10 @@ json program_stats(const Page& p, const std::map<std::string, json>& drawn) {
     return programs;
 }
 
-}  // namespace
-
-void page_runtime_start(CaliperCore* core, const std::string& instrument) {
-    g_page = std::make_unique<Page>(instrument);
-    Page& p = *g_page;
+std::unique_ptr<Page> make_page(CaliperCore* core, const std::string& instrument) {
+    auto page = std::make_unique<Page>(core, instrument);
+    Page& p = *page;
+    p.runtime.set_isolated({}, false, &p.mirror.pieces());
     p.runtime.set_source(&p.mirror.panels());
     p.runtime.set_instruments(&p.mirror.events(), &p.mirror.run());
     p.runtime.set_instrument_state(&p.mirror.values(), &p.mirror.history());
@@ -438,25 +452,41 @@ void page_runtime_start(CaliperCore* core, const std::string& instrument) {
                                      const caliper_gfx::ProgramDesc** programs, std::string* why) {
         return caliper_live_views::open_layer(core, "scenes", owned, gfx, programs, why);
     });
+    return page;
+}
+
+}  // namespace
+
+void page_runtime_start(CaliperCore* core, const std::string& instrument) {
+    g_submitted_cover = true;
+    g_submitted_terminal = false;
+    g_page = make_page(core, instrument);
 }
 
 bool page_runtime_active() { return g_page != nullptr; }
 
 bool page_runtime_feed_audio(const char* audio_json) {
-    return g_page && caliper_audio::enabled() && parse_ui_audio(audio_json, &g_page->audio.player);
+    return g_page && caliper_audio::enabled() && parse_ui_audio(audio_json, &drawing_page().audio.player);
 }
 
-void page_runtime_stop() { g_page.reset(); }
+void page_runtime_stop() {
+    g_replacement.reset();
+    g_page.reset();
+}
 
 std::string page_runtime_request() {
     if (!g_page) return "{}";
-    const Page& p = *g_page;
+    const Page& p = drawing_page();
     json args = json::object();
     if (!p.instrument.empty()) args["instrument"] = p.instrument;
-    if (!p.mirror.blueprint_version().empty()) args["known_blueprint"] = p.mirror.blueprint_version();
-    if (!p.mirror.frame_version().empty()) args["known_frame"] = p.mirror.frame_version();
-    if (const std::optional<std::int64_t> step = p.mirror.page_step()) args["cursor_step"] = *step;
-    else if (p.mirror.page_live()) args["cursor_step"] = nullptr;
+    if (!p.waiting) {
+        if (!p.mirror.blueprint_version().empty()) args["known_blueprint"] = p.mirror.blueprint_version();
+        if (!p.mirror.frame_version().empty()) args["known_frame"] = p.mirror.frame_version();
+    }
+    if (!p.drop_override) {
+        if (const std::optional<std::int64_t> step = p.mirror.page_step()) args["cursor_step"] = *step;
+        else if (p.mirror.page_live()) args["cursor_step"] = nullptr;
+    }
     return args.dump();
 }
 
@@ -465,21 +495,22 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         *why = "the page has not started";
         return false;
     }
-    Page& p = *g_page;
+    Page& accepted = *g_page;
     const double t0 = emscripten_get_now();
+    accepted.answer = "invalid";
     const json env = json::parse(envelope_json, nullptr, false);
     if (!env.is_object() || !env.contains("ok") || !env["ok"].is_boolean()) {
         *why = "the answer is not a command envelope";
         return false;
     }
-    ++p.snapshots;
-    p.last_bytes = envelope_json.size();
+    ++accepted.snapshots;
+    accepted.last_bytes = envelope_json.size();
     if (!env["ok"].get<bool>()) {
         const json err = env.value("error", json::object());
-        p.answer = string_field(err, "code");
-        if (p.answer.empty()) p.answer = "error";
-        ++p.refused;
-        *why = p.answer;
+        accepted.answer = string_field(err, "code");
+        if (accepted.answer.empty()) accepted.answer = "error";
+        ++accepted.refused;
+        *why = accepted.answer;
         return false;
     }
     cb::PageSnapshotDecode decoded = cb::page_snapshot_from_json(env.value("result", json::object()));
@@ -488,29 +519,66 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         *why = decoded.why;
         return false;
     }
-    const bool had_blueprint = p.mirror.blueprint().has_value();
-    const bool was_open = p.mirror.open_in_app();
-    const bool notice_scope_changed = p.mirror.instrument() != decoded.snapshot.instrument ||
-        was_open != decoded.snapshot.open_in_app || (decoded.snapshot.frame && decoded.snapshot.frame->run != p.mirror.history().run());
-    auto audio = decoded.snapshot.frame ? std::move(decoded.snapshot.frame->audio_sources)
-                                        : std::map<std::string, cb::PanelAudioSources>{};
-    const caliper_host::BlueprintMirror::Applied applied = p.mirror.apply(std::move(decoded.snapshot));
+    const auto& snapshot = decoded.snapshot;
+    const auto* frame = snapshot.frame ? &*snapshot.frame : nullptr;
+    const bool starting = snapshot.open_in_app && frame && frame->load_state == "starting";
+    const bool restart_failed = frame && frame->load_state == "restart_failed";
+    const bool temporarily_empty = accepted.instrument.empty() && snapshot.instrument.empty() && !snapshot.open_in_app &&
+        !frame && snapshot.blueprint_version.empty() && snapshot.frame_version.empty();
+    const bool old_run = !frame || (frame->run == accepted.mirror.history().run() &&
+        (frame->workspace_generation.empty() || frame->workspace_generation == accepted.mirror.workspace_generation()));
+    if (accepted.mirror.blueprint() && (starting || temporarily_empty ||
+        (accepted.starting && old_run && !restart_failed && snapshot.open_in_app))) {
+        g_replacement.reset();
+        accepted.waiting = true;
+        accepted.starting |= starting;
+        accepted.answer = "pending";
+        *why = accepted.answer;
+        return false;
+    }
+    if (g_replacement && frame && frame->workspace_generation != g_replacement->mirror.workspace_generation())
+        g_replacement.reset();
+
+    const bool was_open = drawing_page().mirror.open_in_app();
+    const bool had_blueprint = accepted.mirror.blueprint().has_value();
+    Page* target = &drawing_page();
+    auto applied = target->mirror.apply(snapshot, target == &accepted);
+    if (applied.stage_workspace) {
+        if (!snapshot.blueprint_text) {
+            // A fresh runtime needs the complete blueprint and its workspace pieces.
+            applied.pending = true;
+        } else {
+            g_replacement = make_page(accepted.core, accepted.instrument);
+            g_replacement->connection = accepted.connection;
+            target = g_replacement.get();
+            applied = target->mirror.apply(snapshot);
+        }
+    }
+    Page& p = *target;
     if (!applied.why.empty()) {
         *why = applied.why;
         return false;
     }
-    p.answer = "ok";
-    p.connection = Connection::connected;
+    if (applied.pending) {
+        p.waiting = true;
+        p.drop_override |= applied.drop_override;
+        accepted.answer = "pending";
+        *why = accepted.answer;
+        return false;
+    }
+    accepted.waiting = accepted.starting = accepted.drop_override = false;
+    p.waiting = p.starting = p.drop_override = false;
+    accepted.answer = p.answer = "ok";
     // Retire the old notices before replay, even when the next frame has the same refusal.
-    if (notice_scope_changed || applied.blueprint || applied.reload_pieces) sync_notices(p, {});
+    if (applied.scope || applied.blueprint || applied.reload_pieces) sync_notices(p, {});
     if (applied.reload_pieces) p.runtime.clear_blueprint();
     if (applied.blueprint) {
         ++p.blueprints;
-        // Another instrument starts its own load, as the app's page selects one when its instrument changes.
-        if (p.mirror.instrument() != p.load_instrument) {
-            p.load = caliper_host::ProjectLoading{};
-            p.load_instrument = p.mirror.instrument();
-        }
+    }
+    if (applied.scope || applied.blueprint) {
+        p.transition_cover |= applied.scope && had_blueprint && !g_submitted_cover;
+        p.load = caliper_host::ProjectLoading{};
+        p.group_loading = had_blueprint;
         const auto& blueprint = p.mirror.blueprint();
         p.closed.clear();
         p.layout_locked = blueprint && blueprint->instrument.layout_locked.value_or(false);
@@ -521,30 +589,33 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         if (blueprint) p.runtime.set_blueprint(*blueprint);
         else p.runtime.clear_blueprint();
     }
-    if (applied.reload_pieces || (had_blueprint && was_open != p.mirror.open_in_app())) {
+    if (applied.reload_pieces || (had_blueprint && applied.scope)) {
         p.load = caliper_host::ProjectLoading{};
+        p.group_loading = true;
         p.runtime.reset_data_scope();
     }
     if (applied.frame) ++p.frames_applied;
     if (applied.frame || applied.reload_pieces) sync_notices(p, p.mirror.notices());
     if (caliper_audio::enabled() && (applied.frame || was_open != p.mirror.open_in_app()))
-        p.audio.bind(audio);
+        p.audio.bind(frame ? frame->audio_sources : std::map<std::string, cb::PanelAudioSources>{});
     p.last_decode_ms = t1 - t0;
     p.last_apply_ms = emscripten_get_now() - t1;
     return true;
 }
 
 void page_runtime_draw() {
-    Page& p = *g_page;
+    Page& p = drawing_page();
     const double t0 = emscripten_get_now();
     const std::optional<bp::Blueprint>& blueprint = p.mirror.blueprint();
     p.close_buttons.clear();
     p.lock_button.reset();
+    p.covered = true;
+    p.terminal_cover = false;
     if (sternbild::page_bar_begin()) {
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
         ImGui::TextUnformatted(page_title(p).c_str());
         ImGui::PopStyleColor();
-        if (blueprint) {
+        if (blueprint && !p.waiting && !g_replacement) {
             ImGui::MenuItem("Lock Layout", nullptr, &p.layout_locked);
             p.lock_button = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (ImGui::IsItemHovered())
@@ -584,7 +655,12 @@ void page_runtime_draw() {
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
                                    ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoScrollWithMouse;
     if (ImGui::Begin("##caliper.page", nullptr, flags)) {
-        if (blueprint && !p.mirror.open_in_app()) {
+        if (p.waiting || p.transition_cover) {
+            const auto stage = p.starting
+                ? caliper::LoadStage{caliper::LoadStageId::python, "Waiting for the new run to connect"}
+                : caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the first frame"};
+            p.load.cover(area, p.load.report(stage, caliper_host::LoadFacts{}));
+        } else if (blueprint && !p.mirror.open_in_app()) {
             // A saved instrument that the app does not have open: the banner of the page that this one
             // replaces, in the same words, over the panels' data as panel.data reads it. A panel without
             // data shows that page's state of such a panel, in its words, not a source's.
@@ -600,6 +676,7 @@ void page_runtime_draw() {
                         sternbild::col::secondary, text);
             shown.Min.y = std::min(shown.Min.y + h, shown.Max.y);
             p.runtime.draw(shown, caliper_host::house_blueprint_look());
+            p.covered = false;
         } else if (blueprint) {
             // The open instrument, with the loading surfaces of the app's blueprint page: the run's status
             // above the panels while the blueprint reads a live source, and one cover over the whole
@@ -608,8 +685,11 @@ void page_runtime_draw() {
             std::optional<caliper_host::LoadSurface> status;
             if (caliper_host::ProjectLoading::live_sources(*blueprint))
                 status = p.load.run_status(p.mirror.load_state(), p.mirror.run().state().attached);
-            p.load.draw_instrument(p.runtime, area, caliper_host::house_blueprint_look(), status,
-                                   caliper_host::LoadFacts{true, p.mirror.load_shaders()});
+            const auto draw = p.load.draw_instrument(p.runtime, area, caliper_host::house_blueprint_look(), status,
+                                                   caliper_host::LoadFacts{true, p.mirror.load_shaders()}, p.group_loading);
+            using Draw = caliper_host::ProjectLoading::InstrumentDraw;
+            p.covered = draw != Draw::instrument;
+            p.terminal_cover = draw == Draw::terminal_cover;
         } else {
             // Before the first snapshot: the loading state that the runtime's panels show.
             caliper_ui::draw_ui_loading_state(area.Min, area.Max, caliper::SourceGate{}, caliper_ui::sternbild_ui_look());
@@ -733,14 +813,33 @@ std::string page_runtime_stats() {
                   {"snapshots", p.snapshots}, {"framesApplied", p.frames_applied}, {"blueprints", p.blueprints},
                   {"refused", p.refused}, {"lastBytes", p.last_bytes}, {"lastDecodeMs", p.last_decode_ms}, {"lastApplyMs", p.last_apply_ms},
                   {"frames", p.frames}, {"drawMs", p.frames ? p.draw_ms_sum / static_cast<double>(p.frames) : 0.0},
-                  {"covered", p.runtime.page_covered()}, {"area", {p.area.Min.x, p.area.Min.y, p.area.GetWidth(), p.area.GetHeight()}},
+                  {"covered", g_submitted_cover}, {"area", {p.area.Min.x, p.area.Min.y, p.area.GetWidth(), p.area.GetHeight()}},
                   {"layoutLockButton", p.lock_button ? rect_json(*p.lock_button) : json()},
                   {"panels", std::move(panels)}, {"controls", std::move(controls)}, {"uiPieces", std::move(ui_pieces)}});
     return stats.dump();
 }
 
 // The pieces of the last snapshot, for the runtime's workspace pieces below; null before the start.
-const caliper_builder::MemoryWorkspacePieces* page_pieces() { return g_page ? &g_page->mirror.pieces() : nullptr; }
+const caliper_builder::MemoryWorkspacePieces* page_pieces() { return g_page ? &drawing_page().mirror.pieces() : nullptr; }
+
+bool page_runtime_submitted() {
+    Page& drawn = drawing_page();
+    g_submitted_cover = drawn.covered;
+    g_submitted_terminal = drawn.covered && drawn.terminal_cover;
+    drawn.transition_cover = false;
+    if (!drawn.covered) drawn.group_loading = false;
+    if (g_replacement && (!drawn.covered || drawn.terminal_cover)) {
+        drawn.snapshots = g_page->snapshots;
+        drawn.frames_applied += g_page->frames_applied;
+        drawn.blueprints += g_page->blueprints;
+        drawn.frames += g_page->frames;
+        drawn.draw_ms_sum += g_page->draw_ms_sum;
+        drawn.refused += g_page->refused;
+        drawn.last_bytes = g_page->last_bytes;
+        g_page = std::move(g_replacement);
+    }
+    return g_submitted_cover;
+}
 
 std::string page_runtime_info() { return g_page ? page_info(*g_page).dump() : "{}"; }
 
@@ -759,8 +858,11 @@ std::string page_runtime_action(const char* text) {
 }
 
 void page_runtime_connection(int state) {
-    if (g_page && state >= static_cast<int>(Connection::connecting) && state <= static_cast<int>(Connection::offline))
+    if (g_page && state >= static_cast<int>(Connection::connecting) && state <= static_cast<int>(Connection::offline)) {
         g_page->connection = static_cast<Connection>(state);
+        drawing_page().connection = g_page->connection;
+        if (g_replacement && g_page->connection == Connection::offline) g_replacement->waiting = true;
+    }
 }
 
 }  // namespace caliper_web
@@ -808,7 +910,7 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_page_apply(const char* envelope_json) {
     std::string why;
     if (!envelope_json) return 0;
     if (caliper_web::page_runtime_apply(envelope_json, &why)) return 1;
-    std::fprintf(stderr, "page.snapshot: %s\n", why.c_str());
+    if (why != "pending") std::fprintf(stderr, "page.snapshot: %s\n", why.c_str());
     return 0;
 }
 

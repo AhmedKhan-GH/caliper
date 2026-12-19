@@ -91,6 +91,8 @@ json slot_json(const SlotData& s) {
               {"live_only", s.live_only}};
     if (s.step) o["step"] = *s.step;
     if (s.snapshot_step) o["snapshot_step"] = *s.snapshot_step;
+    if (!s.evaluation_id.empty()) o["evaluation_id"] = s.evaluation_id;
+    if (!s.parent_evaluation.empty()) o["parent_evaluation"] = s.parent_evaluation;
     if (s.tensor.valid() && s.tensor.sample_rate_hz() == 0) o["tensor"] = tensor_snapshot_json(s.tensor);
     if (s.steps.valid() && s.steps.sample_rate_hz() == 0) o["steps"] = tensor_snapshot_json(s.steps);
     json columns = json::array();
@@ -147,7 +149,9 @@ struct PanelReader : snapshot_internal::Reader {
             !str(o, "column", path, &s->column) || !str(o, "kind", path, &kind) ||
             !integer(o, "generation", path, &s->generation) || !boolean(o, "truncated", path, &s->truncated) ||
             !boolean(o, "live_only", path, &s->live_only) || !optional_integer(o, "step", path, &s->step) ||
-            !optional_integer(o, "snapshot_step", path, &s->snapshot_step) || !tensor(o, "tensor", path, &s->tensor) ||
+            !optional_integer(o, "snapshot_step", path, &s->snapshot_step) ||
+            !optional_str(o, "evaluation_id", path, &s->evaluation_id) ||
+            !optional_str(o, "parent_evaluation", path, &s->parent_evaluation) || !tensor(o, "tensor", path, &s->tensor) ||
             !tensor(o, "steps", path, &s->steps))
             return false;
         if (kind == slot_kind_name(SlotData::Kind::tensor)) s->kind = SlotData::Kind::tensor;
@@ -307,6 +311,8 @@ json panel_snapshot_json(const PanelData& d, const PanelAudioSources& audio_sour
         json o = {{"source", b.source}, {"slot", b.slot}, {"state", state_name(b.state)}, {"on_demand", b.on_demand}};
         if (b.step) o["step"] = *b.step;
         if (b.no_history) o["no_history"] = true;
+        if (!b.evaluation_id.empty()) o["evaluation_id"] = b.evaluation_id;
+        if (!b.parent_evaluation.empty()) o["parent_evaluation"] = b.parent_evaluation;
         sources.push_back(std::move(o));
     }
     json slots = json::array();
@@ -372,7 +378,9 @@ PanelSnapshotDecode panel_from_snapshot_json(const json& value) {
                 break;
             }
             if (!r.str(s, "source", sp, &b.source) || !r.str(s, "slot", sp, &b.slot) || !r.str(s, "state", sp, &state) ||
-                !r.boolean(s, "on_demand", sp, &b.on_demand) || !r.optional_integer(s, "step", sp, &b.step))
+                !r.boolean(s, "on_demand", sp, &b.on_demand) || !r.optional_integer(s, "step", sp, &b.step) ||
+                !r.optional_str(s, "evaluation_id", sp, &b.evaluation_id) ||
+                !r.optional_str(s, "parent_evaluation", sp, &b.parent_evaluation))
                 break;
             if (const auto nh = s.find("no_history"); nh != s.end() && !nh->is_null()) {
                 if (!nh->is_boolean()) {

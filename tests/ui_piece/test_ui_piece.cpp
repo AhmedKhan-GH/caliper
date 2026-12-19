@@ -8350,6 +8350,60 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
     CHECK(backend.scale_texts[1].y >= backend.scale_texts[0].y + backend.scale_texts[0].half_h * 2.0f - 0.01f);
 }
 
+TEST_CASE("ui_piece: the published Stroke Evidence pad records the exact read-only notice") {
+    const auto mnist = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist";
+    const auto blueprint = toml::parse(read_text_file(
+        mnist / "instruments/stroke_evidence/stroke_evidence.blueprint.toml"));
+    const auto* programs = blueprint["program"].as_array();
+    REQUIRE(programs);
+    const auto program = std::find_if(programs->begin(), programs->end(), [](const toml::node& item) {
+        const auto* table = item.as_table();
+        return table && (*table)["id"].value_or<std::string>("") == "draw_pad_ui";
+    });
+    REQUIRE(program != programs->end());
+    const auto& pad = *program->as_table();
+    CHECK(pad["panel"].value_or<std::string>("") == "draw_pad");
+    const auto pin = pad["piece"];
+    REQUIRE(pin["from"].value_or<std::string>("") == "workspace");
+    REQUIRE(pin["name"].value_or<std::string>("") == "digit_draw_pad");
+    REQUIRE(pin["version"].value_or(0) == 6);
+
+    const auto piece = mnist / "pieces/digit_draw_pad/6";
+    const auto source = read_text_file(piece / "ui.luau");
+    std::string manifest_hash;
+    const auto hash = compute_ui_piece_hash(read_text_file(piece / "piece.toml"), source,
+                                            nullptr, nullptr, &manifest_hash);
+    REQUIRE(hash == manifest_hash);
+    REQUIRE(hash == pin["hash"].value_or<std::string>(""));
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
+    RecordingBackend backend;
+    backend.next_button_click = true;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.can_evaluate = false;
+    input.props["stroke"] = {{"epoch", 1}, {"revision", 0}, {"gesture", 0}, {"square", 3}, {"submitted", 0},
+                             {"pixels", std::vector<float>(784)}, {"request_full", false}, {"updating", false},
+                             {"missing", false}};
+
+    SUBCASE("without a saved evaluation") {}
+    SUBCASE("with a saved evaluation") {
+        std::vector<double> result(795, 0.0);
+        result[0] = 10;
+        result[785 + 7] = 1.0;
+        input.tensors["eval_result"] = {{1, 795}, "f32", result};
+        set_evaluation_id(input, "eval_result", std::string(32, 'a'), {}, 10);
+    }
+    const auto out = vm.frame(input, backend);
+    REQUIRE_MESSAGE(out.ok(), out.error.message);
+    CHECK(out.commands.empty());
+    CHECK(std::count_if(backend.calls.begin(), backend.calls.end(), [](const auto& call) {
+        return call.kind == "text" && call.muted &&
+               call.label == "Read-only view: model evaluation is unavailable.";
+    }) == 1);
+}
+
 TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing and show the stored result") {
     const auto root = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces";
     const char* kReadOnly = "Read-only view: model evaluation is unavailable.";

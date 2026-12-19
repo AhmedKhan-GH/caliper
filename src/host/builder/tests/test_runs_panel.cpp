@@ -180,8 +180,9 @@ struct ShippedDemo {
         demo.run_script = "mnist.py";
         demo.run_args = {"--mode", "app", "--steps", "400"};
     }
-    bool launch(bool by_person = true, std::string* error = nullptr) {
-        return caliper_host::start_demo_run(demo, ws, runner, by_person, error);
+    bool launch(bool by_person = true, std::string* error = nullptr,
+                std::string* started = nullptr, std::string* selected = nullptr) {
+        return caliper_host::start_demo_run(demo, ws, runner, by_person, error, started, selected);
     }
     void set_run(std::size_t at, const std::string& state) {
         runner.runs[at].managed = true;
@@ -225,14 +226,20 @@ TEST_CASE("demo launch: the script has the shipped bytes at the moment the run s
 
 TEST_CASE("demo launch: a new run starts after the earlier one ended, and none while one is live") {
     ShippedDemo d("demo-restart");
-    REQUIRE(d.launch());
+    std::string error, started, selected;
+    REQUIRE(d.launch(true, &error, &started, &selected));
     REQUIRE(d.runner.starts.size() == 1);
+    CHECK(started == d.runner.runs.front().id);
+    CHECK(selected == started);
     d.set_run(0, "running");
     REQUIRE(d.launch());   // a live run: the instrument shows it, and nothing starts
     CHECK(d.runner.starts.size() == 1);
     for (const char* live : {"starting", "paused"}) {
         d.set_run(0, live);
-        REQUIRE(d.launch());
+        REQUIRE(d.launch(true, &error, &started, &selected));
+        CHECK(error.empty());
+        CHECK(started.empty());
+        CHECK(selected == d.runner.runs.front().id);
         CHECK(d.runner.starts.size() == 1);
     }
     std::size_t expected = 1;
@@ -250,7 +257,11 @@ TEST_CASE("demo launch: a changed, missing or linked script starts nothing, says
     {
         ShippedDemo d("demo-edited");
         write_text(fs::path(d.ws) / "mnist.py", "print('edited')\n");
-        REQUIRE(d.launch());
+        std::string error, started = "old-child", selected = "old-run";
+        REQUIRE(d.launch(true, &error, &started, &selected));
+        CHECK(error.empty());
+        CHECK(started.empty());
+        CHECK(selected.empty());
         CHECK(d.runner.starts.empty());
         CHECK(d.check.changed(d.demo, d.ws));
         CHECK(d.check.notice(d.demo, d.ws, false) ==

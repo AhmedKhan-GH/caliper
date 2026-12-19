@@ -21,12 +21,15 @@ LastDemo last_demo(const std::string& demo_root);
 #if CALIPER_WITH_BUILDER
 void remember_demo_workspace(const std::string& id);
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
-                            const std::string& instrument, std::string& pending_demo, std::string& pending_instrument);
+                            std::function<void()> launch);
 struct DemoNavigation {
     std::string& pending_document;
     caliper_api::CommandSource& source;
+    bool& pending_mnist_script_open;
     bool& opening;
     std::string& pending_run;
+    bool& pending_mnist_script_run;
+    bool mnist_script_launch;
 };
 
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,

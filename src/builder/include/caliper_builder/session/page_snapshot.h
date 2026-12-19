@@ -85,6 +85,7 @@ struct PageFrame {
     std::map<std::string, nlohmann::json> controls;   // each control's value, for those that hold one
     std::map<std::string, PickFields> picks;          // each panel's last pick
     std::string run;
+    std::string workspace_generation;    // optional display identity, stable for the session
     CursorState cursor;                    // the app's cursor
     // The requested page cursor. A step holds the page. Explicit live uses page_live and
     // travels as a null page_step. Without an override, the frame uses the app cursor.

@@ -9,7 +9,7 @@ and uses the link from the hidden app's file hook. In the module's frame task, t
 from each program panel's background. Each program must run, and each panel must hold pixels of its program.
 
 Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
-banner, and the state of each panel. The session mode checks this change in the same tab.
+banner, and the state of each panel. The session mode follows the new instrument in the same browser tab.
 
 Waits on events and published state only. Exit 0 passes, 77 skips a missing prerequisite, and 1 fails.
 Set CALIPER_REQUIRE_GPU=1 to fail when a prerequisite is missing.
@@ -47,12 +47,15 @@ def send(p, message):
     except BrokenPipeError:
         raise Fail("the browser verifier closed its input") from None
 
+
 @contextmanager
-def browser_page(url, project, mode, session=False):
+def browser_page(url, project, mode, session=False, captures=None):
     cmd = ["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"),
            "--project", project, "--mode", mode]
     if session:
         cmd.append("--session")
+    if captures is not None:
+        cmd.extend(("--captures", str(captures)))
     # The link goes through the pipe. It must not appear in command lines or logs.
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as p:
@@ -60,6 +63,8 @@ def browser_page(url, project, mode, session=False):
             send(p, url)
             yield p
         finally:
+            if sys.exc_info()[0] is not None and p.poll() is None:
+                p.terminate()
             try:
                 p.stdin.close()
             except BrokenPipeError:
@@ -89,7 +94,7 @@ def wait_for_api(stdout, api_outcome):
         api_outcome.set()
 
 
-def drain_app_log(stderr, log, handoffs, api_outcome):
+def drain_app_log(stderr, log, handoffs, api_outcome, watch_runs=False):
     try:
         with stderr:
             for raw in stderr:
@@ -98,23 +103,44 @@ def drain_app_log(stderr, log, handoffs, api_outcome):
                 line = raw.rstrip(b"\r\n")
                 if line.startswith(b"[api] not started: "):
                     api_outcome.set()
-                if line.startswith((b"[browser] the link of ", b"[ui] stopped")) or line == b"[ui] left the window":
+                if (line.startswith((b"[browser] the link of ", b"[ui] stopped", b"[ui] found ", b"[ui] touch "))
+                        or line in (b"[ui] left the window", b"[ui] done")
+                        or (watch_runs and line.startswith(b"[live] attach failed: "))):
                     handoffs.put(line)
     finally:
         api_outcome.set()
         handoffs.put(None)
 
 
+def ui_event(handoffs, action):
+    line = handoffs.get()
+    if line is None:
+        raise Fail(f"the app closed its log before {action}")
+    if line.startswith(b"[ui] stopped") or line == b"[ui] done":
+        raise Fail(f"the app UI script stopped before {action}. See app.log.")
+    if line.startswith(b"[live] attach failed: "):
+        raise Fail(f"the app refused the run attachment before {action}. See app.log.")
+    return line
+
+
+def wait_for_marker(handoffs, marker):
+    notice = f"[ui] touch {marker.name}".encode()
+    while ui_event(handoffs, f"publishing {marker.name}") != notice:
+        pass
+    if not marker.is_file():
+        raise Fail(f"the app did not publish {marker.name}")
+
+
 def open_in_browser(handoffs, gate, link_file, instrument):
     gate.touch()
+    # A leave from before this gate can still be in the log queue.
+    found = f"[ui] found {gate.name}".encode()
+    while ui_event(handoffs, "Open in Browser found its gate") != found:
+        pass
     notice = f"[browser] the link of {instrument} on ".encode()
     handed_over = False
     while True:
-        line = handoffs.get()
-        if line is None:
-            raise Fail("the app closed its log before Open in Browser finished")
-        if line.startswith(b"[ui] stopped"):
-            raise Fail("the app UI script stopped before Open in Browser finished. See app.log.")
+        line = ui_event(handoffs, "Open in Browser finished")
         if line.startswith(notice) and line.endswith(b" went to CALIPER_TEST_OPEN_URL"):
             handed_over = True
         # The UI script leaves the window after the click and its synchronous
@@ -306,13 +332,16 @@ for name in sys.argv[1:]:
     projects = a.projects.split(",")
     link_file = work / "browser-link"
     if a.session:
-        # The first project also checks the unavailable dashboard. Run it last
+        # The first project also checks the tab replacement. Run it last
         # because a new Open in Browser action ends the previous session.
         projects = projects[1:] + projects[:1]
         gates = [work / f"open-browser-{i}" for i in range(len(projects))]
         steps = ["patience event", "setup dismiss"]
         for gate in gates:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
+        tab_gate = work / "open-replacement-tab"
+        steps.extend((f"wait-file {tab_gate}", "click tab:viewer_replacement",
+                      "tab viewer_replacement", f"touch {work / 'replacement-selected'}"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
     readers, alog = [], None
@@ -343,6 +372,12 @@ for name in sys.argv[1:]:
         c.process = app
         r = d.Run(c, approvals, transcript)
         saved_id = build(r, c, device)
+        if a.session:
+            r.call("blueprint_new", {"title": "Elsewhere"})
+            r.call("panel_create", {"id": "replacement", "primitive": "text", "title": "Elsewhere",
+                                    "options": {"text": "Replacement instrument"}})
+            r.call("instrument_save", {"id": "viewer_replacement"})
+            r.call("instrument_open", {"id": saved_id})
         if not a.session:
             url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for i, project in enumerate(projects):
@@ -350,13 +385,14 @@ for name in sys.argv[1:]:
             keep_open = a.session and i == len(projects) - 1
             if a.session:
                 url = open_in_browser(handoffs, gates[i], link_file, saved_id)
-            with browser_page(url, project, "session" if keep_open else "programs", a.session) as page:
+            with browser_page(url, project, "session" if keep_open else "programs", a.session, work) as page:
                 result[project] = check_programs(project, page_result(page, project, "programs"))
                 if keep_open:
-                    r.step("a saved dashboard that the app does not have open says so")
-                    r.call("blueprint_new", {"title": "Elsewhere"})
-                    send(page, "not-open")
-                    result["not_open"] = check_not_open(page_result(page, project, "not-open"))
+                    r.step("the open browser session follows the replacement instrument")
+                    tab_gate.touch()
+                    wait_for_marker(handoffs, work / "replacement-selected")
+                    send(page, "viewer_replacement")
+                    result["replacement"] = page_result(page, project, "replacement")
         if not a.session:
             r.step("a saved dashboard that the app does not have open says so")
             r.call("blueprint_new", {"title": "Elsewhere"})

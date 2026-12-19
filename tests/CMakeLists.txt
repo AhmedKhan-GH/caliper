@@ -1112,6 +1112,14 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_demo_run_again_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 0
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
+    add_test(NAME caliper_browser_run_again_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/demo_run_again.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/browser-run-again-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/browser-run-again-work" --ctest --browser)
+    set_tests_properties(caliper_browser_run_again_acceptance PROPERTIES LABELS "mnist;ui;web;acceptance" TIMEOUT 0
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/finished_stock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-captures"

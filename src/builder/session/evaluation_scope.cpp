@@ -66,6 +66,12 @@ std::optional<std::int64_t> evaluation_frame_step(const TensorData& frame) {
     return header.at("step").get<std::int64_t>();
 }
 
+std::string evaluation_frame_id(const TensorData& frame) {
+    std::uint64_t offset = 0;
+    auto header = read_header(frame, offset);
+    return header.is_object() ? header.at("id").get<std::string>() : std::string();
+}
+
 EvaluationTensor read_evaluation_tensor(const TensorData& frame, std::string_view role) {
     std::uint64_t offset = 0;
     auto header = read_header(frame, offset);

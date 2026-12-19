@@ -69,8 +69,10 @@ public:
     // top of `area` while `status` holds one, the runtime below it, and one cover over the whole
     // instrument while it loads. Caliper Web's page and the app's parity tools draw with it. The caller
     // sets LoadingRun over its run first.
-    void draw_instrument(BlueprintRuntime& runtime, ImRect area, const BlueprintLook& look,
-                         const std::optional<LoadSurface>& status, const LoadFacts& facts);
+    enum class InstrumentDraw { instrument, loading_cover, terminal_cover };
+    InstrumentDraw draw_instrument(BlueprintRuntime& runtime, ImRect area, const BlueprintLook& look,
+                         const std::optional<LoadSurface>& status, const LoadFacts& facts,
+                         bool group_panel_loading = false);
 
 private:
     std::filesystem::path file_;

@@ -185,6 +185,8 @@ struct Session::Impl {
     ProgramHost* reconciled_program_host = nullptr;
     std::atomic<bool> hosts_dirty{false};
     std::string workspace;
+    std::string workspace_generation;
+    std::atomic<Session::PageRunTransition> page_run_transition{Session::PageRunTransition::none};
     SessionOptions options;
     std::unique_ptr<caliper_workspace::WorkspaceLock> checkpoint_owner;
     std::unique_ptr<LoaderStore> store;

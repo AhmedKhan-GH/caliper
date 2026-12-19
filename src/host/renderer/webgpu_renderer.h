@@ -40,6 +40,8 @@ public:
     bool init(GLFWwindow* window) override;
     void new_frame() override;
     void render(int fb_w, int fb_h) override;
+    // True after the canvas draw enters the GPU queue.
+    bool submit_frame(int fb_w, int fb_h);
     void shutdown() override;
     const char* name() const override { return "webgpu"; }
 

@@ -8,6 +8,7 @@
 
 #include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/piece_commands.h>
@@ -275,6 +276,7 @@ struct PageSnapshotCache {
     bool staged = false;
     std::string text;
     std::string version;
+    blueprint::Blueprint resolved_blueprint;
     bool has_workspace_pins = false;
     std::map<std::string, std::string> program_pins;
     std::vector<std::string> text_sources;
@@ -316,6 +318,8 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     const std::string known_frame = str_arg(args, "known_frame");
     Mix m;
     m.str(snap.blueprint_version);
+    m.str(workspace_generation);
+    m.str(snap.instrument);
     m.u64(revision);
     m.u64(cursor.live);
     m.i64(cursor.step);
@@ -325,6 +329,7 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     snap.frame_version = probe.hex();
     if (known_frame != snap.frame_version) {
         PageFrame f;
+        f.workspace_generation = workspace_generation;
         f.catalog_revision = revision;
         for (const blueprint::Panel& p : saved.panels)
             f.panels.push_back(std::make_shared<const PanelData>(resolve_panel(saved, p.id, *store, options.resolve, &sources, &chain)));
@@ -371,6 +376,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     if (c.doc != d || c.staged != d->staged) {
         c.doc = d;
         c.staged = d->staged;
+        c.resolved_blueprint = evaluation_blueprint(*bp, instrument, d->id);
         c.text = blueprint::to_snapshot_text(*bp);
         Mix m;
         m.str(c.text);
@@ -387,21 +393,42 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     if (c.has_workspace_pins || known_blueprint != c.version) snap.blueprint_text = c.text;
 
     // The frame's version: everything that the frame holds, read without resolving anything.
+    const blueprint::Blueprint& resolved = c.resolved_blueprint;
     const CursorState cursor = history.cursor();
+    std::vector<std::int64_t> kept = history.kept_steps();
     const auto requested_step = args.find("cursor_step");
     const bool page_live = requested_step != args.end() && requested_step->is_null();
     std::optional<std::int64_t> page_step;
-    if (requested_step != args.end() && requested_step->is_number_integer())
-        page_step = requested_step->get<std::int64_t>();
+    if (requested_step != args.end() && requested_step->is_number_integer()) {
+        const auto step = requested_step->get<std::int64_t>();
+        page_step = kept.empty() ? step : std::clamp(step, cursor.first, cursor.latest);
+    }
     const ChainContext chain{&values, &history, page_step.value_or(page_live ? cursor.latest : cursor.step),
                              page_live || (!page_step && cursor.live)};
     const std::int64_t at_step = chain.cursor_live ? std::numeric_limits<std::int64_t>::max() : chain.cursor_step;
     // Resolve each panel against the same publication as its generation.
     const DataSources::Frame frame(sources);
     const std::uint64_t revision = catalog->revision();
+    Mix retained;
+    if (!chain.cursor_live) {
+        // A retained evaluation can change without a catalog generation change.
+        std::set<std::string> seen;
+        for (const blueprint::Source& source : resolved.sources) {
+            const std::string& id = source.evaluation_catalog;
+            if (id.empty() || !seen.insert(id).second) continue;
+            retained.str(id);
+            const auto evaluation = sources.read_evaluation(history, id, chain.cursor_step);
+            retained.u64(evaluation ? evaluation->rank : 0);
+            if (evaluation) retained.str(evaluation_frame_id(evaluation->frame));
+        }
+    }
     Mix m;
     m.str(c.version);
+    m.str(workspace_generation);
+    m.str(snap.instrument);
+    m.u64(d->id);
     m.u64(revision);
+    m.u64(retained.h);
     for (const auto& [key, version] : values.version_snapshot()) {
         m.u64(static_cast<std::uint64_t>(key.kind));
         m.str(key.id);
@@ -415,7 +442,6 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     m.dbl(cursor.speed);
     m.i64(page_step.value_or(std::numeric_limits<std::int64_t>::min()));
     m.u64(page_live);
-    std::vector<std::int64_t> kept = history.kept_steps();
     m.u64(kept.size());
     for (const std::int64_t step : kept) m.i64(step);
     const std::string run = history.run();
@@ -464,6 +490,12 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         if (auto fresh = model_runner.load()->try_list()) c.run_entries = std::move(*fresh);
         load_state = run_load_state(load_state, run_state && run_state->attached, run, c.run_entries);
     }
+    switch (page_run_transition.load()) {
+        case Session::PageRunTransition::starting: load_state = "starting"; break;
+        // An old run can itself have failed. Only this state describes the requested launch.
+        case Session::PageRunTransition::failed: load_state = "restart_failed"; break;
+        case Session::PageRunTransition::none: break;
+    }
     m.str(load_state);
     m.u64(load_shaders ? 1 : 0);
     if (load_shaders) {
@@ -485,7 +517,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     Mix probe = m;
     std::vector<std::uint64_t> generations;
     for (const blueprint::Panel& p : bp->panels) {
-        generations.push_back(panel_generation(*bp, p.id, sources, &chain));
+        generations.push_back(panel_generation(resolved, p.id, sources, &chain));
         probe.u64(generations.back());
     }
     snap.frame_version = probe.hex();
@@ -494,17 +526,21 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         if (!snap.blueprint_text) return CommandOutput::ok(page_snapshot_json(snap));
     } else {
         PageFrame f;
+        f.workspace_generation = workspace_generation;
         f.catalog_revision = revision;
         const auto cache_key = [&](std::uint64_t generation) {
             Mix key;
             key.u64(generation);
             key.u64(revision);
+            key.str(run);
+            key.i64(cursor.first);
+            key.u64(retained.h);
             key.i64(chain.cursor_step);
             key.u64(chain.cursor_live);
             return key.h;
         };
         const auto resolve = [&](const std::string& id) {
-            auto data = std::make_shared<const PanelData>(resolve_panel(*bp, id, *store, options.resolve, &sources, &chain));
+            auto data = std::make_shared<const PanelData>(resolve_panel(resolved, id, *store, options.resolve, &sources, &chain));
             c.panels.insert_or_assign(id, std::make_pair(cache_key(data->generation), data));
             return data;
         };
@@ -522,7 +558,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         // A feed without a served set pins its publication on the first read. If a miss
         // pinned newer data, resolve the cached group together against the same frame.
         if (reused.size() < f.panels.size() && std::any_of(reused.begin(), reused.end(), [&](std::size_t i) {
-                return generations[i] != panel_generation(*bp, bp->panels[i].id, sources, &chain);
+                return generations[i] != panel_generation(resolved, bp->panels[i].id, sources, &chain);
             }))
             for (const auto i : reused) f.panels[i] = resolve(bp->panels[i].id);
         for (const auto& data : f.panels) m.u64(data->generation);

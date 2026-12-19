@@ -455,7 +455,10 @@ public:
     void set_scene_layer(SceneLayer layer);
     // Isolates this runtime from the process-wide DrawHost singleton and sets an explicit
     // workspace path for resolving workspace pieces (used by offscreen gesture replay).
-    void set_isolated(std::string workspace = {}, bool can_evaluate = false);
+    void set_isolated(std::string workspace = {}, bool can_evaluate = false,
+                      const caliper_builder::WorkspacePieces* snapshot_pieces = nullptr);
+    std::vector<caliper_builder::ProgramStatus> draw_program_status() const;
+    void set_model_evaluation_available(bool available);
     // Returns true when any scene panel or UI scene viewport has a GPU click pick in flight.
     bool has_pending_scene_pick() const;
     // Per-frame link-write and geometry summary from the last draw().
