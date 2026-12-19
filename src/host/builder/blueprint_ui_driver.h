@@ -1482,7 +1482,7 @@ private:
                 !g.ActiveIdHasBeenPressedBefore) {
                 if (g.ActiveId == click_.hover_id && g.ActiveIdMouseButton == button)
                     click_.release_id = g.ActiveId;
-                else if (!g.ActiveId && g.DeactivatedItemData.ID == click_.hover_id)
+                else if (g.ActiveId != click_.hover_id && g.DeactivatedItemData.ID == click_.hover_id)
                     error_ = prefix + "the button did not capture the press";
             }
         } else if (const ImGuiID id = click_.release_id) {

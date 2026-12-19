@@ -328,6 +328,23 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
             expected = "click page:home: the button did not capture the press";
             CHECK(driver.error() == expected);
         }
+        SUBCASE("Another item takes capture before the driver checks the press") {
+            const ImGuiID home_id = ui.ctx->ActiveId;
+            auto* window = ui.ctx->ActiveIdWindow;
+            REQUIRE(window != nullptr);
+            const ImGuiID other_id = window->GetID("##capture-transfer");
+            REQUIRE(other_id != 0);
+            REQUIRE(other_id != home_id);
+            ImGui::SetActiveID(other_id, window);
+            REQUIRE(ui.ctx->ActiveId == other_id);
+            REQUIRE(ui.ctx->HoveredId == home_id);
+            REQUIRE(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == home_id);
+            const auto next_event = ui.ctx->InputEventsNextEventId;
+            feed();
+            CHECK(ui.ctx->InputEventsNextEventId == next_event + 1);
+            expected = "click page:home: the button did not capture the press";
+            CHECK(driver.error() == expected);
+        }
         SUBCASE("After the driver queues the release") {
             feed();
             REQUIRE(driver.error().empty());
