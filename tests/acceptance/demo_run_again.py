@@ -35,6 +35,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Queue
@@ -177,9 +178,11 @@ def browser_outcome(handoffs, *, block=True):
     return event
 
 
-def browser_run_events(s: AgentSession, run: str, handoffs, clicked: Path | None = None) -> dict:
+def browser_run_events(s: AgentSession, run: str, handoffs, clicked: Path | None = None,
+                       on_launch: Callable[[dict], None] | None = None) -> dict:
     cursor = s.cursor
     launch = finish = None
+    click = None
     while True:
         try:
             while True:
@@ -189,11 +192,15 @@ def browser_run_events(s: AgentSession, run: str, handoffs, clicked: Path | None
                 if clicked and event == f"[ui] touch {clicked.name}".encode():
                     if not clicked.is_file():
                         raise Fail("The app did not record the Run Again click")
+                    click = clicked.name
                     clicked = None
         except Empty:
             pass
         if finish is not None and clicked is None:
-            return {"launch": launch, "finish": finish}
+            events = {"launch": launch, "finish": finish}
+            if click is not None:
+                events["click"] = click
+            return events
         reply = s.call("events_wait", {"cursor": cursor, "kinds": ["run"]})
         cursor = reply["cursor"]
         s.cursor = cursor
@@ -202,8 +209,10 @@ def browser_run_events(s: AgentSession, run: str, handoffs, clicked: Path | None
         for event in reply["events"]:
             if event.get("change") != "runner" or event.get("run") != run:
                 continue
-            if event.get("state") == "starting":
+            if event.get("state") == "starting" and launch is None:
                 launch = event
+                if on_launch is not None:
+                    on_launch(event)
             elif event.get("state") == "finished":
                 if launch is None:
                     raise Fail(f"The finished run has no launch event: {run}")
@@ -417,7 +426,10 @@ def drive(args: argparse.Namespace) -> dict:
                 before = browser_reply()
                 read_browser(browser, "finished replacement")
                 restart_gate.touch()
-                second = browser_run_events(s, "mnist-2", handoffs, work / "run_again_clicked")
+                second = browser_run_events(
+                    s, "mnist-2", handoffs, work / "run_again_clicked",
+                    on_launch=lambda event: viewer.send(browser, json.dumps(event)),
+                )
                 viewer.send(browser, json.dumps(second))
                 after = browser_reply()
             runs = s.runs()
