@@ -400,6 +400,8 @@ public:
     // The refusals that the app's panels show for the last command that a piece of each panel sent,
     // which page.snapshot carries to the browser's instrument page (page_snapshot.h). The app's
     // instrument page gives them; null gives none. Called on the frame thread; any thread may set it.
+    enum class PageRunTransition { none, starting, failed };
+    void set_page_run_transition(PageRunTransition transition);
     void set_page_notices(std::function<std::map<std::string, SnapshotNotice>()> notices);
     DrawStatusHost* draw_host() const;
 

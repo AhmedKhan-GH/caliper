@@ -29,6 +29,9 @@
   main { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
   .drawing { position: absolute; inset: 0; }
   .quiet { visibility: hidden; }
+  .disconnect { position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start;
+                background: rgb(11 14 17 / 65%); }
+  .disconnect span { margin: 12px; padding: 8px 16px; background: #13181e; font: 14px/1.4 var(--caliper-text); }
   [hidden] { display: none !important; }
   .notice { margin: 16px; padding: 12px 16px; border: 1px solid var(--caliper-rule);
             background: var(--caliper-plate); }
@@ -49,7 +52,8 @@
 </head>
 <body>
 <main>
-  <div class="drawing quiet" id="drawing"></div>
+  <div class="drawing quiet" id="drawing" inert></div>
+  <div class="disconnect" id="disconnect" role="status" hidden><span>Disconnected from Caliper server</span></div>
   <section class="notice" id="notice" aria-labelledby="heading">
     <h1 id="heading">Connecting</h1>
     <p id="detail" hidden></p>

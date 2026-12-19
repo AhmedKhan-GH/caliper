@@ -2062,19 +2062,20 @@ std::vector<caliper_builder::ProgramStatus> drawn_items(const caliper_draw::Draw
     return out;
 }
 
-void init_program_host_resolver(ProgramHost* p) {
+void init_program_host_resolver(ProgramHost* p, const caliper_builder::WorkspacePieces* snapshot_pieces = nullptr) {
     // A pin resolves to an inline piece of the blueprint, a piece of the app's workspace or one of
     // the built-in library.
-    p->host.set_resolver([p](const blueprint::Blueprint& s, const blueprint::Program& program, blueprint::Piece* out) {
+    p->host.set_resolver([p, snapshot_pieces](const blueprint::Blueprint& s, const blueprint::Program& program, blueprint::Piece* out) {
         caliper_draw::Verdict v;
         if (!program.piece) {
             v.code = caliper_builder::programs::kPieceMissing;
             v.message = "The program " + program.id + " pins no piece.";
             return v;
         }
+        auto folder_pieces = snapshot_pieces ? nullptr : workspace_pieces(p->workspace ? p->workspace() : std::string());
+        const auto& pieces = snapshot_pieces ? *snapshot_pieces : *folder_pieces;
         caliper_builder::FoundPiece f = caliper_builder::resolve_blueprint_pin(
-            caliper_builder::PieceLibrary::builtin(),
-            *workspace_pieces(p->workspace ? p->workspace() : std::string()), s, *program.piece);
+            caliper_builder::PieceLibrary::builtin(), pieces, s, *program.piece);
         if (f.error) {
             v.code = f.error.code;
             v.message = f.error.message;
@@ -2954,9 +2955,11 @@ struct BlueprintRuntime::UiPanelStates {
     }
     // The workspace pieces of `workspace`, kept while the workspace stays the same, so that a frame
     // does not make a source for each pin it resolves.
+    const caliper_builder::WorkspacePieces* snapshot_pieces = nullptr;
     std::string pieces_workspace;
     std::unique_ptr<caliper_builder::WorkspacePieces> pieces;
     const caliper_builder::WorkspacePieces& workspace_pieces_for(const std::string& workspace) {
+        if (snapshot_pieces) return *snapshot_pieces;
         if (!pieces || pieces_workspace != workspace) {
             pieces = workspace_pieces(workspace);
             pieces_workspace = workspace;
@@ -3072,7 +3075,16 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures, bool live_pieces
     });
 }
 
-void BlueprintRuntime::set_isolated(std::string workspace, bool can_evaluate) {
+void BlueprintRuntime::set_model_evaluation_available(bool available) {
+    ui_states_->can_evaluate = available;
+}
+
+std::vector<caliper_builder::ProgramStatus> BlueprintRuntime::draw_program_status() const {
+    return drawn_items(ui_states_->active_program_host().host);
+}
+
+void BlueprintRuntime::set_isolated(std::string workspace, bool can_evaluate,
+                                    const caliper_builder::WorkspacePieces* snapshot_pieces) {
     if (!ui_states_) return;
     if (!ui_states_->isolated_host) {
         if (program_host().state_owner == this) {
@@ -3088,13 +3100,14 @@ void BlueprintRuntime::set_isolated(std::string workspace, bool can_evaluate) {
     ui_states_->retire_live();
     ui_states_->scene_host.reset();
     ui_states_->isolated_workspace = std::move(workspace);
-    ui_states_->can_evaluate = can_evaluate;
+    set_model_evaluation_available(can_evaluate);
     ui_states_->isolated_host = std::make_unique<ProgramHost>();
     std::string ws = ui_states_->isolated_workspace;
     ui_states_->isolated_host->workspace = [ws]() {
         return !ws.empty() ? ws : current_program_workspace();
     };
-    init_program_host_resolver(ui_states_->isolated_host.get());
+    ui_states_->snapshot_pieces = snapshot_pieces;
+    init_program_host_resolver(ui_states_->isolated_host.get(), snapshot_pieces);
     if (values_ || history_) set_instrument_state(values_, history_);
     if (events_) ui_states_->isolated_host->host.set_events(events_);
     if (blueprint_) ui_states_->isolated_host->host.reconcile(*blueprint_);

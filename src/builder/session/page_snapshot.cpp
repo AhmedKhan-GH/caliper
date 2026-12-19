@@ -105,6 +105,7 @@ json frame_json(const PageFrame& f) {
               {"load", {{"state", f.load_state},
                         {"shaders", f.load_shaders ? json::array({f.load_shaders->done, f.load_shaders->total}) : json()}}},
               {"notices", std::move(notices)}};
+    if (!f.workspace_generation.empty()) o["workspace_generation"] = f.workspace_generation;
     if (f.page_step) o["page_step"] = *f.page_step;
     else if (f.page_live) o["page_step"] = nullptr;
     return o;
@@ -134,7 +135,8 @@ bool version_from(Reader& r, const json& o, const std::string& path, ResourceVer
 
 bool frame_from(Reader& r, const json& o, const std::string& path, PageFrame* f) {
     if (!o.is_object()) return r.fail(path, "not an object");
-    if (!r.integer(o, "catalog_revision", path, &f->catalog_revision) || !r.str(o, "run", path, &f->run)) return false;
+    if (!r.integer(o, "catalog_revision", path, &f->catalog_revision) || !r.str(o, "run", path, &f->run) ||
+        !r.optional_str(o, "workspace_generation", path, &f->workspace_generation)) return false;
     const json* panels = r.array(o, "panels", path);
     if (!panels) return false;
     for (std::size_t i = 0; i < panels->size(); ++i) {

@@ -22,6 +22,8 @@ std::string page_runtime_request();
 bool page_runtime_apply(const std::string& envelope_json, std::string* why);
 // Draws the page into the whole canvas inside the current ImGui frame.
 void page_runtime_draw();
+// Publish the state of the draw that reached the canvas queue.
+bool page_runtime_submitted();
 // The page's facts for Module.caliperStats.page, as JSON.
 std::string page_runtime_stats();
 void page_runtime_stop();

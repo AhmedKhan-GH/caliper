@@ -616,6 +616,9 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         }
         im.store = std::move(opened.store);
         im.workspace = im.store->workspace();
+        // Browser credentials end with the app process. Within that process each session is distinct.
+        static std::atomic<std::uint64_t> next_workspace_generation{1};
+        im.workspace_generation = std::to_string(next_workspace_generation.fetch_add(1, std::memory_order_relaxed));
         protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
         ec = caliper_workspace::ensure_directory(im.ws(), "instruments");
         if (!ec) ec = caliper_workspace::clean_instrument_staging(im.ws());
@@ -762,6 +765,8 @@ void Session::set_program_host(ProgramHost* host) {
 }
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
+void Session::set_page_run_transition(PageRunTransition transition) { impl_->page_run_transition.store(transition); }
+
 void Session::set_page_notices(std::function<std::map<std::string, SnapshotNotice>()> notices) {
     std::lock_guard<std::mutex> lock(impl_->page_notices_mutex);
     impl_->page_notices = std::move(notices);

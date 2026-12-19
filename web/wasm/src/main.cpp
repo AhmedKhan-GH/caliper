@@ -1035,7 +1035,13 @@ void frame() {
     ImGui::Render();
     caliper_web::input_end_frame();
     const double t_ui = emscripten_get_now();
-    g.renderer->render(fs.fb_w, fs.fb_h);
+    const bool submitted = g.renderer->submit_frame(fs.fb_w, fs.fb_h);
+    if (submitted && caliper_web::page_runtime_active()) {
+        EM_ASM({
+            var f = Module["onPageDraw"];
+            if (f) f(!!$0);
+        }, static_cast<int>(caliper_web::page_runtime_submitted()));
+    }
 
     const double t1 = emscripten_get_now();
     ++g.frames;
