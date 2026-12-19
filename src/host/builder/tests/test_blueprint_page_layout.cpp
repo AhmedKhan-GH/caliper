@@ -283,6 +283,28 @@ TEST_CASE("click driver: Home requires a current draw and an idle worker only be
     }
 }
 
+TEST_CASE("click driver: Graph omits the previous canvas targets") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-graph";
+    write_instrument(ws, "board", "Board");
+    std::ofstream(ws / "instruments/board/board.blueprint.toml", std::ios::app)
+        << "[[panel]]\nid = 'note'\nprimitive = 'text'\noptions = { text = 'Note' }\n";
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    fixture.open("board");
+    auto& page = fixture.page;
+    page.set_build_mode(true);
+    const auto draw = [&] { ui.frame([&] { page.draw(fixture.app, "headless", nullptr); }); };
+    draw();
+    float rect[4];
+    REQUIRE(page.item_rect("panel:note", rect));
+    REQUIRE(page.builder());
+    page.builder()->set_graph_mode(true);
+    draw();
+    REQUIRE(page.builder()->item_rect("graph:canvas", nullptr));
+    CHECK_FALSE(page.item_rect("panel:note", rect));
+    CHECK_FALSE(page.builder()->item_rect("panel:note", nullptr));
+}
+
 TEST_CASE("blueprint page layout: every combination of Build, Text and Chat at two sizes") {
     for (const auto& size : {std::pair<float, float>{2560, 1440}, {1440, 900}}) {
         // The page bar (28) above, the status bar (22) and an approval
