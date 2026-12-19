@@ -7,9 +7,8 @@
 // a test injecting samples) and its readers (any thread, any cadence) serialize
 // on that channel's own mutex — the same one-lock simplicity the metrics store
 // proved race-safe, but sharded per channel so independent channels never
-// contend. The channel registry is append-only and guarded by a separate
-// registry mutex; in v0 all channels are registered at setup (before any
-// provider thread or reader), so registry reads are effectively uncontended.
+// contend. The registry keeps channel objects for the life of the store.
+// A separate mutex guards registration and channel availability during setup.
 //
 // The read surface mirrors the caliper.feed.v1 vtable slot-for-slot
 // (caps/channel_count/channel_info/read), so the host thunks in
@@ -25,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace caliper_host {
@@ -45,6 +45,10 @@ public:
     bool add_channel(const std::string& id, const std::string& name,
                      const std::string& units, float nominal_hz,
                      uint32_t capacity);
+
+    // Expose the registered channels in ids. Call during provider setup.
+    // All channels retain their samples and sequence numbers.
+    void set_available_channels(const std::vector<std::string_view>& ids);
 
     // Append one sample to `channel_id`, assigning the next per-channel seq
     // (monotonic from 1) and stamping t_ns. Overflow drops the oldest sample.
@@ -84,14 +88,14 @@ private:
         std::string units;
         float       nominal_hz = 0.0f;
         uint32_t    capacity = 0;
+        bool        available = true;        // guarded by reg_mu_
         std::vector<CaliperFeedSample> ring;  // size == capacity, indexed by seq
         uint64_t    next_seq = 1;             // seq to assign the next push
         mutable std::mutex mu;                // guards ring + next_seq
     };
 
-    // Registry mutex guards the channel vector (append-only). Channel objects
-    // are heap-stable (unique_ptr), so a pointer obtained under reg_mu_ stays
-    // valid for the lifetime of the store.
+    // The mutex guards the registry and availability. A channel pointer
+    // stays valid for the life of the store.
     mutable std::mutex reg_mu_;
     std::vector<std::unique_ptr<Channel>> channels_;
 

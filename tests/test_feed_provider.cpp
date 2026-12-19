@@ -173,6 +173,224 @@ TEST_CASE("feed provider: live smoke — each guaranteed channel yields a sample
     caliper_host::feed_provider_stop();
 }
 
+#elif defined(__linux__)
+
+#include "feed_provider_linux.h"
+
+#include <atomic>
+#include <memory>
+#include <sstream>
+
+namespace {
+
+namespace linux_feed = caliper_host::linux_feed;
+
+struct StopFeed {
+    ~StopFeed() { caliper_host::feed_provider_stop(); }
+};
+
+}  // namespace
+
+TEST_CASE("feed provider: Linux CPU uses aggregate ticks and excludes guest double counts") {
+    std::istringstream first("cpu  100 20 30 400 20 6 7 8 50 10\ncpu0 1 2 3 4 5 6 7 8\n");
+    std::istringstream second("cpu  110 22 34 410 25 7 9 14 57 12\n");
+    const auto previous = linux_feed::read_cpu_ticks(first);
+    const auto current = linux_feed::read_cpu_ticks(second);
+    REQUIRE(previous.has_value());
+    REQUIRE(current.has_value());
+    const auto utilization = linux_feed::cpu_utilization(*previous, *current);
+    REQUIRE(utilization.has_value());
+    CHECK(*utilization == 62.5f);
+
+    auto idle = *previous;
+    ++idle[3];
+    const auto idle_utilization = linux_feed::cpu_utilization(*previous, idle);
+    REQUIRE(idle_utilization.has_value());
+    CHECK(*idle_utilization == 0.0f);
+
+    auto decreased = *current;
+    decreased[4] = 19;
+    CHECK_FALSE(linux_feed::cpu_utilization(*previous, decreased).has_value());
+    CHECK_FALSE(linux_feed::cpu_utilization(*current, *current).has_value());
+}
+
+TEST_CASE("feed provider: Linux CPU rejects missing or invalid aggregate counters") {
+    const char* const invalid[] = {
+        "",
+        "cpu0 1 2 3 4 5 6 7 8\n",
+        "cpu 1 2 3 4\ncpu0 1 2 3 4 5 6 7 8\n",
+        "cpu 1 2 -3 4 5 6 7 8\n",
+        "cpu 1 2 3 4 5 6 7 18446744073709551616\n",
+    };
+    for (const char* text : invalid) {
+        CAPTURE(text);
+        std::istringstream input(text);
+        CHECK_FALSE(linux_feed::read_cpu_ticks(input).has_value());
+    }
+}
+
+TEST_CASE("feed provider: Linux memory uses available and total memory") {
+    std::istringstream input("MemAvailable: 300 kB\nMemFree: 100 kB\nMemTotal: 1200 kB\n");
+    const auto used = linux_feed::read_memory_used(input);
+    REQUIRE(used.has_value());
+    CHECK(*used == 75.0f);
+
+    std::istringstream full("MemTotal: 1200 kB\nMemAvailable: 0 kB\n");
+    const auto full_used = linux_feed::read_memory_used(full);
+    REQUIRE(full_used.has_value());
+    CHECK(*full_used == 100.0f);
+}
+
+TEST_CASE("feed provider: Linux memory rejects missing or invalid fields") {
+    const char* const invalid[] = {
+        "MemTotal: 1200 kB\nMemFree: 300 kB\n",
+        "MemAvailable: 300 kB\n",
+        "MemTotal: 0 kB\nMemAvailable: 0 kB\n",
+        "MemTotal: 1200 kB\nMemAvailable: 1201 kB\n",
+        "MemTotal: 1200 kB\nMemAvailable: -1 kB\n",
+        "MemTotal: 1200 kB\nMemAvailable: 300 MB\n",
+    };
+    for (const char* text : invalid) {
+        CAPTURE(text);
+        std::istringstream input(text);
+        CHECK_FALSE(linux_feed::read_memory_used(input).has_value());
+    }
+}
+
+TEST_CASE("feed provider: Linux fan accepts RPM and skips failed reads") {
+    std::istringstream running("1800\n");
+    std::istringstream stopped("0\n");
+    std::istringstream healthy("0\n");
+    const auto running_rpm = linux_feed::read_fan_rpm(running);
+    const auto stopped_rpm = linux_feed::read_fan_rpm(stopped, &healthy);
+    REQUIRE(running_rpm.has_value());
+    REQUIRE(stopped_rpm.has_value());
+    CHECK(*running_rpm == 1800.0f);
+    CHECK(*stopped_rpm == 0.0f);
+
+    for (const char* text : {"", "error\n", "-1\n", "1800 rpm\n"}) {
+        CAPTURE(text);
+        std::istringstream input(text);
+        CHECK_FALSE(linux_feed::read_fan_rpm(input).has_value());
+    }
+    std::istringstream unavailable("1800\n");
+    unavailable.setstate(std::ios::badbit);
+    CHECK_FALSE(linux_feed::read_fan_rpm(unavailable).has_value());
+
+    for (const char* text : {"1\n", "", "error\n"}) {
+        CAPTURE(text);
+        std::istringstream input("1800\n"), fault(text);
+        CHECK_FALSE(linux_feed::read_fan_rpm(input, &fault).has_value());
+    }
+}
+
+TEST_CASE("feed provider: Linux start registers the feed contract and publishes readable memory") {
+    FeedStore store;
+    StopFeed stop;
+    caliper_host::feed_provider_start(store);
+    CHECK(store.caps() == CALIPER_FEED_CAP_LIVE);
+
+    struct Channel { const char* id; const char* name; const char* units; };
+    const Channel expected[] = {
+        {"sys.cpu.util", "CPU Utilization", "%"},
+        {"sys.mem.used", "Memory Used", "%"},
+        {"sys.fan.rpm", "Fan Speed", "rpm"},
+        {"sys.gpu.util", "GPU Utilization", "%"},
+        {"sys.gpu.temp", "GPU Temperature", "degC"},
+        {"sys.gpu.power", "GPU Power", "W"},
+    };
+    std::set<std::string> ids;
+    for (uint32_t i = 0; i < store.channel_count(); ++i) {
+        CaliperFeedChannelInfo info{};
+        info.struct_size = sizeof(info);
+        REQUIRE(store.channel_info(i, &info) == 1u);
+        CHECK(ids.insert(info.id).second);
+        bool known = false;
+        for (const auto& channel : expected) {
+            if (std::strcmp(info.id, channel.id) != 0) continue;
+            known = true;
+            CHECK(std::strcmp(info.name, channel.name) == 0);
+            CHECK(std::strcmp(info.units, channel.units) == 0);
+            break;
+        }
+        CHECK(known);
+        CHECK(info.nominal_hz == 10.0f);
+        uint32_t capacity = 0;
+        REQUIRE(store.ring_state(info.id, &capacity, nullptr));
+        CHECK(capacity == 4096u);
+    }
+    CHECK(ids.count("sys.cpu.util") == 1u);
+    CHECK(ids.count("sys.mem.used") == 1u);
+    CaliperFeedSample sample{};
+    uint64_t cursor = 0;
+    REQUIRE(store.read("sys.mem.used", &sample, 1, &cursor) == 1u);
+    CHECK(sample.value >= 0.0f);
+    CHECK(sample.value <= 100.0f);
+}
+
+TEST_CASE("feed provider: Linux restart keeps CPU history and hides unreadable channels") {
+    constexpr char cpu_id[] = "sys.cpu.util";
+    constexpr char memory_id[] = "sys.mem.used";
+    std::atomic<bool> advance_cpu{false};
+    std::weak_ptr<linux_feed::CpuTicks> worker_ticks;
+    const auto cpu_reader = [&] {
+        auto ticks = std::make_shared<linux_feed::CpuTicks>();
+        worker_ticks = ticks;
+        return [&advance_cpu, ticks] {
+            if (advance_cpu.load()) {
+                ++(*ticks)[0];
+                ++(*ticks)[3];
+            }
+            return *ticks;
+        };
+    };
+    FeedStore store, second_store;
+    StopFeed stop;
+    CaliperFeedSample sample{};
+    uint64_t cursor = 0;
+    const auto wait_for_cpu = [&] {
+        while (store.read(cpu_id, &sample, 1, &cursor) == 0) std::this_thread::yield();
+    };
+
+    linux_feed::start(store, cpu_reader(), [] { return 75.0f; });
+    linux_feed::start(second_store, [] { return std::nullopt; }, [] { return 75.0f; });
+    CHECK(second_store.channel_count() == 0u);
+    REQUIRE(store.ring_state(cpu_id, nullptr, nullptr));
+    REQUIRE(store.ring_state(memory_id, nullptr, nullptr));
+    advance_cpu = true;
+    wait_for_cpu();
+    CHECK(sample.value == 50.0f);
+    caliper_host::feed_provider_stop();
+    caliper_host::feed_provider_stop();
+    CHECK(worker_ticks.expired());
+
+    cursor = 0;
+    REQUIRE(store.read(cpu_id, &sample, 1, &cursor) == 1u);
+    const auto before = sample;
+
+    // Keep the counters steady until the test checks the saved sequence.
+    advance_cpu = false;
+    linux_feed::start(store, cpu_reader(), [] { return std::nullopt; });
+    CHECK_FALSE(store.ring_state(memory_id, nullptr, nullptr));
+    uint64_t memory_cursor = 0;
+    CHECK(store.read(memory_id, &sample, 1, &memory_cursor) == 0u);
+    for (uint32_t i = 0; i < store.channel_count(); ++i) {
+        CaliperFeedChannelInfo info{};
+        info.struct_size = sizeof(info);
+        REQUIRE(store.channel_info(i, &info) == 1u);
+        CHECK(std::strcmp(info.id, memory_id) != 0);
+    }
+
+    uint64_t retained_seq = 0;
+    REQUIRE(store.ring_state(cpu_id, nullptr, &retained_seq));
+    REQUIRE(retained_seq == before.seq);
+    advance_cpu = true;
+    wait_for_cpu();
+    CHECK(sample.seq > before.seq);
+    CHECK(sample.t_ns >= before.t_ns);
+    CHECK(sample.value == 50.0f);
+}
+
 #else  // no provider on this platform: zero channels (honest degradation, T1)
 
 TEST_CASE("feed provider: absent on hosts without a provider (zero channels)") {

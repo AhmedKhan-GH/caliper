@@ -1,5 +1,6 @@
 #include "feed_store.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdio>   // std::snprintf (bounded, null-terminating field copy)
 
@@ -9,11 +10,9 @@ FeedStore::FeedStore() = default;
 FeedStore::~FeedStore() = default;
 
 FeedStore::Channel* FeedStore::find(const std::string& id) const {
-    // Registry is append-only; the returned Channel* stays valid because the
-    // objects are heap-stable (unique_ptr) and never removed in v0.
     std::lock_guard<std::mutex> lk(reg_mu_);
     for (const auto& c : channels_)
-        if (c->id == id) return c.get();
+        if (c->available && c->id == id) return c.get();
     return nullptr;
 }
 
@@ -34,6 +33,12 @@ bool FeedStore::add_channel(const std::string& id, const std::string& name,
     ch->next_seq = 1;
     channels_.push_back(std::move(ch));
     return true;
+}
+
+void FeedStore::set_available_channels(const std::vector<std::string_view>& ids) {
+    std::lock_guard<std::mutex> lk(reg_mu_);
+    for (const auto& channel : channels_)
+        channel->available = std::find(ids.begin(), ids.end(), channel->id) != ids.end();
 }
 
 uint64_t FeedStore::push(const std::string& channel_id, int64_t t_ns,
@@ -87,7 +92,8 @@ uint32_t FeedStore::caps() const {
 
 uint32_t FeedStore::channel_count() const {
     std::lock_guard<std::mutex> lk(reg_mu_);
-    return static_cast<uint32_t>(channels_.size());
+    return static_cast<uint32_t>(std::count_if(channels_.begin(), channels_.end(),
+        [](const auto& channel) { return channel->available; }));
 }
 
 uint32_t FeedStore::channel_info(uint32_t index,
@@ -95,14 +101,20 @@ uint32_t FeedStore::channel_info(uint32_t index,
     // Bad size / null: refuse BEFORE touching *info (the contract: untouched).
     if (!info || info->struct_size < sizeof(CaliperFeedChannelInfo)) return 0;
     std::lock_guard<std::mutex> lk(reg_mu_);
-    if (index >= channels_.size()) return 0;   // bad index: *info untouched
-    const Channel& ch = *channels_[index];
-    // Bounded, always-null-terminating copies into the fixed ABI fields.
-    std::snprintf(info->id, sizeof info->id, "%s", ch.id.c_str());
-    std::snprintf(info->name, sizeof info->name, "%s", ch.name.c_str());
-    std::snprintf(info->units, sizeof info->units, "%s", ch.units.c_str());
-    info->nominal_hz = ch.nominal_hz;
-    return 1;
+    for (const auto& ch : channels_) {
+        if (!ch->available) continue;
+        if (index != 0) {
+            --index;
+            continue;
+        }
+        // Bounded, always-null-terminating copies into the fixed ABI fields.
+        std::snprintf(info->id, sizeof info->id, "%s", ch->id.c_str());
+        std::snprintf(info->name, sizeof info->name, "%s", ch->name.c_str());
+        std::snprintf(info->units, sizeof info->units, "%s", ch->units.c_str());
+        info->nominal_hz = ch->nominal_hz;
+        return 1;
+    }
+    return 0;
 }
 
 uint32_t FeedStore::read(const char* channel_id, CaliperFeedSample* buf,
