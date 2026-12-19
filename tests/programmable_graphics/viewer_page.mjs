@@ -335,11 +335,11 @@ async function checkDisplayTransition(page, sameDocument, from, to, key) {
   return transition;
 }
 
-function installRunAgainTrace(original) {
+function installRunAgainTrace({ instrument, original }) {
   const drawing = document.querySelector('#drawing');
   const rows = [];
   const resolve = {};
-  const trace = { rows, baseline: null, released: false, earlyInput: false, images: {} };
+  const trace = { rows, baseline: null, released: false, earlyInput: false, images: {}, beforeEvidence: {} };
   for (const name of ['before', 'first', 'replacement', 'finished']) {
     trace[name] = new Promise((done) => { resolve[name] = done; });
   }
@@ -348,7 +348,7 @@ function installRunAgainTrace(original) {
     if (trace.baseline !== null && !trace.released && !drawing.inert &&
         window.caliperBlueprint.debugState().page.snapshots > trace.baseline) trace.earlyInput = true;
   }).observe(drawing, { attributes: true, attributeFilter: ['inert'] });
-  const capture = (canvas, regions) => {
+  const capture = (canvas, regions, saveImage = true) => {
     const copy = document.createElement('canvas');
     copy.width = canvas.width;
     copy.height = canvas.height;
@@ -374,17 +374,21 @@ function installRunAgainTrace(original) {
       }
       if (!visible) throw new Error('The submitted canvas region has no visible image content');
     }
-    return copy.toDataURL('image/png');
+    if (saveImage) return copy.toDataURL('image/png');
   };
   window.__panelPixels.afterSubmittedDraw((canvas, s) => {
     const { page } = s;
     const bounds = canvas.getBoundingClientRect();
     const panels = {};
+    const pieces = {};
     for (const id of ['class_projection', 'digit_inspector']) {
       const rect = page.panels?.[id]?.contentRect;
       const piece = page.uiPieces?.[id];
-      if (rect?.w && rect.h && (piece?.published || piece?.keptLastGoodFrame) &&
-          !piece.errorCard && !piece.heldMark)
+      const region = rect?.w > 0 && rect?.h > 0;
+      const terminal = !!(piece?.errorCard || piece?.stopped || piece?.emptyState || piece?.partialFrame || piece?.code);
+      pieces[id] = { region, output: !!piece, terminal, loading: !!piece?.loading, running: !!piece?.running,
+        published: !!piece?.published, retained: !!piece?.keptLastGoodFrame, held: !!piece?.heldMark };
+      if (region && (piece?.published || piece?.keptLastGoodFrame) && !piece.errorCard && !piece.heldMark)
         panels[id] = { ...rect, x: bounds.x + rect.x, y: bounds.y + rect.y };
     }
     const row = {
@@ -394,9 +398,37 @@ function installRunAgainTrace(original) {
       visible: !drawing.classList.contains('quiet') && document.querySelector('#notice')?.hidden === true,
       disconnected: s.disconnected,
     };
+    const panelRegions = () => Object.values(panels).map((rect) =>
+      ({ ...rect, x: rect.x - bounds.x, y: rect.y - bounds.y }));
     if (trace.baseline === null) {
-      if (row.run === original && row.load === 'finished' && row.visible && !row.inert && !row.covered)
-        resolve.before(row);
+      if (trace.beforeEvidence.accepted || row.run !== original || row.load !== 'finished' ||
+          !row.visible || row.inert || row.covered) return;
+      // A finished run and an uncovered canvas can precede a panel's first
+      // publication. Only an explicit UI wait can defer this submitted draw.
+      const evidence = {
+        snapshot: row.snapshot, finished: row.load === 'finished', originalRun: row.run === original,
+        visible: row.visible, inert: row.inert, covered: row.covered, instrumentMatches: row.instrument === instrument,
+        generationPresent: !!row.generation, framePresent: !!row.frame, open: s.openInApp === true,
+        answerOk: row.answer === 'ok', connected: row.connection === 'connected' && !row.disconnected, pieces,
+      };
+      trace.beforeEvidence.rejected = evidence;
+      if (!evidence.instrumentMatches || !evidence.generationPresent || !evidence.framePresent ||
+          !evidence.open || !evidence.answerOk || !evidence.connected)
+        throw new Error('The submitted finished baseline has invalid page state');
+      if (Object.values(pieces).some((piece) => piece.terminal))
+        throw new Error('The submitted finished baseline has a terminal Class Separation panel');
+      const missing = Object.entries(pieces).filter(([id]) => !panels[id]);
+      if (missing.length) {
+        if (missing.some(([, piece]) => !piece.region || (!piece.loading && !piece.running)))
+          throw new Error('The submitted finished baseline has an invalid Class Separation panel');
+        trace.beforeEvidence.pending = evidence;
+        delete trace.beforeEvidence.rejected;
+        return;
+      }
+      capture(canvas, panelRegions(), false);
+      trace.beforeEvidence.accepted = evidence;
+      delete trace.beforeEvidence.rejected;
+      resolve.before(row);
       return;
     }
     if (row.snapshot <= trace.baseline) return;
@@ -409,7 +441,7 @@ function installRunAgainTrace(original) {
     if (!row.covered || !row.inert) {
       if (!trace.released) {
         trace.released = true;
-        const regions = Object.values(panels).map((rect) => ({ ...rect, x: rect.x - bounds.x, y: rect.y - bounds.y }));
+        const regions = panelRegions();
         if (regions.length === 2) trace.images.replacement = capture(canvas, regions);
         resolve.replacement({ row, index });
       }
@@ -452,7 +484,7 @@ function runAgainBoundary(page) {
 }
 
 async function runAgain(page, instrument, original, messages, emit, verify, verifySession, captures) {
-  const sameDocument = await page.evaluateHandle(installRunAgainTrace, original);
+  const sameDocument = await page.evaluateHandle(installRunAgainTrace, { instrument, original });
   const traceResult = async (key) => {
     const result = await verify(page.evaluate((name) => window.caliperRunAgainTrace[name], key));
     if (result.error) throw new Error(result.error);
@@ -483,7 +515,8 @@ async function runAgain(page, instrument, original, messages, emit, verify, veri
     });
     const received = page.waitForResponse((response) => response.request() === request, { timeout: 0 });
     received.catch(() => {});
-    emit({ before: await verifySession(instrument, true), run: original });
+    const submittedBaseline = await page.evaluate(() => window.caliperRunAgainTrace.beforeEvidence);
+    emit({ before: await verifySession(instrument, true), run: original, submittedBaseline });
     const launch = JSON.parse((await verify(messages.next())).value);
     if (launch.state !== 'starting' || launch.change !== 'runner' || !launch.run || launch.run === original)
       throw new Error('The replacement has no native start event');
@@ -700,7 +733,8 @@ async function main() {
     result.state = await page?.evaluate(() => {
       const s = window.caliperBlueprint?.debugState();
       return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests,
-        programs: s.page.programs, panels: s.page.panels } : null;
+        programs: s.page.programs, panels: s.page.panels,
+        submittedBaseline: window.caliperRunAgainTrace?.beforeEvidence } : null;
     }).catch((x) => redactCredentials(String(x)));
   } finally {
     input?.close();
