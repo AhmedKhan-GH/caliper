@@ -7,6 +7,7 @@
 #include <caliper_builder/blueprint/format.h>
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace caliper_host {
@@ -19,6 +20,28 @@ namespace {
 
 class MirrorHistory;
 
+// A retained evaluation can replace the value at a held step without changing
+// the source generation. Mix only the evaluation bindings this panel received.
+std::uint64_t display_generation(const cb::PanelData& panel) {
+    std::uint64_t generation = panel.generation;
+    std::size_t binding = 0;
+    const auto mix = [&](std::uint64_t value) {
+        generation ^= value + 0x9e3779b97f4a7c15ull + (generation << 6) + (generation >> 2);
+    };
+    const auto evaluation = [&](const auto& source) {
+        ++binding;
+        if (source.evaluation_id.empty() && source.parent_evaluation.empty()) return;
+        mix(binding);
+        mix(std::hash<std::string>{}(source.evaluation_id));
+        mix(std::hash<std::string>{}(source.parent_evaluation));
+    };
+    for (const auto& source : panel.sources) evaluation(source);
+    for (const auto& slot : panel.slots) evaluation(slot);
+    for (const auto& entity : panel.entities)
+        for (const auto& slot : entity.slots) evaluation(slot);
+    return generation;
+}
+
 // Each panel's data from the last frame. A panel that no frame gave yet waits, as a session's panel
 // does before its first value.
 class MirrorPanels final : public BlueprintPanelSource {
@@ -28,7 +51,11 @@ public:
 
     cb::PanelData resolve(const blueprint::Blueprint& bp, std::string_view panel_id) override {
         const auto it = data_.find(std::string(panel_id));
-        if (it != data_.end() && it->second) return *it->second;
+        if (it != data_.end()) {
+            cb::PanelData data = *it->second.panel;
+            data.generation = it->second.generation;
+            return data;
+        }
         cb::PanelData d;
         d.panel = std::string(panel_id);
         if (const blueprint::Panel* p = bp.find_panel(d.panel)) d.primitive = p->primitive;
@@ -39,7 +66,7 @@ public:
     std::uint64_t generation(const blueprint::Blueprint& bp, std::string_view panel_id) override {
         (void)bp;
         const auto it = data_.find(std::string(panel_id));
-        return it != data_.end() && it->second ? it->second->generation : 0;
+        return it != data_.end() ? it->second.generation : 0;
     }
 
     // The frame's panels. The runtime resolves every panel again when the catalog's revision moves,
@@ -47,7 +74,7 @@ public:
     void set(const cb::PageFrame& f) {
         data_.clear();
         for (const auto& p : f.panels)
-            if (p) data_[p->panel] = p;
+            if (p) data_[p->panel] = {p, display_generation(*p)};
         if (!has_revision_ || f.catalog_revision != catalog_revision_) {
             has_revision_ = true;
             catalog_revision_ = f.catalog_revision;
@@ -61,7 +88,11 @@ public:
 
 private:
     const MirrorHistory& history_;
-    std::map<std::string, std::shared_ptr<const cb::PanelData>> data_;
+    struct Panel {
+        std::shared_ptr<const cb::PanelData> panel;
+        std::uint64_t generation;
+    };
+    std::map<std::string, Panel> data_;
     std::uint64_t revision_ = 1;
     bool has_revision_ = false;
     std::uint64_t catalog_revision_ = 0;

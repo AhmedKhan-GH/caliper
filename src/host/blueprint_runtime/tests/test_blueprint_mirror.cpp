@@ -413,6 +413,82 @@ TEST_CASE("mirror: an unchanged saved instrument keeps its blueprint and frame")
     CHECK(m.frame_version().empty());
 }
 
+TEST_CASE("mirror: a new retained evaluation refreshes the prepared panels at the same held step") {
+    auto first = snapshot(R"toml(caliper_blueprint = 4
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "ink"
+primitive = "ui"
+bind = { ink = "input" }
+[[panel]]
+id = "layer"
+primitive = "ui"
+bind = { activation = "activation" }
+)toml", 4);
+    first.frame->workspace_generation = "workspace-a";
+    first.frame->cursor = {4, 4, 4, false, false, 1.0};
+    first.frame->kept_steps = {4};
+    const auto evaluation = [](const char* panel, const char* slot, const char* binding, char id, float value) {
+        auto tensor = f32(slot, binding, {1}, {value});
+        tensor.evaluation_id = std::string(32, id);
+        tensor.parent_evaluation = std::string(32, 'a');
+        tensor.step = 4;
+        auto record = std::make_shared<cb::PanelData>(data({tensor}, blueprint::Primitive::ui, panel));
+        record->generation = 77;
+        return record;
+    };
+    first.frame->panels = {evaluation("ink", "ink", "input", 'c', 3),
+                           evaluation("layer", "activation", "activation", 'c', 4)};
+    BlueprintMirror mirror;
+    REQUIRE(mirror.apply(first).frame);
+    REQUIRE(mirror.blueprint());
+    auto held = mirror.history().cursor();
+    REQUIRE(mirror.history().set_cursor(held).step == 4);
+    BlueprintTextures textures;
+    BlueprintRuntime runtime(textures);
+    runtime.set_blueprint(*mirror.blueprint());
+    runtime.set_source(&mirror.panels());
+    runtime.set_instrument_state(&mirror.values(), &mirror.history());
+    const auto prepared = [&](const char* panel, const char* slot) -> const PreparedUiRawSource& {
+        const auto* view = runtime.prepared(panel);
+        REQUIRE(view);
+        REQUIRE(view->ui.raw_sources.count(slot));
+        return view->ui.raw_sources.at(slot);
+    };
+    runtime.update();
+    CHECK(prepared("ink", "ink").tensor.element(0) == 3);
+    CHECK(prepared("layer", "activation").tensor.element(0) == 4);
+    const auto revision = mirror.panels().revision();
+
+    auto next = first;
+    next.blueprint_text.reset();
+    next.frame_version = "evaluation-d";
+    next.frame->page_step = 4;
+    next.frame->panels = {evaluation("ink", "ink", "input", 'd', 5),
+                          evaluation("layer", "activation", "activation", 'd', 6)};
+    REQUIRE(mirror.apply(next).frame);
+    CHECK(mirror.panels().revision() == revision);
+    CHECK(mirror.page_step() == 4);
+    CHECK(mirror.history().frame_cursor().step == 4);
+    CHECK(mirror.workspace_generation() == "workspace-a");
+    runtime.update();
+    CHECK(prepared("ink", "ink").tensor.element(0) == 5);
+    CHECK(prepared("layer", "activation").tensor.element(0) == 6);
+
+    const auto serial = prepared("ink", "ink").serial;
+    next.frame_version = "same-evaluation-d";
+    REQUIRE(mirror.apply(next).frame);
+    runtime.update();
+    CHECK(prepared("ink", "ink").serial == serial);
+}
+
 TEST_CASE("mirror: the app's runtime keeps the refusals behind its notices, which page.snapshot carries") {
     BlueprintTextures textures;
     BlueprintRuntime rt(textures);
