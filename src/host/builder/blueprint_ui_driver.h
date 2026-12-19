@@ -337,7 +337,7 @@ public:
         // Read it here, before another item can take the active ID or the page can change.
         item.fired = g.HoveredId == item.id && ImGui::IsMouseReleased(0, item.id) &&
                      ImGui::IsItemDeactivated() && g.ActiveIdHasBeenPressedBefore;
-        if (click_.input_end && click_.live_id == item.id && g.IO.MouseClicked[0])
+        if (click_.live_id == item.id && input_consumed(g, click_.input_end, 0, true))
             click_.registration = live_capture(item.id, item.hovered);
     }
     // The landing's command line, for the `command-line` step; the app sets it.
@@ -1447,6 +1447,13 @@ private:
                        capture_values("check", check) + " same=" + std::to_string(same));
     }
 
+    static bool input_consumed(const ImGuiContext& g, ImU32 end, int button, bool down) {
+        return std::any_of(g.InputEventsTrail.begin(), g.InputEventsTrail.end(), [&](const auto& e) {
+            return e.EventId + 1 == end && e.Type == ImGuiInputEventType_MouseButton &&
+                   e.MouseButton.Button == button && e.MouseButton.Down == down;
+        });
+    }
+
     static bool input_pending(ImU32 end) {
         for (const auto& event : ImGui::GetCurrentContext()->InputEventsQueue)
             if (event.EventId < end) return true;
@@ -1494,10 +1501,7 @@ private:
         const auto& io = g.IO;
         const int button = click_.button;
         const std::string prefix = "click " + click_.name + ": ";
-        const bool consumed = std::any_of(g.InputEventsTrail.begin(), g.InputEventsTrail.end(), [&](const auto& e) {
-            return e.EventId + 1 == click_.input_end && e.Type == ImGuiInputEventType_MouseButton &&
-                   e.MouseButton.Button == button && e.MouseButton.Down == down;
-        });
+        const bool consumed = input_consumed(g, click_.input_end, button, down);
         if (!consumed || (down ? !io.MouseClicked[button] || !io.MouseDown[button] : !io.MouseReleased[button]))
             return void(error_ = prefix + (button ? "no right " : "no left ") + (down ? "press" : "release"));
         const ImVec2 pos = down ? io.MouseClickedPos[button] : io.MousePos;

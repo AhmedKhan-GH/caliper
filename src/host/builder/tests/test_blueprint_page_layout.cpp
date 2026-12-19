@@ -285,6 +285,71 @@ TEST_CASE("live click driver: Detach uses the verified position for the press") 
     }
 }
 
+TEST_CASE("live click driver: an earlier press cannot register a missing scripted target") {
+    HeadlessPageUi ui;
+    BlueprintPage page;
+    AppSession app;
+    BlueprintUiDriver driver("click page:detach", "");
+    driver.set_page("live");
+
+    ImVec2 home;
+    bool detach_hovered = false, show_detach = true;
+    int presses = 0, releases = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            REQUIRE(sternbild::page_bar_begin());
+            sternbild::key_button("", "Home");
+            home = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:home");
+            if (show_detach) {
+                if (sternbild::key_button("", "Detach")) ++detach_activations;
+                detach_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+                driver.remember_page_item("page:detach");
+            }
+            ImGui::EndMainMenuBar();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+
+    draw();
+    feed();
+    draw();
+    REQUIRE(detach_hovered);
+    io.AddMousePosEvent(home.x, home.y);
+    io.AddMouseButtonEvent(0, true);
+    io.AddMouseButtonEvent(0, false);
+    feed();  // Queue the scripted press behind the earlier pair.
+    draw();  // The earlier press registers with Detach present.
+    feed();
+    draw();  // The earlier release precedes the scripted move.
+    show_detach = false;
+    feed();
+    draw();  // The scripted press has no Detach registration.
+    feed();  // Check capture and queue its one release.
+
+    const std::string failure = "click page:detach: the button did not capture the press";
+    CHECK(driver.error() == failure);
+    const auto diagnostic = driver.take_log();
+    REQUIRE(diagnostic.size() == 1);
+    CHECK(diagnostic[0].find("capture diagnostic: no registration;") != std::string::npos);
+    CHECK(diagnostic[0].find("same=0") != std::string::npos);
+    CHECK_FALSE(driver.released());
+    draw();
+    feed();
+    CHECK(driver.released());
+    CHECK(driver.error() == failure);
+    CHECK(driver.take_log().empty());
+    CHECK(presses == 2);
+    CHECK(releases == 2);
+    CHECK(detach_activations == 0);
+}
+
 TEST_CASE("click driver: Home requires a current draw and an idle worker only before the press") {
     const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-home";
     std::filesystem::create_directories(ws);
