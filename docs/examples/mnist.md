@@ -27,10 +27,19 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 
 ## Built-In Demo
 
-MNIST ships in Caliper App under `examples/mnist/`.
-On Home, select **Projects**, then **Launch MNIST**.
-Caliper opens Class Separation and starts the stock training script.
-When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
+Caliper App includes MNIST. The app starts a PyTorch run and shows the output of the live model. The stock demo runs for 400 steps.
+
+1. Complete [First-Launch Setup](../introduction/installation.md#first-launch-setup) on macOS and install **Examples**.
+2. On **Home**, select **Demos**.
+3. Select **MNIST**, then select **Launch** in the inspector.
+4. If the MNIST data is absent, wait for the download to finish.
+5. When **Class Separation** shows data, check that **Step** advances.
+
+You can also select **Launch MNIST** under **Projects**. If **Install Examples** appears in place of **Launch**, select it and wait for the installation to finish.
+
+Use the tabs in the MNIST workspace to switch instruments. Each tab uses the same run. The [Linux desktop candidate](../introduction/installation.md#linux-desktop-candidate) uses these tabs for a local CUDA run. For a CUDA run on another computer, see [Desktop MNIST Demo Over SSH](../python/stream-links.md#desktop-mnist-demo-over-ssh).
+
+Select **Build**, then **Graph**, to inspect the connections in an instrument. See [Node Editor](../builder/node-editor.md#graph-view-access).
 
 Home shows one question for each instrument. The instrument shows its question and a short instruction while it waits for data.
 
@@ -56,6 +65,8 @@ After the run finishes, select **Run Again** in the instrument header. Caliper s
 The [next run](../assets/readme/mnist-run-again-live.webp) opens in the same instrument.
 
 ## Class Separation
+
+Drag a class axis in **Class-Axis Projection** to change the projection. Select a point to see its digit and class scores in the other panel. The probe step identifies the data in the plot. It can differ from **Step** in the run bar.
 
 Class Separation is the first instrument in the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It shows the Grand Tour projection with draggable class axes. The projection maps the 10 class scores of each of the 512 test digits onto a 2-D orthonormal plane. The view updates as the model trains in Caliper App and Caliper Web.
 
@@ -157,6 +168,8 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
 
 ## Digit Occlusion
 
+Pause the run to inspect one model step. Move the cover over a stroke and compare the score with the score at another position. Use **True-Class P** to see the probability for the correct digit. Use **Top Class** to see which digit the model predicts.
+
 Digit Occlusion shows how a gray cover changes the network output. Drag the cover across a probe digit, drag its bottom-right corner to resize it, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`. It stays the true label when the original prediction is wrong.
 
 The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf) and Captum `Occlusion` (`sliding_window_shapes` and `strides`). The cover fills its pixels with the MNIST mean, `0.1307`, and steps by one pixel on each axis. Three quick picks match model receptive fields: 3 pixels for `conv1`, 5 pixels for `conv2`, and 6 pixels for `pool`. The **Width** and **Height** sliders or the corner handle set any rectangle from 1 to 27 pixels per side. When the cover size or shape changes, the right-hand map computes again for the new window. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
@@ -173,6 +186,8 @@ The [complete map for probe 437](../assets/readme/digit-occlusion.webp) shows cl
 
 ## Spatial Robustness
 
+Select a probe digit. Change its shift or rotation and compare the loss at different positions in the landscape. Pause the run or let it finish to see the **Grid** result. This result counts a digit as correct only if every grid position has the correct prediction.
+
 Spatial Robustness shows a test digit, its loss landscape, scores and measures, and accuracy over training. Select a probe digit and drag the digit to change its shift. Drag the ring handle to change its rotation. The landscape shows loss across 13 horizontal shifts and 31 rotations for the selected vertical shift. The strip selects one of 13 vertical shifts. Shifts span minus 3 to plus 3 pixels in half-pixel steps. Rotations span minus 30 to plus 30 degrees in 2-degree steps.
 
 The landscape follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](https://arxiv.org/abs/1712.02779). The paper's MNIST grid has five shifts on each axis and 31 rotations. Thus it contains 775 transformed digits. The natural digit is separate. The transform uses black fill. The implementation follows `MadryLab/adversarial_spatial`, commit `a1c9e36`, `resnet.py` lines 40 to 49. It pads the digit by half its size, then rotates, translates, and crops it. Rotation and translation each use bilinear resampling. The loss is the true-label cross-entropy. The paper reports 99.31 percent natural accuracy and 26.02 percent grid accuracy for its standard MNIST model.
@@ -188,6 +203,8 @@ When the run pauses or finishes, the Grid line measures all 512 probe digits aga
 Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
 ## Stroke Evidence
+
+With the demo attached, draw in **Digit Canvas** or select a digit under **Stamps**. Compare the class scores, layer responses, and evidence map. Wait for the new result if the display still shows the previous digit.
 
 Start `python/caliper/examples/mnist.py` in `--mode app`, then open Caliper App with `--workspace examples/mnist` and attach to the run:
 
@@ -209,6 +226,8 @@ Move the cursor to see the latest complete result at or before its step. The blu
 In a held or read-only view, **Square** shows the size from the displayed result. Select a class bar to change the target locally. This action uses the current result and needs no model request.
 
 ## Decision Boundary
+
+Select a digit under **Start A** and a second digit under **Target B**. Move **Blend alpha** to change the input from one digit to the other. Check the class scores and the predicted digit. Select **Re-scan** to update the curve.
 
 **Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@3` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@5` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
 
