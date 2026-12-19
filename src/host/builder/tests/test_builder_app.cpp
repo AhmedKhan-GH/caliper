@@ -1381,9 +1381,9 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
     CHECK(run.err.find("[ui] done") != std::string::npos);
 }
 
-// Open in browser opens the saved file, so once a link is out and the dashboard has
-// unsaved changes, the page says that the browser shows the saved instrument.
-TEST_CASE("builder app: with unsaved changes the page says the browser shows the saved instrument" *
+// The saved instrument identifies the link. The browser follows the open instrument
+// and the page reports that behavior after the title changes.
+TEST_CASE("builder app: with unsaved changes the page says the browser shows the open instrument" *
           doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "builder-app-browser-note");
@@ -1393,7 +1393,7 @@ TEST_CASE("builder app: with unsaved changes the page says the browser shows the
     const auto run = run_app(exe, root,
                              "page blueprint; browser note none; click page:browser; wait-file " + link +
                                  "; browser note none; click bar:build; click prop:blueprint.title; key cmd+a; "
-                                 "type Run 43; key enter; browser note the browser shows the saved instrument; "
+                                 "type Run 43; key enter; browser note the browser shows the open instrument; "
                                  "leave; shot note; quit",
                              {{caliper_env::kCommandScript, root + "/build.jsonl"}, {caliper_env::kTestOpenUrl, link}});
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
@@ -1403,7 +1403,7 @@ TEST_CASE("builder app: with unsaved changes the page says the browser shows the
         return;
     }
     CHECK(run.status.success());
-    CHECK(run.err.find("[ui] the browser note is \"the browser shows the saved instrument\"") != std::string::npos);
+    CHECK(run.err.find("[ui] the browser note is \"the browser shows the open instrument\"") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
 }
 
