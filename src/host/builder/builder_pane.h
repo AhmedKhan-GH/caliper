@@ -541,6 +541,7 @@ public:
     // Named rectangles of the last draw ("source:table:run42_metrics",
     // "primitive:series", "prop:title", "panel:curves", "divider:", ...), for
     // drivers and tests; false when the name was not drawn.
+    void clear_item_rects();
     bool item_rect(const std::string& name, BlueprintRect* out) const;
     std::vector<std::string> item_names() const;
     // The drag in progress, and where it would land.

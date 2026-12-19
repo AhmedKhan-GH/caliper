@@ -181,15 +181,14 @@ void sort_chevron(ImDrawList* dl, float x, float centre_y, bool ascending, ImU32
 // lands at the bottom under a main menu bar) and reserves its height from
 // WorkPos / WorkSize, so a dock space laid out from them never runs under it.
 void strip_begin(const char* name, ImGuiDir dir, float height, float frame_height,
-                 ImU32 bg) {
+                 ImU32 bg, ImGuiWindowFlags extra_flags = 0) {
     ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                         ImVec2(kStripPadX, half_floor(height - frame_height)));
     // The strips are shorter than the default 32 px minimum window size.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(0.0f, 0.0f));
-    ImGui::BeginViewportSideBar(name, ImGui::GetMainViewport(), dir, height,
-                                kStripFlags);
+    ImGui::BeginViewportSideBar(name, ImGui::GetMainViewport(), dir, height, kStripFlags | extra_flags);
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
     g_status_line = StatusLine{};
@@ -1177,7 +1176,7 @@ void tray_bar_begin(float height) {
     // The jobs tray: frame-height padding centres a progress bar or a word
     // button in the strip, and the rule above parts it from the work area.
     strip_begin("##sternbild_tray_bar", ImGuiDir_Down, height, ImGui::GetFrameHeight(),
-                col::ground);
+                col::ground, ImGuiWindowFlags_NoFocusOnAppearing);
     strip_rule(false);
     ImGui::AlignTextToFramePadding();
 }

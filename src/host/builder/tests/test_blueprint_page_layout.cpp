@@ -7,10 +7,12 @@
 #include "builder/app_session.h"
 #include "builder/blueprint_page.h"
 #include "builder/blueprint_page_layout.h"
+#include "builder/blueprint_ui_driver.h"
 #include "builder/builder_pane.h"
 #include "builder/chat_pane.h"
 #include "builder/save_prompt.h"
 #include "instrument_loader.h"
+#include "pages/instrument_page.h"
 #include "builder/side_chat.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -31,6 +33,11 @@
 
 // BlueprintPage::draw_bars() writes the host status bar via draw_host_status_items() (normally in landing_screen.cpp).
 void draw_host_status_items(const char*) {}
+
+// The headless target does not draw Landing. The Live script uses its page items.
+bool LandingScreen::item_rect(const std::string&, float[4]) const {
+    return false;
+}
 
 using namespace caliper_host;
 
@@ -115,6 +122,7 @@ struct PageSession {
     std::ostringstream err;
     AppSession app;
     BlueprintPage page;
+    std::function<void()> during_scan;
 
     explicit PageSession(const std::filesystem::path& ws) {
         AppSession::Options opts;
@@ -123,7 +131,8 @@ struct PageSession {
         opts.from = "--workspace";
         AppSession::Hooks hooks;
         hooks.err = &err;
-        hooks.run_job = [](const std::string&, std::function<void()> work) {
+        hooks.run_job = [this](const std::string& label, std::function<void()> work) {
+            if (during_scan && label == "instrument.list" && app.worker_busy()) during_scan();
             work();
             return std::string();
         };
@@ -158,6 +167,487 @@ void write_instrument(const std::filesystem::path& ws, const std::string& id, co
 }
 
 }  // namespace
+
+TEST_CASE("live click driver: Detach uses the verified position for the press") {
+    HeadlessPageUi ui;
+    BlueprintPage page;
+    AppSession app;
+    BlueprintUiDriver driver("click page:detach", "");
+    driver.set_page("live");
+
+    ImVec2 home;
+    bool detach_hovered = false;
+    int presses = 0, releases = 0;
+    int home_activations = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            REQUIRE(sternbild::page_bar_begin());
+            if (sternbild::key_button("", "Home")) ++home_activations;
+            home = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:home");
+            if (sternbild::key_button("", "Detach")) ++detach_activations;
+            detach_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+            driver.remember_page_item("page:detach");
+            ImGui::EndMainMenuBar();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+
+    draw();
+    feed();  // Queue the move to Detach.
+    draw();
+    REQUIRE(detach_hovered);
+
+    // Queue another move after the hover draw and before the driver's press.
+    const ImU32 move_id = ui.ctx->InputEventsNextEventId;
+    io.AddMousePosEvent(home.x, home.y);
+    REQUIRE(ui.ctx->InputEventsNextEventId != move_id);
+    feed();
+    draw();
+    SUBCASE("A lost capture fails after one release") {
+        REQUIRE(io.MouseDown[0]);
+        const ImGuiID detach_id = ui.ctx->ActiveId;
+        REQUIRE(detach_id != 0);
+        ImGui::ClearActiveID();
+        const std::string failure = "click page:detach: the button did not capture the press";
+        const auto next_event = ui.ctx->InputEventsNextEventId;
+        SUBCASE("Input resumes with the button held") {
+            io.SetAppAcceptingEvents(false);
+            feed();
+            CHECK(driver.error() == failure);
+            CHECK_FALSE(driver.released());
+            draw();
+            feed();
+            CHECK(io.MouseDown[0]);
+            CHECK_FALSE(driver.released());
+            CHECK(ui.ctx->InputEventsNextEventId == next_event);
+            io.SetAppAcceptingEvents(true);
+        }
+        SUBCASE("A release is already queued") { io.AddMouseButtonEvent(0, false); }
+        SUBCASE("ImGui accepts the release immediately") { REQUIRE(io.AppAcceptingEvents); }
+        feed();
+        CHECK(ui.ctx->InputEventsNextEventId == next_event + 1);
+        CHECK(driver.error() == failure);
+        const auto diagnostic = driver.take_log();
+        REQUIRE(diagnostic.size() == 1);
+        CHECK(diagnostic[0].find("click page:detach capture diagnostic: lost capture;") != std::string::npos);
+        CHECK(diagnostic[0].find("registration target=" + std::to_string(detach_id) +
+                                 " active=" + std::to_string(detach_id)) != std::string::npos);
+        CHECK(diagnostic[0].find("check target=" + std::to_string(detach_id) + " active=0") != std::string::npos);
+        CHECK_FALSE(driver.released());
+        draw();
+        feed();
+        CHECK(driver.released());
+        CHECK_FALSE(io.MouseDown[0]);
+        CHECK(driver.error() == failure);
+        CHECK(driver.take_log().empty());
+        CHECK(presses == 1);
+        CHECK(releases == 1);
+        CHECK(detach_activations == 0);
+    }
+    SUBCASE("Focus loss clears the held button while input is off") {
+        REQUIRE(io.MouseDown[0]);
+        io.SetAppAcceptingEvents(false);
+        feed();
+        const std::string failure = "click page:detach: ImGui rejected the release";
+        CHECK(driver.error() == failure);
+        CHECK_FALSE(driver.released());
+        io.AddFocusEvent(false);
+        draw();
+        REQUIRE_FALSE(io.MouseDown[0]);
+        feed();
+        io.SetAppAcceptingEvents(true);
+        CHECK(driver.released());
+        CHECK(driver.error() == failure);
+        CHECK(driver.take_log().empty());
+        CHECK(presses == 1);
+        CHECK(releases == 0);
+        CHECK(detach_activations == 0);
+    }
+    SUBCASE("The captured press activates Detach") {
+        feed();  // Check capture and queue the release.
+        REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+        draw();
+        feed();  // Check activation.
+
+        REQUIRE_MESSAGE(driver.error().empty(), driver.error());
+        CHECK(driver.done());
+        CHECK(driver.take_log() == std::vector<std::string>{"clicked page:detach"});
+        CHECK(presses == 1);
+        CHECK(releases == 1);
+        CHECK(home_activations == 0);
+        CHECK(detach_activations == 1);
+    }
+}
+
+TEST_CASE("live click driver: a jobs tray preserves the Detach press") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-live-jobs-tray";
+    std::filesystem::create_directories(ws);
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    BlueprintUiDriver driver("worker busy", "");
+    driver.set_page("live");
+
+    JobsTray tray;
+    JobSystem::JobView job;
+    job.id = 1;
+    job.label = "instrument.list";
+    job.running = true;
+    double now = 0.0;
+    ImVec2 detach_point;
+    int presses = 0, releases = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        tray.begin_frame({job}, now);
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            const bool bar = sternbild::page_bar_begin();
+            CHECK(bar);
+            if (!bar) return;
+            if (sternbild::key_button("", "Detach")) ++detach_activations;
+            detach_point = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:detach");
+            ImGui::EndMainMenuBar();
+            tray.draw();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+    const auto scan = [&](const std::function<void()>& sequence) {
+        bool ran = false;
+        fixture.during_scan = [&] {
+            ran = true;
+            sequence();
+        };
+        caliper_builder::CommandInvocation list;
+        list.name = "instrument.list";
+        auto result = app.session()->queue().submit(std::move(list));
+        auto& queue = app.session()->queue();
+        while (queue.peek()) app.frame();
+        CHECK(ran);
+        CHECK(result.get().ok);
+    };
+
+    SUBCASE("The scripted press survives the first tray draw") {
+        driver = BlueprintUiDriver("worker busy;click page:detach", "");
+        driver.set_page("live");
+        scan([&] {
+            feed();
+            draw();
+            feed();  // Move to the drawn Detach button.
+            draw();
+            feed();  // Press before the tray opens.
+            now = JobsTrayPresence::kOpenDelay;
+            draw();  // The tray appears after Detach captures the press.
+            CHECK(tray.open());
+            CHECK(io.MouseDown[0]);
+            const ImGuiID detach_id = ui.ctx->ActiveId;
+            CHECK(detach_id != 0);
+            CHECK(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == detach_id);
+            feed();  // Check capture and queue the release.
+            CHECK_MESSAGE(driver.error().empty(), driver.error());
+            draw();
+            CHECK(detach_activations == 1);
+            CHECK(app.worker_busy());
+            feed();  // Verify the release.
+            CHECK(driver.done());
+            CHECK(driver.released());
+            CHECK(driver.error().empty());
+            CHECK(presses == 1);
+            CHECK(releases == 1);
+        });
+    }
+
+    SUBCASE("A held press spans the first tray draw") {
+        scan([&] {
+            feed();
+            draw();
+            io.AddMousePosEvent(detach_point.x, detach_point.y);
+            draw();
+            io.AddMouseButtonEvent(0, true);
+            draw();
+            const ImGuiID detach_id = ui.ctx->ActiveId;
+            CHECK(detach_id != 0);
+            now = JobsTrayPresence::kOpenDelay;
+            draw();
+            CHECK(tray.open());
+            CHECK(io.MouseDown[0]);
+            CHECK(ui.ctx->ActiveId == detach_id);
+            CHECK(ui.ctx->ActiveIdMouseButton == 0);
+            CHECK(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == detach_id);
+            CHECK(detach_activations == 0);
+            CHECK(app.worker_busy());
+            io.AddMouseButtonEvent(0, false);
+            draw();
+            CHECK(detach_activations == 1);
+            CHECK(presses == 1);
+            CHECK(releases == 1);
+        });
+    }
+}
+
+TEST_CASE("live click driver: an earlier press cannot register a missing scripted target") {
+    HeadlessPageUi ui;
+    BlueprintPage page;
+    AppSession app;
+    BlueprintUiDriver driver("click page:detach", "");
+    driver.set_page("live");
+
+    ImVec2 home;
+    bool detach_hovered = false, show_detach = true;
+    int presses = 0, releases = 0, detach_activations = 0;
+    auto& io = ImGui::GetIO();
+    const auto draw = [&] {
+        ui.frame([&] {
+            presses += io.MouseClicked[0];
+            releases += io.MouseReleased[0];
+            REQUIRE(sternbild::page_bar_begin());
+            sternbild::key_button("", "Home");
+            home = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+            driver.remember_page_item("page:home");
+            if (show_detach) {
+                if (sternbild::key_button("", "Detach")) ++detach_activations;
+                detach_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+                driver.remember_page_item("page:detach");
+            }
+            ImGui::EndMainMenuBar();
+        });
+    };
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+
+    draw();
+    feed();
+    draw();
+    REQUIRE(detach_hovered);
+    io.AddMousePosEvent(home.x, home.y);
+    io.AddMouseButtonEvent(0, true);
+    io.AddMouseButtonEvent(0, false);
+    feed();  // Queue the scripted press behind the earlier pair.
+    draw();  // The earlier press registers with Detach present.
+    feed();
+    draw();  // The earlier release precedes the scripted move.
+    show_detach = false;
+    feed();
+    draw();  // The scripted press has no Detach registration.
+    feed();  // Check capture and queue its one release.
+
+    const std::string failure = "click page:detach: the button did not capture the press";
+    CHECK(driver.error() == failure);
+    const auto diagnostic = driver.take_log();
+    REQUIRE(diagnostic.size() == 1);
+    CHECK(diagnostic[0].find("capture diagnostic: no registration;") != std::string::npos);
+    CHECK(diagnostic[0].find("same=0") != std::string::npos);
+    CHECK_FALSE(driver.released());
+    draw();
+    feed();
+    CHECK(driver.released());
+    CHECK(driver.error() == failure);
+    CHECK(driver.take_log().empty());
+    CHECK(presses == 2);
+    CHECK(releases == 2);
+    CHECK(detach_activations == 0);
+}
+
+TEST_CASE("click driver: Home requires a current draw and an idle worker only before the press") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-home";
+    std::filesystem::create_directories(ws);
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    BlueprintUiDriver driver("click page:home", "");
+    driver.set_page("blueprint");
+    const auto feed = [&] {
+        driver.feed(page, app);
+        driver.clear_page_items();
+    };
+    bool home = false;
+    const auto draw = [&] { ui.frame([&] { home = page.draw(app, "headless", nullptr).home; }); };
+    feed();
+    CHECK(driver.released());
+    draw();
+    float rect[4];
+    REQUIRE(page.item_rect("page:home", rect));
+
+    SUBCASE("The instrument has no Home rectangle yet") {
+        driver.set_page("instrument");
+        feed();
+        CHECK(driver.released());
+        CHECK_FALSE(driver.done());
+    }
+    SUBCASE("ImGui rejects the press") {
+        feed();
+        draw();
+        ImGui::GetIO().SetAppAcceptingEvents(false);
+        feed();
+        ImGui::GetIO().SetAppAcceptingEvents(true);
+        CHECK(driver.error() == "click page:home: ImGui rejected the press");
+        CHECK(driver.take_log().empty());
+        CHECK(driver.released());
+    }
+    SUBCASE("Home loses capture before release") {
+        feed();
+        draw();
+        feed();
+        draw();
+        REQUIRE(ImGui::GetIO().MouseDown[0]);
+        REQUIRE(ui.ctx->ActiveId != 0);
+        std::string expected;
+        SUBCASE("Before the driver checks capture") {
+            ImGui::ClearActiveID();
+            feed();
+            expected = "click page:home: the button did not capture the press";
+            CHECK(driver.error() == expected);
+        }
+        SUBCASE("Another item takes capture before the driver checks the press") {
+            const ImGuiID home_id = ui.ctx->ActiveId;
+            auto* window = ui.ctx->ActiveIdWindow;
+            REQUIRE(window != nullptr);
+            const ImGuiID other_id = window->GetID("##capture-transfer");
+            REQUIRE(other_id != 0);
+            REQUIRE(other_id != home_id);
+            ImGui::SetActiveID(other_id, window);
+            REQUIRE(ui.ctx->ActiveId == other_id);
+            REQUIRE(ui.ctx->HoveredId == home_id);
+            REQUIRE(ImGui::GetKeyOwner(ImGuiKey_MouseLeft) == home_id);
+            const auto next_event = ui.ctx->InputEventsNextEventId;
+            feed();
+            CHECK(ui.ctx->InputEventsNextEventId == next_event + 1);
+            expected = "click page:home: the button did not capture the press";
+            CHECK(driver.error() == expected);
+        }
+        SUBCASE("After the driver queues the release") {
+            feed();
+            REQUIRE(driver.error().empty());
+            ImGui::ClearActiveID();
+            expected = "click page:home: the release did not activate the button";
+        }
+        CHECK_FALSE(driver.released());
+        draw();
+        CHECK(ImGui::GetIO().MouseReleased[0]);
+        CHECK_FALSE(home);
+        feed();
+        CHECK(driver.released());
+        CHECK(driver.error() == expected);
+        CHECK(driver.take_log().empty());
+    }
+    SUBCASE("A scan blocks the press but not the release") {
+        driver = BlueprintUiDriver("worker busy;click page:home", "");
+        driver.set_page("blueprint");
+        int scans = 0;
+        fixture.during_scan = [&] {
+            ++scans;
+            feed();
+        };
+        const auto scan = [&] {
+            caliper_builder::CommandInvocation list;
+            list.name = "instrument.list";
+            auto& queue = app.session()->queue();
+            auto result = queue.submit(std::move(list));
+            // The page can have other work ahead of this scan.
+            while (queue.peek()) app.frame();
+            REQUIRE(result.get().ok);
+        };
+        scan();  // Satisfy "worker busy". Home still needs idle.
+        REQUIRE(scans == 1);
+        draw();
+        scan();
+        CHECK(driver.released());
+        draw();
+        CHECK_FALSE(ImGui::GetIO().MouseClicked[0]);
+        feed();  // Move.
+        draw();
+        scan();  // The worker became busy after hover.
+        draw();
+        CHECK_FALSE(ImGui::GetIO().MouseClicked[0]);
+        REQUIRE(driver.take_log() == std::vector<std::string>{"the worker is busy", "waiting for an idle worker"});
+        feed();
+        draw();
+        CHECK(ImGui::GetIO().MouseClicked[0]);
+        CHECK_FALSE(driver.done());
+        CHECK(driver.take_log().empty());
+        scan();  // Release during work.
+        REQUIRE(scans == 4);
+        draw();
+        CHECK(ImGui::GetIO().MouseReleased[0]);
+        CHECK(home);
+        CHECK_FALSE(driver.done());
+        CHECK(driver.take_log().empty());
+        feed();  // Verify the release before the driver retires.
+        CHECK(driver.done());
+        CHECK(driver.released());
+        CHECK(driver.error().empty());
+        CHECK(driver.take_log() == std::vector<std::string>{"clicked page:home"});
+    }
+}
+
+TEST_CASE("click driver: a visible disabled tab cannot receive a click") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-tab";
+    write_instrument(ws, "board", "Board");
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    InstrumentLoader loader({}, (ws / "data").string());
+    loader.set_workspace(fixture.app.workspace());
+    loader.scan((ws / "instruments").string());
+    SavePrompt prompt;
+    prompt.instruments.set_catalog(loader, nullptr);
+    fixture.open("board");
+    REQUIRE(prompt.ask("close", [] {}));
+    BlueprintUiDriver driver("click tab:board", "");
+    driver.set_save_prompt(&prompt);
+    driver.set_page("blueprint");
+    const auto draw = [&] {
+        driver.clear_page_items();
+        ui.frame([&] { fixture.page.draw(fixture.app, "headless", nullptr, false, &prompt); });
+    };
+    draw();
+    fixture.app.session()->queue().drain();
+    draw();
+    float rect[4];
+    REQUIRE(fixture.page.item_rect("tab:board", rect));
+    driver.feed(fixture.page, fixture.app);
+    draw();
+    driver.feed(fixture.page, fixture.app);
+    CHECK_FALSE(driver.error().empty());
+    CHECK(driver.released());
+    CHECK(driver.take_log().empty());
+}
+
+TEST_CASE("click driver: Graph omits the previous canvas targets") {
+    const auto ws = std::filesystem::path(CALIPER_BLUEPRINT_TEST_TMP) / "driver-graph";
+    write_instrument(ws, "board", "Board");
+    std::ofstream(ws / "instruments/board/board.blueprint.toml", std::ios::app)
+        << "[[panel]]\nid = 'note'\nprimitive = 'text'\noptions = { text = 'Note' }\n";
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    fixture.open("board");
+    auto& page = fixture.page;
+    page.set_build_mode(true);
+    const auto draw = [&] { ui.frame([&] { page.draw(fixture.app, "headless", nullptr); }); };
+    draw();
+    float rect[4];
+    REQUIRE(page.item_rect("panel:note", rect));
+    REQUIRE(page.builder());
+    page.builder()->set_graph_mode(true);
+    draw();
+    REQUIRE(page.builder()->item_rect("graph:canvas", nullptr));
+    CHECK_FALSE(page.item_rect("panel:note", rect));
+    CHECK_FALSE(page.builder()->item_rect("panel:note", nullptr));
+}
 
 TEST_CASE("blueprint page layout: every combination of Build, Text and Chat at two sizes") {
     for (const auto& size : {std::pair<float, float>{2560, 1440}, {1440, 900}}) {

@@ -283,8 +283,8 @@ public:
     }
 
     bool done() const { return at_ >= steps_.size() || !error_.empty(); }
-    // Whether no press of a step waits for its release in the next frame.
-    bool released() const { return held_keys_.empty() && !mouse_down_ && !right_down_; }
+    // Keep the driver alive until ImGui consumes the last release.
+    bool released() const { return held_keys_.empty() && !click_.input_end; }
     bool quit() const { return quit_; }
     bool records_pen() const {
         return std::any_of(steps_.begin(), steps_.end(), [](const auto& step) { return step.verb == "pen"; });
@@ -318,9 +318,14 @@ public:
     // The page the app shows ("landing", "blueprint", "live"), and the function
     // a dropped file reaches; the app sets both before each feed().
     void set_page(std::string page) { page_ = std::move(page); }
-    void clear_page_items() { page_items_.clear(); }
+    // Called after feed, before the page draws. The next feed reads that draw.
+    void clear_page_items() {
+        page_items_.clear();
+        draw_page_ = page_;
+    }
     void remember_page_item(const std::string& name, ImRect rect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}) {
         if (rect.GetWidth() <= 0.0f || rect.GetHeight() <= 0.0f) return;
+        draw_page_ = page_;
         auto& item = page_items_[name];
         item = {rect};
         // An instrument supplies only a rectangle. A popup can draw once just to measure its contents.
@@ -332,6 +337,8 @@ public:
         // Read it here, before another item can take the active ID or the page can change.
         item.fired = g.HoveredId == item.id && ImGui::IsMouseReleased(0, item.id) &&
                      ImGui::IsItemDeactivated() && g.ActiveIdHasBeenPressedBefore;
+        if (click_.live_id == item.id && input_consumed(g, click_.input_end, 0, true))
+            click_.registration = live_capture(item.id, item.hovered);
     }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
@@ -362,11 +369,33 @@ public:
 #endif
 
     void feed(BlueprintPage& page, AppSession& app, ChatPane* chat = nullptr) {
-        // A press of the last step is released after the script ended too, so
-        // that a click as the last step acts (a button acts at its release).
         if (done() && released()) return;
-        ImGuiIO& io = ImGui::GetIO();
-        // Releases of the last frame's presses.
+        auto& g = *ImGui::GetCurrentContext();
+        ImGuiIO& io = g.IO;
+        // Even a failed capture owns its release. Do not revisit the worker
+        // or advance the script until ImGui consumes both edges.
+        if (click_.input_end) {
+            if (input_pending(click_.input_end)) return;
+            const bool down = mouse_down_ || right_down_;
+            if (error_.empty()) check_click(page, down);
+            if (!down) {
+                click_.input_end = 0;
+                if (error_.empty()) {
+                    const auto& step = steps_[at_];
+                    if (step.verb == "menu") next("opened the menu of " + click_.name);
+                    else if (step.verb == "focus") next("clicked panel " + step.arg);
+                    else next("clicked " + click_.name);
+                }
+                return;
+            }
+            // ImGui drops mouse input while a native dialog suspends events.
+            // Keep the press until input resumes or focus loss clears it.
+            if (io.MouseDown[click_.button] && !io.AppAcceptingEvents) {
+                if (error_.empty()) error_ = "click " + click_.name + ": ImGui rejected the release";
+                return;
+            }
+        }
+        const ImU32 before_release = g.InputEventsNextEventId;
         for (ImGuiKey k : held_keys_) io.AddKeyEvent(k, false);
         held_keys_.clear();
         if (mouse_down_) {
@@ -377,6 +406,7 @@ public:
             io.AddMouseButtonEvent(1, false);
             right_down_ = false;
         }
+        if (click_.input_end) return record_edge(before_release, false);
         if (done()) return;
         if (chat && !chat_permission_policy_.empty()) {
             const std::string answered = chat->answer_permission(chat_permission_policy_);
@@ -576,28 +606,76 @@ public:
 #endif
             return;
         }
-        if (s.verb == "click") {
+        if (s.verb == "click" || s.verb == "menu" || s.verb == "focus") {
             std::stringstream words(s.arg);
             std::string name;
             float fx = 0.5f, fy = 0.5f;
             words >> name >> fx >> fy;
+            if (s.verb == "focus") name = "panel:" + s.arg;
+            // Only Live Detach must cancel the request during the locked scan.
+            const bool busy = s.verb == "click" && page_ == "live" && name == "page:detach" && at_ &&
+                              steps_[at_ - 1].verb == "worker" && steps_[at_ - 1].arg == "busy";
+            if (app.worker_busy() != busy) {
+                if (!waiting_for_worker_) log_.push_back(busy ? "waiting for a busy worker" : "waiting for an idle worker");
+                waiting_for_worker_ = true;
+                return;
+            }
+            if (page_ != draw_page_ && !click_hovered_) return;
             float x = 0, y = 0;
-            if (!live_click_.id && !item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
-            // Home and Detach can change the page before we read the release.
-            if (live_click_.id || (page_ == "live" && (name == "page:home" || name == "page:detach" ||
-                                                       name == "page:actions" || name == "page:chat")))
+            ImRect rect;
+            const bool found = item_point(page, name, fx, fy, &x, &y, &rect);
+            if (found && !rect.Contains({x, y})) return void(error_ = "click " + name + ": point outside target");
+            if (!click_hovered_) {
+                if (!found) return patience("no builder item " + name);
+                click_.name = name;
+                click_.page = page_;
+                click_.point = {x, y};
+                click_.button = s.verb == "menu" ? 1 : 0;
+                if (page_ == "live" && s.verb == "click") {
+                    const auto& item = page_items_.at(name);
+                    if (!item.id) return;  // Hidden popup measurement.
+                    click_.live_id = item.id;
+                }
+                // Landing rows have their own move below.
+                if (page_ != "landing" || click_.button) {
+                    io.AddMousePosEvent(x, y);
+                    click_.move_end = g.InputEventsNextEventId;
+                    click_hovered_ = true;
+                    return;
+                }
+            } else {
+                if (input_pending(click_.move_end)) return;
+                if (!found || page_ != click_.page || x != click_.point.x || y != click_.point.y ||
+                    io.MousePos.x != x || io.MousePos.y != y || !g.HoveredWindow || g.HoveredIdIsDisabled)
+                    return void(error_ = "click " + name + ": disabled or wrong target");
+#if CALIPER_WITH_BUILDER
+                if (page_ == "blueprint" && name.rfind("tab:", 0) == 0 &&
+                    (!save_prompt_ || save_prompt_->instruments.tabs.hovered_item() != name))
+                    return void(error_ = "click " + name + ": disabled or wrong tab");
+#endif
+                click_.window = g.HoveredWindow->ID;
+                click_.hover_id = g.HoveredId;
+            }
+            const ImU32 before_press = g.InputEventsNextEventId;
+            if (click_.button) {
+                io.AddMousePosEvent(x, y);
+                io.AddMouseButtonEvent(1, true);
+                right_down_ = true;
+                return record_edge(before_press, true);
+            }
+            if (click_.live_id)
                 return click_live_button(name, {x, y});
             io.AddMousePosEvent(x, y);
             // Landing rows use AllowOverlap. Move onto the row before the press,
             // as the platform does when the pointer crosses into another pane.
             if (page_ == "landing" && !click_hovered_) {
                 click_hovered_ = true;
+                click_.move_end = g.InputEventsNextEventId;
                 return;
             }
             io.AddMouseButtonEvent(0, true);
             mouse_down_ = true;
-            next("clicked " + name);
-            return;
+            return record_edge(before_press, true);
         }
         if (s.verb == "item") {
             std::stringstream words(s.arg);
@@ -613,20 +691,6 @@ public:
             }
             if (!shown) return patience("item " + name + " is absent");
             next("item " + name + " is present");
-            return;
-        }
-        if (s.verb == "menu") {
-            // A right click on a named rectangle: a panel's menu.
-            std::stringstream words(s.arg);
-            std::string name;
-            float fx = 0.5f, fy = 0.5f;
-            words >> name >> fx >> fy;
-            float x = 0, y = 0;
-            if (!item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
-            io.AddMousePosEvent(x, y);
-            io.AddMouseButtonEvent(1, true);
-            right_down_ = true;
-            next("opened the menu of " + name);
             return;
         }
         if (s.verb == "drag") {
@@ -978,13 +1042,6 @@ public:
         } else if (s.verb == "leave") {
             io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
             next("left the window");
-        } else if (s.verb == "focus") {
-            float r[4];
-            if (!page.panel_rect(s.arg, r)) return patience("panel " + s.arg + " is not shown");
-            io.AddMousePosEvent(r[0] + r[2] * 0.5f, r[1] + r[3] * 0.5f);
-            io.AddMouseButtonEvent(0, true);
-            mouse_down_ = true;
-            next("clicked panel " + s.arg);
         } else if (s.verb == "key") {
             press(s.arg);
             if (error_.empty()) next("pressed " + s.arg);
@@ -1226,8 +1283,7 @@ private:
 
     void next(const std::string& what) {
         const std::string& verb = steps_[at_].verb;
-        const bool queued_click = verb == "click" && !live_click_.id;
-        if (queued_click || verb == "menu" || verb == "key" || verb == "type" || verb == "drag" || verb == "release" ||
+        if (verb == "key" || verb == "type" || verb == "drag" || verb == "release" ||
             verb == "drop" || verb == "select")
             settle_ = kSettle;
         log_.push_back(what);
@@ -1236,8 +1292,9 @@ private:
         idle_frames_ = 0;
         started_.reset();
         armed_ = false;
+        waiting_for_worker_ = false;
         click_hovered_ = false;
-        live_click_ = {};
+        click_ = {};
         drag_frame_ = 0;
         step_start_ = std::chrono::steady_clock::now();
     }
@@ -1339,66 +1396,182 @@ private:
         ImGuiID id = 0;
         bool hovered = false, fired = false;
     };
-    struct LiveClick {
-        enum { Move, Press, Release } event = Move;
-        ImGuiID id = 0;
-        ImU32 input_end = 0;
-        ImVec2 point;
+    struct LiveCapture {
+        ImGuiID target = 0, active = 0, owner = 0;
+        ImGuiInputSource source = ImGuiInputSource_None;
+        int button = -1;
+        bool hovered = false, valid = false;
+        ImVec2 pointer, press;
     };
+    struct Click {
+        std::string name, page;
+        ImVec2 point;
+        int button = 0;
+        ImGuiID live_id = 0, window = 0, hover_id = 0, release_id = 0;
+        ImU32 move_end = 0, input_end = 0;
+        LiveCapture registration;
+    };
+
+    LiveCapture live_capture(ImGuiID target, bool hovered) const {
+        const auto& g = *ImGui::GetCurrentContext();
+        return {target,
+                g.ActiveId,
+                ImGui::GetKeyOwner(ImGuiKey_MouseLeft),
+                g.ActiveIdSource,
+                g.ActiveIdMouseButton,
+                hovered,
+                true,
+                g.IO.MousePos,
+                g.IO.MouseClickedPos[0]};
+    }
+
+    static bool captured(const LiveCapture& capture) {
+        return capture.active == capture.target && capture.owner == capture.target &&
+               capture.source == ImGuiInputSource_Mouse && capture.button == 0;
+    }
+
+    static std::string capture_values(const char* stage, const LiveCapture& capture) {
+        return std::string(stage) + " target=" + std::to_string(capture.target) +
+               " active=" + std::to_string(capture.active) + " owner=" + std::to_string(capture.owner) +
+               " source=" + std::to_string(capture.source) + " button=" + std::to_string(capture.button) +
+               " hovered=" + std::to_string(capture.hovered) + " pointer=" + std::to_string(capture.pointer.x) +
+               "," + std::to_string(capture.pointer.y) + " press=" + std::to_string(capture.press.x) +
+               "," + std::to_string(capture.press.y);
+    }
+
+    void log_capture_failure(const LiveCapture& check, bool same) {
+        const char* outcome = !click_.registration.valid ? "no registration" :
+                              captured(click_.registration) ? "lost capture" : "no capture";
+        log_.push_back("click " + click_.name + " capture diagnostic: " + outcome + "; " +
+                       capture_values("registration", click_.registration) + "; " +
+                       capture_values("check", check) + " same=" + std::to_string(same));
+    }
+
+    static bool input_consumed(const ImGuiContext& g, ImU32 end, int button, bool down) {
+        return std::any_of(g.InputEventsTrail.begin(), g.InputEventsTrail.end(), [&](const auto& e) {
+            return e.EventId + 1 == end && e.Type == ImGuiInputEventType_MouseButton &&
+                   e.MouseButton.Button == button && e.MouseButton.Down == down;
+        });
+    }
+
+    static bool input_pending(ImU32 end) {
+        for (const auto& event : ImGui::GetCurrentContext()->InputEventsQueue)
+            if (event.EventId < end) return true;
+        return false;
+    }
 
     void click_live_button(const std::string& name, ImVec2 point) {
         auto& g = *ImGui::GetCurrentContext();
-        auto& click = live_click_;
-        const auto it = page_items_.find(name);
-        if (!click.id) {
-            // A new window can draw the button before it participates in hit tests.
-            if (it == page_items_.end() || !it->second.id) return;
-            click.id = it->second.id;
-            click.point = point;
-            g.IO.AddMousePosEvent(point.x, point.y);
-            click.input_end = g.InputEventsNextEventId;
-            if (!it->second.hovered) return;
-        }
-        // ImGui can defer any of the three events. Later platform input need not drain.
-        for (const auto& event : g.InputEventsQueue)
-            if (event.EventId < click.input_end) return;
-
-        const bool same = it != page_items_.end() && it->second.id == click.id;
-        if (click.event == LiveClick::Move) {
-            if (!same || !it->second.hovered || g.IO.MousePos.x != click.point.x || g.IO.MousePos.y != click.point.y)
-                return void(error_ = "click " + name + ": the move did not hover the button");
-            click.event = LiveClick::Press;
-        } else if (click.event == LiveClick::Press) {
-            if (!g.IO.MouseClicked[0] || !g.IO.MouseDown[0]) return void(error_ = "click " + name + ": no left press");
-            if (!same || g.ActiveId != click.id || g.ActiveIdSource != ImGuiInputSource_Mouse ||
-                g.ActiveIdMouseButton != 0 || ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != click.id)
-                return void(error_ = "click " + name + ": the button did not capture the press");
-            click.event = LiveClick::Release;
-        } else {
-            if (!g.IO.MouseReleased[0]) return void(error_ = "click " + name + ": no left release");
-            if (!same || !it->second.fired)
-                return void(error_ = "click " + name + ": the release did not activate the button");
-            return next("clicked " + name);
-        }
-        const bool down = click.event == LiveClick::Press;
+        const auto& item = page_items_.at(name);
+        if (item.id != click_.live_id || !item.hovered)
+            return void(error_ = "click " + name + ": the move did not hover the button");
+        // A queued move can replace the position from the hover draw.
+        g.IO.AddMousePosEvent(point.x, point.y);
         const ImU32 before = g.InputEventsNextEventId;
-        g.IO.AddMouseButtonEvent(0, down);
-        click.input_end = g.InputEventsNextEventId;
-        if (click.input_end == before)
-            error_ = "click " + name + ": ImGui rejected the " + (down ? "press" : "release");
+        g.IO.AddMouseButtonEvent(0, true);
+        mouse_down_ = true;
+        record_edge(before, true);
+    }
+
+    void record_edge(ImU32 before, bool down) {
+        const auto& g = *ImGui::GetCurrentContext();
+        if (g.InputEventsNextEventId != before && !g.InputEventsQueue.empty() &&
+            g.InputEventsQueue.back().Type == ImGuiInputEventType_MouseButton) {
+            click_.input_end = g.InputEventsNextEventId;
+            return;
+        }
+        if (error_.empty()) error_ = "click " + click_.name + ": ImGui rejected the " + (down ? "press" : "release");
+        // AddMouseButtonEvent filters duplicates. Drain an existing release
+        // without crediting it to the script or sending a second one.
+        if (!down) {
+            for (const auto& e : g.InputEventsQueue) {
+                if (e.Type == ImGuiInputEventType_MouseButton && e.MouseButton.Button == click_.button &&
+                    !e.MouseButton.Down) {
+                    click_.input_end = e.EventId + 1;
+                    return;
+                }
+            }
+        }
+        mouse_down_ = right_down_ = false;
+        click_.input_end = 0;
+    }
+
+    void check_click(BlueprintPage& page, bool down) {
+        const auto& g = *ImGui::GetCurrentContext();
+        const auto& io = g.IO;
+        const int button = click_.button;
+        const std::string prefix = "click " + click_.name + ": ";
+        const bool consumed = input_consumed(g, click_.input_end, button, down);
+        if (!consumed || (down ? !io.MouseClicked[button] || !io.MouseDown[button] : !io.MouseReleased[button]))
+            return void(error_ = prefix + (button ? "no right " : "no left ") + (down ? "press" : "release"));
+        const ImVec2 pos = down ? io.MouseClickedPos[button] : io.MousePos;
+        if (pos.x != click_.point.x || pos.y != click_.point.y)
+            return void(error_ = prefix + "wrong pointer position");
+        if (const ImGuiID id = click_.live_id) {
+            const auto it = page_items_.find(click_.name);
+            const bool same = it != page_items_.end() && it->second.id == id;
+            if (down && (!same || g.ActiveId != id || g.ActiveIdSource != ImGuiInputSource_Mouse ||
+                         g.ActiveIdMouseButton != 0 || ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != id)) {
+                log_capture_failure(live_capture(id, same && it->second.hovered), same);
+                error_ = prefix + "the button did not capture the press";
+            }
+            if (!down && (!same || !it->second.fired))
+                error_ = prefix + "the release did not activate the button";
+        } else if (down) {
+            // Some controls publish a rectangle only. Bind those to the
+            // window and point, and compare the hover ID when one exists.
+            ImRect rect;
+            const auto owner = ImGui::GetKeyOwner(button ? ImGuiKey_MouseRight : ImGuiKey_MouseLeft);
+            if (draw_page_ != click_.page || !item_rect(page, draw_page_, click_.name, rect) || !rect.Contains(pos) ||
+                !g.HoveredWindow || g.HoveredWindow->ID != click_.window || g.HoveredIdIsDisabled ||
+                (click_.hover_id && owner != ImGuiKeyOwner_NoOwner && owner != click_.hover_id) ||
+                (click_.hover_id && g.HoveredId != click_.hover_id && g.ActiveId != click_.hover_id))
+                return void(error_ = prefix + "disabled or wrong target");
+            // ButtonBehavior records the mouse button on capture. Tabs can
+            // already have fired on press. Text inputs do not use that capture.
+            if (steps_[at_].verb == "click" && click_.hover_id && owner == click_.hover_id &&
+                !g.ActiveIdHasBeenPressedBefore) {
+                if (g.ActiveId == click_.hover_id && g.ActiveIdMouseButton == button)
+                    click_.release_id = g.ActiveId;
+                else if (g.ActiveId != click_.hover_id && g.DeactivatedItemData.ID == click_.hover_id)
+                    error_ = prefix + "the button did not capture the press";
+            }
+        } else if (const ImGuiID id = click_.release_id) {
+            // Default buttons set the pressed flag after deactivation.
+            // MenuItem uses Selectable, which marks the released item edited.
+            const auto& item = g.DeactivatedItemData;
+            if (g.ActiveIdPreviousFrame != id || item.ID != id ||
+                !(g.ActiveIdHasBeenPressedBefore || item.HasBeenEditedBefore))
+                error_ = prefix + "the release did not activate the button";
+        }
     }
 
     // A point of a named item: fractions of it, or pixels from its far edge for a negative value.
-    bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
+    bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y,
+                    ImRect* bounds = nullptr) {
+        ImRect item;
+        if (!item_rect(page, page_, name, item)) return false;
+        if (bounds) *bounds = item;
+        const float left = item.Min.x, top = item.Min.y, width = item.GetWidth(), height = item.GetHeight();
+        *x = std::round(fx < 0.0f ? (left + width) + fx : fx > 1.0f ? left + fx : left + width * fx);
+        *y = std::round(fy < 0.0f ? (top + height) + fy : fy > 1.0f ? top + fy : top + height * fy);
+        return true;
+    }
+
+    bool item_rect(BlueprintPage& page, const std::string& source, const std::string& name, ImRect& result) {
+        if (source == "live" || source == "instrument") {
+            const auto it = page_items_.find(name);
+            if (it == page_items_.end()) return false;
+            result = it->second.rect;
+            return true;
+        }
         float rect[4];
         auto& [left, top, width, height] = rect;
-        if (auto it = page_items_.find(name); (page_ == "live" || page_ == "instrument") && it != page_items_.end()) {
-            const ImRect& item = it->second.rect;
-            left = item.Min.x;
-            top = item.Min.y;
-            width = item.GetWidth();
-            height = item.GetHeight();
-        } else if (!((page_ == "landing" && landing_ && landing_->item_rect(name, rect)) || page.item_rect(name, rect))) {
+        if (source == "landing") {
+            if (!landing_ || !landing_->item_rect(name, rect)) return false;
+        } else if (source != "blueprint") {
+            return false;
+        } else if (!page.item_rect(name, rect)) {
 #if CALIPER_WITH_BUILDER
             BuilderPane* b = page.builder();
             BlueprintRect item;
@@ -1411,8 +1584,7 @@ private:
             return false;
 #endif
         }
-        *x = std::round(fx < 0.0f ? (left + width) + fx : fx > 1.0f ? left + fx : left + width * fx);
-        *y = std::round(fy < 0.0f ? (top + height) + fy : fy > 1.0f ? top + fy : top + height * fy);
+        result = ImRect(left, top, left + width, top + height);
         return true;
     }
 
@@ -1440,9 +1612,9 @@ private:
     AgentSettings* settings_ = nullptr;
 #endif
     std::map<std::string, PageItem> page_items_;
-    LiveClick live_click_;
-    std::string page_, command_line_, landing_selected_, chat_permission_policy_;
-    bool click_hovered_ = false;
+    Click click_;
+    std::string page_, draw_page_, command_line_, landing_selected_, chat_permission_policy_;
+    bool click_hovered_ = false, waiting_for_worker_ = false;
     const LandingScreen* landing_ = nullptr;
     std::function<void(std::vector<std::string>)> drop_;
     std::function<bool(const std::string&)> choose_folder_;

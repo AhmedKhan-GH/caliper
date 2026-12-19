@@ -1332,7 +1332,9 @@ struct BlueprintPage::Impl {
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
             // A project cover hides the body. Its foreground Stop or Restart
             // control still owns the same rectangle as on an open page.
-            if (runtime->page_covered() || page_cover) {
+            // Graph skips runtime.draw(). Its retained layout belongs to the old canvas.
+            const bool canvas_drawn = !building() || !builder->graph_mode();
+            if (canvas_drawn && (runtime->page_covered() || page_cover)) {
                 for (const auto& panel : runtime->layout().panels) {
                     const auto output = runtime->ui_panel_output(panel.id);
                     if (!output || (!output->running && !output->stopped) || output->widgets.empty()) continue;
@@ -1364,46 +1366,50 @@ struct BlueprintPage::Impl {
             }
             restore_loading = false;
             load.finish(!loading.has_status() && !building());
-            for (const auto& lp : runtime->layout().panels) {
-                items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
-                if (const auto uo = runtime->ui_panel_output(lp.id)) {
-                    for (const auto& w : uo->widgets) {
-                        if (!w.label.empty()) {
-                            const ImRect wr(ImVec2(w.rect[0], w.rect[1]),
-                                            ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
-                            items["ui:" + lp.id + ":" + w.label] = wr;
-                            std::string slug = w.label.substr(0, w.label.find("##"));
-                            for (char& ch : slug) {
-                                if (ch == ' ' || ch == '\t') ch = '_';
-                            }
-                            if (!slug.empty() && slug != w.label) items["ui:" + lp.id + ":" + slug] = wr;
-                        }
-                    }
-                    if (uo->error.code == caliper_codes::kProgramNeedsReview) {
-                        for (const auto& w : uo->widgets) {
-                            if (w.label == "Approve piece") {
-                                items["foreign_approve:" + lp.id] =
-                                    ImRect(ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
-                            }
-                        }
-                    }
-                }
-            }
-            const auto& bp_shown = runtime->blueprint();
-            for (const auto& [panel_id, rect] : runtime->foreign_approve_rects()) {
-                items["foreign_approve:" + panel_id] = rect;
-                if (bp_shown) {
-                    for (const cb::blueprint::Program& p : bp_shown->programs) {
-                        if (p.panel.value_or("") == panel_id && !p.id.empty() && p.id != panel_id) {
-                            items["foreign_approve:" + p.id] = rect;
-                        }
-                    }
-                }
-            }
+            if (canvas_drawn) remember_canvas_items();
             panel_menu();
             take_remove();
         }
         ImGui::End();
+    }
+
+    void remember_canvas_items() {
+        for (const auto& lp : runtime->layout().panels) {
+            items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
+            if (const auto uo = runtime->ui_panel_output(lp.id)) {
+                for (const auto& w : uo->widgets) {
+                    if (!w.label.empty()) {
+                        const ImRect wr(ImVec2(w.rect[0], w.rect[1]),
+                                        ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                        items["ui:" + lp.id + ":" + w.label] = wr;
+                        std::string slug = w.label.substr(0, w.label.find("##"));
+                        for (char& ch : slug) {
+                            if (ch == ' ' || ch == '\t') ch = '_';
+                        }
+                        if (!slug.empty() && slug != w.label) items["ui:" + lp.id + ":" + slug] = wr;
+                    }
+                }
+                if (uo->error.code == caliper_codes::kProgramNeedsReview) {
+                    for (const auto& w : uo->widgets) {
+                        if (w.label == "Approve piece") {
+                            items["foreign_approve:" + lp.id] =
+                                ImRect(ImVec2(w.rect[0], w.rect[1]), ImVec2(w.rect[0] + w.rect[2], w.rect[1] + w.rect[3]));
+                        }
+                    }
+                }
+            }
+        }
+        const auto& bp_shown = runtime->blueprint();
+        for (const auto& [panel_id, rect] : runtime->foreign_approve_rects()) {
+            items["foreign_approve:" + panel_id] = rect;
+            if (bp_shown) {
+                for (const cb::blueprint::Program& p : bp_shown->programs) {
+                    if (p.panel.value_or("") == panel_id && !p.id.empty() && p.id != panel_id) {
+                        items["foreign_approve:" + p.id] = rect;
+                    }
+                }
+            }
+        }
     }
 
     // The runtime's overlay, inside each panel's own window after its
@@ -1634,8 +1640,10 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     im.refresh(session);
     Result r;
     bool clicked_command = false;
-    for (auto it = im.items.begin(); it != im.items.end();)
-        it = it->first == "menu:remove" ? std::next(it) : im.items.erase(it);
+    // The hidden driver must not see an old popup, bar or skipped pane.
+    im.items.clear();
+    im.browser_rect[2] = 0.0f;
+    if (im.builder) im.builder->clear_item_rects();
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
     im.clicked_tab.clear();
     im.no_instruments = prompt && prompt->instruments.tabs.empty();

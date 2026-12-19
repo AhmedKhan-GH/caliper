@@ -33,6 +33,7 @@ void ProjectTabs::refresh(const InstrumentLoader& loader, const BuiltInDemo* dem
 ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items,
                                        const LandingScreen::SavedRows* rows, bool current_dirty, bool new_instrument) {
     marks_.clear();
+    hovered_item_.clear();
     // A project with one instrument shows its tab too, as JetBrains, VS Code
     // and Xcode show a single editor tab, so the "+" is always at hand.
     if (tabs_.empty()) return {};
@@ -93,6 +94,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 ImGui::EndTabItem();
             }
             const bool clicked = ImGui::IsItemClicked();
+            if (enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride)) hovered_item_ = "tab:" + tab.id;
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
                 (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right)))
                 menu_click = true;
@@ -145,6 +147,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             ImGui::BeginDisabled(busy);
             if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
                 request.new_instrument = true;
+            if (!busy && ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride)) hovered_item_ = "tab:new";
             ImGui::EndDisabled();
 #ifdef __APPLE__
             sternbild::item_help(busy ? nullptr : "F3", "New Instrument");
