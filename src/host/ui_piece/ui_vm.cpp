@@ -3,6 +3,9 @@
 #include "ui_piece/ui_vm_internal.h"
 #include "ui_piece/ui_audio_defs.h"
 #include "ui_piece/ui_audio_vm.h"
+#ifndef __EMSCRIPTEN__
+#include "ui_piece/ui_bytecode_cache.h"
+#endif
 #include "ui_piece/ui_defs.h"
 #include "ui_piece/ui_host_modules.h"
 
@@ -52,6 +55,11 @@ LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace caliper_ui {
 namespace {
+
+#ifndef __EMSCRIPTEN__
+// Construct before the first worker starts. Retired workers join at shutdown.
+UiBytecodeCache ui_bytecode_cache;
+#endif
 
 constexpr const char* kUiModuleName = "ui.luau";
 constexpr const char* kUiChunkName = "=ui.luau";
@@ -4668,11 +4676,16 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     impl_->memory.last_collected_live_bytes = 0;
     impl_->memory.exceeded = false;
 
+#ifdef __EMSCRIPTEN__
     const UiCheckResult checked = check_and_compile_ui_piece(source, lim.max_source_bytes, piece);
     if (!checked.ok()) {
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
+#else
+    const auto bytecode = ui_bytecode_cache.load(source, lim.max_source_bytes, piece, impl_->diagnostic);
+    if (!bytecode) return false;
+#endif
 
     if (impl_->interrupted()) {
         impl_->diagnostic = impl_->classify_runtime_error(LUA_OK, nullptr);
@@ -4726,8 +4739,13 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     const int load_rc = luau_load(
         impl_->T,
         kUiChunkName,
+#ifdef __EMSCRIPTEN__
         checked.bytecode.data(),
         checked.bytecode.size(),
+#else
+        bytecode->data(),
+        bytecode->size(),
+#endif
         0);
     if (load_rc != 0) {
         impl_->diagnostic = impl_->classify_runtime_error(LUA_ERRRUN, impl_->T);
