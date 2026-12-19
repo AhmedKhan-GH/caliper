@@ -163,8 +163,6 @@ public:
     bool is_open() const { return open_; }
     // Opening reads the runs and the workspace's scripts again.
     void set_open(bool open);
-    // ⌘⇧R (Ctrl+Shift+R elsewhere) opens and closes the panel; esc closes it.
-    void read_keys();
 
     // Once per frame, before draw(): the app's session (null until the
     // workspace is open), its model runner (null without one) and whether a

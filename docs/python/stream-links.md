@@ -36,7 +36,7 @@ The server binds to `127.0.0.1` on an available port (or a specific `port=`), ge
 
 The server writes one JSON file with mode `0600` in `streams/` under the [Caliper data directory](../reference/folders-and-environment.md). Only the owner can access this folder (mode `0700`). On Linux, the file name includes the session ID. Other platforms use `<pid>.json`. The server removes the file on close.
 
-The Caliper App `F4` session list reads `streams/` and displays each active stream with state `stream`. Caliper Viewer (`caliper-viewer`) does not list stream files. The app accepts a stream file only when all four checks pass:
+The **Sessions** list in Caliper App reads `streams/` and displays each active stream with state `stream`. Caliper Viewer (`caliper-viewer`) does not list stream files. The app accepts a stream file only when all four checks pass:
 
 - The file belongs to the same user with no group or world read bits.
 - The hostname matches the name of this computer. On Linux, the boot ID and the network namespace must also match.
@@ -56,7 +56,7 @@ When a hub holds multiple sessions, append `&session=<session id>` to select one
 
 ### Stream Attachment
 
-1. In Caliper App, press `F4`, select a listed stream row, and press Enter. Or paste a link below the session list and click `Attach link`.
+1. In Caliper App, click **Attach Session**, select a listed stream row, and press Enter. Or paste a link below the session list and click `Attach link`.
 2. To open Caliper App directly on a stream, pass `--url`:
 
 ```sh
@@ -111,7 +111,7 @@ In another Mac terminal, enter this block in zsh or Bash. Paste the full HTTP li
 )
 ```
 
-On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause** and **Resume** to control the Spark. For a single step, pause the run and return to Home. Press F5 to open Live, use **Step**, then select **Open MNIST Demo** again.
+On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause** and **Resume** to control the Spark. For a single step, pause the run and return to Home. Click **Live Page**, use **Step**, then select **Open MNIST Demo** again.
 
 Select **Home**, then **Projects**. While the run is active, **Current Run** shows the remote status, checkpoint, and available batch metrics. Select **Reopen Instrument** or **Reopen Workspace** to return to the same instrument.
 

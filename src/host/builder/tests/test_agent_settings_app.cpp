@@ -6,7 +6,7 @@
 //   - with the Ollama preset on loopback chosen in widget-agent.json, the
 //     settings show the Shared GPU note while the app is attached to the
 //     stream of caliper-attention-producer, and not after the stream is
-//     detached (⌘D Detach on the live page; esc Home keeps it attached).
+//     detached (Detach on the live page; Home keeps it attached).
 // It needs the caliper executable (CALIPER_TEST_CALIPER_EXE), and the second
 // case the producer (CALIPER_TEST_PRODUCER_EXE) and the built instruments
 // (CALIPER_TEST_INSTRUMENTS), as the side chat's live case; without Metal both
@@ -291,7 +291,7 @@ TEST_CASE("agent settings app: the Shared GPU note while a live run is attached"
              {caliper_env::kAgentOffline, "1"},
              {caliper_env::kTestBlueprintUi,
               "page live; settings until note Shared GPU; settings open; wait 5; shot live; settings close; "
-              "key cmd+d; page landing; settings until note none; quit"},
+              "click page:detach; page landing; settings until note none; quit"},
              {caliper_env::kTestBlueprintUiShots, root},
              {caliper_env::kExitAfter, "100"}};
     o.env_remove = {caliper_env::kAgentTestScript, "ANTHROPIC_API_KEY", caliper_env::kModelApiKey, "OPENAI_API_KEY"};

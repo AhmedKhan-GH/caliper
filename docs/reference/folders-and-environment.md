@@ -31,7 +31,7 @@ The folder holds these items:
 | `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper AI sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
 | `agent-permissions.json` | The modes and the saved rules for agent commands (mode 0600), with the lock file `agent-permissions.json.lock` beside it. You can write it by hand or from a script, and the app reloads it when it changes. See [Permissions File](../agents/side-chat.md#permissions-file). |
 | `live/` | The viewer lists the live session records in this folder. On Linux, producers and viewers use `.lock` to coordinate record updates and cleanup. See [Caliper Viewer Attachment](../python/script-attachment.md). |
-| `streams/` | Each server writes a private JSON file (mode `0600`) with its stream link and token. The server removes the file on close. The app lists these streams in **Attach Session** (F4). See [Stream Links](../python/stream-links.md). |
+| `streams/` | Each server writes a private JSON file (mode `0600`) with its stream link and token. The server removes the file on close. The app lists these streams in **Attach Session**. See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
 | `settings.json` | Caliper App preferences. Edit `interface_size` to change the desktop interface size. See [Settings Access](../agents/widget-agent-setup.md#settings-access). |
 | `recent-projects.json` | The recent projects of the landing screen: the path and the last-opened time of each project folder. Removal from the list leaves the folders. See [Landing Screen](../instruments/hello-world.md#projects). |
@@ -82,7 +82,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_WORKSPACE` | `path` | Unset | Sets the [Workspace](cli.md#workspace) folder in place of `workspace/` when `--workspace` is absent. |
 | `CALIPER_USER_INSTRUMENTS_DIR` | `path` | Unset | Sets the user instruments folder in place of `instruments/` under the app-data folder. |
 | `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
-| `CALIPER_CHROMELESS` | `bool` | `0` | Set to `1` to hide the page bar, status bar, and jobs tray on the instrument page and in [`caliper shot`](shot-and-serve-commands.md#caliper-shot). |
+| `CALIPER_CHROMELESS` | `bool` | `0` | Set to `1` to hide the page bar, status bar, and jobs tray on the instrument page and in [`caliper shot`](shot-and-serve-commands.md#caliper-shot). In the app, press Esc to return to Home from this mode. |
 | `CALIPER_FONTS_DIR` | `path` | Unset | Sets the folder that Caliper App searches first for Sternbild UI fonts. |
 | `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `CaliperDisplay-Regular.otf`. |
 | `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |

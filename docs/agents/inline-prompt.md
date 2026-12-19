@@ -10,7 +10,7 @@ This page describes the ⌘K prompt on the blueprint page in Caliper App and the
 
 The inline surface is the app side of a widget session on a panel. On the blueprint page, a click on a panel focuses it, and its frame turns bronze. Click **Command** in the page bar or press ⌘K (Ctrl+K outside macOS). The prompt opens under the title of the focused panel. The panel draws its content below the prompt, thus the prompt covers nothing.
 
-With no panel focused, ⌘K opens the page command input in the page bar instead. When you type a panel title, it focuses that panel, and Enter opens its prompt. Escape leaves the prompt's innermost state first, then the command input, then panel focus, and last goes Home.
+With no panel focused, ⌘K opens the page command input in the page bar instead. When you type a panel title, it focuses that panel, and Enter opens its prompt. Escape leaves the prompt's innermost state first. It also closes the command input or clears panel focus. Click **Home** to return to the landing screen.
 
 **Other targets.**
 

@@ -13,7 +13,7 @@
 // The other cases drive the hidden app's landing screen and live page through
 // CALIPER_TEST_BLUEPRINT_UI beside one or two producers: F4 listing a stream from
 // its stream file, the attachment kept across Home and the blueprint page until
-// ⌘D Detach, a second stream replacing the first, a stream that ends while
+// Detach, a second stream replacing the first, a stream that ends while
 // the landing shows, quitting while attached, and files dropped on the live
 // page. The "app save" cases drive "Save changes to <name>?" the same way:
 // F3 New dashboard, opening another dashboard from the landing, and closing
@@ -24,6 +24,7 @@
 // sets the window's size in points: the capture script uses both.
 #include <doctest/doctest.h>
 
+#include "../src/builder/workspace_files.h"
 #include "../src/host/env_gen.h"
 #include "test_proc.h"
 #include "test_temp.h"
@@ -355,7 +356,8 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
     Proc app;
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--workspace", t.str("ws")},
                       app_env(env, t,
-                              "page landing;key f4;wait 10;shot " + list_shot + ";key enter;page live;wait 40;shot " +
+                              "patience event;page landing;key f4;item session:attach present;shot " + list_shot +
+                                  ";key enter;page live;item page:detach present;shot " +
                                   live_shot + ";quit",
                               shots)));
     if (!has_metal(app)) {
@@ -382,7 +384,7 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
 }
 
 TEST_CASE("app live: the stream stays attached across Home and the blueprint page until Detach, and a blueprint over live "
-          "sources keeps its data after Home and back") {
+          "sources keeps its data after Home and back (F5 opens Live Page)") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("home");
@@ -394,10 +396,11 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     const std::string back_shot = shot_name(env, "home-attached");
     const std::string live_shot = shot_name(env, "live-detach");
     const std::string script =
-        "page live;key escape;page landing;wait 10;shot " + back_shot + ";touch " + t.str("home") +
-        ";wait-file " + t.str("blueprint-ready") + ";page blueprint;key escape;page landing;touch " + t.str("home2") +
-        ";wait-file " + t.str("back") + ";key escape;page landing;key f5;page live;wait 20;shot " + live_shot + ";touch " +
-        t.str("live2") + ";wait-file " + t.str("detach") + ";key cmd+d;page landing;touch " + t.str("detached");
+        "patience event;page live;click page:home;page landing;item command:live present;shot " + back_shot +
+        ";touch " + t.str("home") +
+        ";wait-file " + t.str("blueprint-ready") + ";page blueprint;click page:home;page landing;touch " + t.str("home2") +
+        ";wait-file " + t.str("back") + ";click page:home;page landing;key f5;page live;item page:detach present;shot " + live_shot + ";touch " +
+        t.str("live2") + ";wait-file " + t.str("detach") + ";click page:detach;page landing;touch " + t.str("detached");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -455,7 +458,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
     CHECK(renders_change());
 
-    // F5 on the landing returns to the live page of the attached stream; ⌘D
+    // F5 on the landing returns to the live page of the attached stream;
     // Detach there ends it, and the blueprint's live panel goes offline.
     const Image last_live = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     std::ofstream(t.str("back")).put('\n');
@@ -487,11 +490,12 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     // Only the second stream has a row in F4. Enter queues its URL while
     // the workspace is busy. F5 returns to the first stream for Detach.
     start_producer(second, env, t.str("data"));
+    REQUIRE(fs::exists(t.str("data/streams/" + std::to_string(second.pid) + ".json")));
     const std::string script =
-        "page live;key escape;page landing;key f4;wait 10;touch " + t.str("listed") +
-        ";wait-file " + t.str("queue") +
-        ";worker busy;key enter;page landing;key f5;page live;worker busy;key cmd+d;page landing;"
-        "worker busy;worker idle;page landing;touch " + t.str("idle");
+        "patience event;page live;wait-file " + t.str("held") +
+        ";click page:home;page landing;key f4;item session:attach present;worker busy;key enter;page landing;"
+        "key f5;page live;worker busy;click page:detach;page landing;worker busy;touch " + t.str("detached") +
+        ";worker idle;page landing;touch " + t.str("idle");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0",
@@ -499,27 +503,63 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
                       app_env(env, t, script, t.str(""))));
     REQUIRE(has_metal(app));
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
+    constexpr char attached_prefix[] = "[live] attached: ";
+    const auto unexpected_attach = [&] {
+        const auto first_event = app.text.find(attached_prefix);
+        return app.text.find("[live] attach failed:") != std::string::npos ||
+               (first_event != std::string::npos &&
+                app.text.find(attached_prefix, first_event + sizeof attached_prefix - 1) != std::string::npos);
+    };
+    const auto wait_for_step = [&](auto ready) {
+        const bool reached = eventually(app, [&] { return unexpected_attach() || ready(); });
+        REQUIRE_MESSAGE(!unexpected_attach(), "Unexpected live attachment or refusal\n" << app.text);
+        REQUIRE_MESSAGE(script_stop(app).empty(), app.text);
+        return reached;
+    };
+    REQUIRE_MESSAGE(wait_for_step([&] { return app.text.find("[ui] page live\n") != std::string::npos; }), app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
     const auto token = start_token(app);
-    script_touches(app, t.str("listed"));
-    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn.entropy") == 1; }));
-    // Use the same bounded worker command as the close-during-save case.
-    auto query = std::async(std::launch::async, [&] {
-        return http(port, "POST", "/v0/commands/data.query", token,
-                    json{{"sql", "SELECT count(*) FROM range(100000000000) t(i) WHERE i % 7 = 3"},
-                         {"timeout_ms", 6000}}.dump());
-    });
-    std::ofstream(t.str("queue")).put('\n');
-    script_touches(app, t.str("idle"));
-    CHECK(query.get().status == 200);
-    CHECK(app_says(app, "[live] detached: attention_train.py"));
+    // The attach log can still show the endpoint and pid zero. The catalog identifies the producer.
+    const std::string first_session = "attention-" + std::to_string(first.pid);
+    REQUIRE_MESSAGE(wait_for_step([&] {
+        const auto live = live_entries(port, token);
+        const auto entry = live.find("live:attn.entropy");
+        return entry != live.end() && entry->second["origin"].value("session", std::string()) == first_session;
+    }), app.text);
+    // The first Home visit starts instrument.list. Hold that scan until the
+    // Detach button release takes effect and cancels the queued URL.
+    {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock edit(t.str("ws"), ec);
+        REQUIRE_MESSAGE(!ec, ec.message());
+        REQUIRE(std::ofstream(t.str("held")).good());
+        REQUIRE_MESSAGE(wait_for_step([&] { return fs::exists(t.str("detached")); }),
+                        "The app exited before the Detach marker\n" << app.text);
+    }
+    // A surviving request can open Live before the script confirms Landing.
+    const bool finished = wait_for_step([&] { return app.text.find("[ui] done\n") != std::string::npos; });
+    REQUIRE_MESSAGE((finished && !app.eof && !app.exited()), "The app exited before the idle check\n" << app.text);
+    REQUIRE_MESSAGE(fs::exists(t.str("idle")), "The script completed without the idle and Landing marker\n" << app.text);
     CHECK(live_entries(port, token).empty());
-    REQUIRE(script_ended(app));
-    CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    app.stop();
+    // The script has finished, so missing evidence fails here. The initial URL
+    // can also defer during startup. Require the deferral after Enter and before F5.
+    const auto attached = app.text.find(attached_prefix);
+    REQUIRE_MESSAGE(attached != std::string::npos, app.text);
+    const auto label = attached + sizeof attached_prefix - 1;
+    const auto label_end = app.text.find('\n', label);
+    REQUIRE_MESSAGE(label_end != std::string::npos, app.text);
+    const std::string first_detach = "[live] detached: " + app.text.substr(label, label_end - label) + '\n';
+    const auto enter = app.text.find("[ui] pressed enter\n", attached);
+    const auto deferred = app.text.find("[live] stream request deferred\n", enter);
+    const auto f5 = app.text.find("[ui] pressed f5\n", enter);
+    const auto detached = app.text.find(first_detach, attached);
+    const auto clicked = app.text.find("[ui] clicked page:detach\n");
+    CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked &&
+                   clicked != std::string::npos),
+                  "Expected first attach, Enter, stream deferral, F5, first detach, and Detach click confirmation in order");
+    REQUIRE_MESSAGE(app.stop(), "The app exited before test shutdown\n" << app.text);
     CHECK_MESSAGE(app.wait() == 0, app.text);
-    CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==
-          std::string::npos);
+    CHECK_MESSAGE(!unexpected_attach(), "Unexpected live attachment or refusal\n" << app.text);
     for (Proc* producer : {&first, &second}) {
         producer->stop();
         CHECK(producer->wait() == 0);
@@ -537,9 +577,10 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     Proc first;
     const std::string link = start_producer(first, env);
     const std::string ended_shot = shot_name(env, "home-ended");
-    const std::string script = "page live;key escape;page landing;wait-file " + t.str("second-ready") +
-                               ";key f4;wait 10;key enter;page live;wait 10;key escape;page landing;touch " +
-                               t.str("home") + ";wait-file " + t.str("ended") + ";wait 20;shot " + ended_shot +
+    const std::string script = "patience event;page live;click page:home;page landing;wait-file " + t.str("second-ready") +
+                               ";key f4;item session:attach present;key enter;page live;"
+                               "click page:home;page landing;touch " +
+                               t.str("home") + ";wait-file " + t.str("ended") + ";shot " + ended_shot +
                                ";touch " + t.str("shot");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -559,8 +600,8 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     REQUIRE(token.size() >= 22);
     REQUIRE(app_says(app, "[live] attached: attention_train.py (pid " + std::to_string(first.pid) + ")"));
 
-    // A second stream, listed by its stream file: Enter on it in F4 detaches
-    // the first and attaches the second.
+    // Only the second producer writes a stream file. F4 refreshes the list,
+    // and Enter replaces the first stream with the selected second stream.
     Proc second;
     start_producer(second, env, t.str("data"));
     const pid_t second_pid = second.pid;   // Proc::wait() forgets it
@@ -607,8 +648,8 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     fs::create_directories(t.str("user-instruments"));
     Proc producer;
     const std::string link = start_producer(producer, env);
-    const std::string script = "page live;key escape;page landing;wait-file " + t.str("r0") +
-                               ";key f4;wait 10;key enter;wait 30;touch " + t.str("r1");
+    const std::string script = "patience event;page live;click page:home;page landing;wait-file " + t.str("r0") +
+                               ";key f4;item session:attach present;key enter;touch " + t.str("r1");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0", "--workspace",
@@ -711,10 +752,11 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     // A drop on the live page; then, with the new blueprint unsaved, a second drop
     // from the live page goes into it; saved, a third drop starts another.
     const std::string script =
-        "page live;drop " + t.str("runs_a.csv") + ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
-        "wait 20;shot " + drop_shot + ";touch " + t.str("first") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " +
+        "patience event;page live;drop " + t.str("runs_a.csv") +
+        ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
+        "shot " + drop_shot + ";touch " + t.str("first") + ";click page:home;page landing;key f5;page live;drop " +
         t.str("runs_b.csv") + ";page blueprint;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
-        t.str("saved") + ";key escape;wait 5;key escape;page landing;key f5;page live;drop " + t.str("runs_c.csv") +
+        t.str("saved") + ";click page:home;page landing;click command:live;page live;drop " + t.str("runs_c.csv") +
         ";page blueprint;pane source table:runs_c;touch " + t.str("third");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -1047,10 +1089,10 @@ TEST_CASE("app save: opening another instrument from its tab over unsaved change
     fs::create_directories(t.str("data"));
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
-    const std::string home = "key escape;wait 5;key escape;page landing;";
-    const std::string script = "wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
-                               t.str("b1") + ";save save;page blueprint;tab two;wait 10;touch " + t.str("b2") + ";wait-file " +
-                               t.str("b2go") + ";" + home + "key enter;page blueprint;wait 30;touch " + t.str("b3");
+    const std::string home = "click page:home;page landing;";
+    const std::string script = "patience event;wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
+                               t.str("b1") + ";save save;page blueprint;tab two;touch " + t.str("b2") + ";wait-file " +
+                               t.str("b2go") + ";" + home + "key enter;page blueprint;tab two;touch " + t.str("b3");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
     ok(a.port, a.token, "blueprint.new", {{"title", "One"}});

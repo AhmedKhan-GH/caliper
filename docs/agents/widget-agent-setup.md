@@ -28,7 +28,7 @@ In Settings, click the percentage next to **Interface Size** and select 83%, 91%
 
 ![Settings with the Interface Size menu open](../assets/desktop/settings-size.png)
 
-Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it. Select **Reset** or press **⌘0** to return to 100%. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
+On macOS, use **Zoom In**, **Zoom Out**, and **Actual Size** in the **View** menu. Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it. Select **Reset** or press **⌘0** to return to 100%. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
 
 You can edit `settings.json` by hand or from a script. To set the size to 110%, save this JSON object.
 
@@ -131,7 +131,7 @@ When the model lacks tool support, settings show **`No tool calling`**, and ⌘K
 4. Choose **Accept** (Return) to apply the change as one undo step. Choose **Reject** (Escape) to discard it cleanly. Choose **Refine** to add follow-up instructions.
 5. If the request spans more than one panel, choose **Ask in chat**. That action sends the request and context to the side chat.
 
-To undo an accepted change, press ⌘B for build mode and then ⌘Z, or choose Undo in the page bar. Outside build mode, ⌘Z does nothing.
+To undo an accepted change, press ⌘Z. In build mode, you can also click **Undo** in the page bar.
 
 A settings change takes effect at once. An open ⌘K prompt closes, its preview discards, and an active request cancels. The next ⌘K uses the new settings. When an error occurs, the prompt shows a short tag, such as DECLINED or NO PROVIDER, with recovery actions:
 

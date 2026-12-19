@@ -40,7 +40,7 @@ Home shows one question for each instrument. The instrument shows its question a
 - **Spatial Robustness**. Which shifts and rotations change the prediction?
 - **Stroke Evidence**. How does each layer of the model respond to a digit?
 
-Select **Home** or press `Esc`, then select **Projects**. **Current Run** shows the run status, checkpoint, and available batch metrics. Select **Reopen Instrument** to return to the attached run. If you detach during training, **Recent Run** shows the run ID and detached status. Select **Connect to Run** to open its **Live Page**. Then return to **Home** and select **Reopen Instrument**.
+Select **Home**, then select **Projects**. **Current Run** shows the run status, checkpoint, and available batch metrics. Select **Reopen Instrument** to return to the attached run. If you detach during training, **Recent Run** shows the run ID and detached status. Select **Connect to Run** to open its **Live Page**. Then return to **Home** and select **Reopen Instrument**.
 
 The instrument's run bar shows the checkpoint as **Step**. **Batch Accuracy** and **Loss** show their sample steps when they differ from the checkpoint. Class-Axis Projection shows the test probe step, which can also differ from the cursor step.
 
@@ -143,7 +143,7 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
     python -m caliper.examples.mnist --mode app --lr 0.1 --probe-every 2 --steps 400 --seed 1
     ```
 
-3. Attach Caliper App to the script (`F4`) and wait for the probe frames to populate `StepHistory`.
+3. Attach Caliper App to the script from **Sessions** and wait for the probe frames to populate `StepHistory`.
 
 4. Pause the run and move the step cursor across steps `10`, `90`, and `400`.
 
@@ -234,7 +234,7 @@ Run `python -m caliper.examples.mnist` in `--mode app` to wait for Caliper App t
 python -m caliper.examples.mnist --mode app
 ```
 
-Start the `caliper` desktop executable, press `F4` (`Attach Session`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
+Start the `caliper` desktop executable, click **Attach Session**, and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
 
 ```sh
 python -m caliper.examples.mnist --mode attach --steps 200

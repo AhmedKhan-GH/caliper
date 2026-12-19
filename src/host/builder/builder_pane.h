@@ -513,13 +513,12 @@ public:
     const std::vector<caliper_builder::CommandInvocation>& sent() const { return sent_; }
 
     // ---- the ImGui side (frame thread; builder_pane_draw.cpp)
-    // The page bar shows action names and shortcut help. Only Build stays
-    // when the other actions do not fit in max_width.
-    void page_bar(float max_width);
-    // The keys of build mode, before the page's own: ⌘B, ⌘T, ⌘Z, ⇧⌘Z, ⌘S,
-    // ⌫ on the focused panel, Escape (a drag, a draft, the focus); outside
-    // build mode only ⌘B, ⌘Z and ⇧⌘Z, so that a panel removed from the
-    // dashboard page comes back. True when the pane took Escape.
+    // The page bar puts secondary builder actions under More when space is short.
+    static float compact_bar_width();
+    void clear_page_bar_items();
+    void page_bar(float max_width, bool in_popup = false);
+
+    // Editing keys and Escape for the current builder interaction.
     bool keys(bool escape);
     // The regions of `area` this frame: the layout rule's, which is
     // compute_builder_pane_layout() unless the page gives its own

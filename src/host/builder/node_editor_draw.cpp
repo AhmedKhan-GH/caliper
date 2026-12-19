@@ -608,12 +608,7 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
 
     const float gw = mode_button_width(look, "Graph");
     const ImRect gr(v2(x, btn_top), v2(x + gw, btn_bot));
-#ifdef __APPLE__
-    const char* graph_tip = "Switch to Node Graph view (\xE2\x8C\x98G)";
-#else
-    const char* graph_tip = "Switch to Node Graph view (Ctrl+G)";
-#endif
-    if (mode_button(look, "##node_editor.graph", gr, "Graph", graph_mode, graph_tip)) {
+    if (mode_button(look, "##node_editor.graph", gr, "Graph", graph_mode, "Switch to Node Graph view")) {
         res.set_graph_mode = true;
         res.next_graph_mode = true;
     }

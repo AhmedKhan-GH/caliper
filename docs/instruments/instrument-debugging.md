@@ -79,7 +79,7 @@ A background job that faults or throws prints one line on the stderr of its host
 
 When a fault interrupts UI code in an in-process host, the instrument host unwinds what the instrument left open and prints what it closed. An example is `[ui] unwound after an instrument fault: Missing End() x2, ImPlot: missing EndPlot()`. On macOS, host exit instead destroys the instrument UI contexts.
 
-**In-process restart.** On Windows, a C++ exception permits an in-process restart. Select the instrument and press `Ctrl R Restart` in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. To run a rebuilt library, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`. On macOS, Restart always starts a new process and loads the current library from disk.
+**In-process restart.** On Windows, a C++ exception permits an in-process restart. Select the instrument and click **Restart** in the Inspector. The app releases the old instance and launches a fresh one. Restart reuses the loaded library, so it runs the same code. To run a rebuilt library, quit and start the app again. Do the same after any signal, when the Inspector says `restart Caliper to reload`. On macOS, Restart always starts a new process and loads the current library from disk.
 
 ## Data Location
 

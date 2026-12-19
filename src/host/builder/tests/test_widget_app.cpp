@@ -313,7 +313,7 @@ TEST_CASE("widget app: a property's edit, through the sidecar, previewed in its 
          text_step("The attention uses the diverging colormap.")});
     const AppRun r = run_target("property", steps,
                                 ui_startup() +
-                                    "key cmd+b; wait 20; click panel:attention 0.5 0.7; pane focus attention; "
+                                    "click bar:build; click panel:attention 0.5 0.7; pane focus attention; "
                                     "wait 10; click cmdk:prop:options.colormap; until prompt; wait 3; "
                                     "type Use the diverging colormap; wait 5; key enter; " +
                                     ui_until("preview") + "; wait 10; shot preview; key enter; " +
@@ -343,7 +343,7 @@ TEST_CASE("widget app: a source's property edit, through the sidecar, from Prope
          text_step("The attention takes the maximum over the heads.")});
     const AppRun r = run_target("source-property", steps,
                                 ui_startup() +
-                                    "key cmd+b; wait 20; click source:blueprint:attn; wait 10; "
+                                    "click bar:build; click source:blueprint:attn; "
                                     "click cmdk:prop:transform; until prompt; wait 3; "
                                     "type Take the maximum over the heads; wait 5; key enter; " +
                                     ui_until("preview") + "; wait 10; shot preview; key enter; " +

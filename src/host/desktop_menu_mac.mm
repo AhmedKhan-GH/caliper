@@ -37,6 +37,12 @@ const Binding bindings[] = {
     {@"Undo", 'z', command_mask, ImGuiKey_Z},
     {@"Redo", 'z', command_mask | shift_mask, ImGuiKey_Z},
     {@"Command", 'k', command_mask, ImGuiKey_K},
+    {@"Save", 's', command_mask, ImGuiKey_S},
+    {@"Close Window", 'w', command_mask, ImGuiKey_W},
+    {@"Find", 'f', command_mask, ImGuiKey_F},
+    {@"Zoom In", '=', command_mask, ImGuiKey_Equal},
+    {@"Zoom Out", '-', command_mask, ImGuiKey_Minus},
+    {@"Actual Size", '0', command_mask, ImGuiKey_0},
 };
 
 const Binding& binding(Action action) { return bindings[static_cast<int>(action)]; }
@@ -169,14 +175,23 @@ DesktopMenu::DesktopMenu(GLFWwindow* window, Enabled enabled)
         [file addItem:impl_->item(Action::new_instrument)];
 #endif
         [file addItem:impl_->item(Action::attach_session)];
+#if CALIPER_WITH_BUILDER
+        [file addItem:impl_->item(Action::save)];
+#endif
+        [file addItem:impl_->item(Action::close)];
 
         NSMenu* edit = impl_->submenu(bar, @"Edit");
         [edit addItem:impl_->item(Action::undo)];
         [edit addItem:impl_->item(Action::redo)];
+        [edit addItem:impl_->item(Action::find)];
 
         NSMenu* view = impl_->submenu(bar, @"View");
         [view addItem:impl_->item(Action::command)];
         [view addItem:impl_->item(Action::live_page)];
+        [view addItem:[NSMenuItem separatorItem]];
+        [view addItem:impl_->item(Action::zoom_in)];
+        [view addItem:impl_->item(Action::zoom_out)];
+        [view addItem:impl_->item(Action::zoom_reset)];
     }
 }
 

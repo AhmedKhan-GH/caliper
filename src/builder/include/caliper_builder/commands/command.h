@@ -142,6 +142,10 @@ struct CommandInvocation {
     // A local file action can open its copy only while the original document
     // is still open. Zero expects an empty workspace. Never serialized.
     std::optional<std::uint64_t> expected_document;
+    // A desktop tab switch belongs to the page that asked for it. Home
+    // releases the choice before a queued open can replace the document.
+    // Never serialized.
+    std::optional<std::weak_ptr<const std::string>> instrument_open_choice;
 };
 
 // Checks the id, the name, the group and the merge key, and that `args` is an

@@ -36,13 +36,13 @@
 // and draws in the house faces the app loaded.
 //
 // Build mode (builder_pane.h, design/builder-pane.md). The page owns one
-// BuilderPane over the session. ⌘B Build in the page bar, after the title,
+// BuilderPane over the session. Build in the page bar, after the title,
 // turns it on for the open blueprint: the pane lays the page out with
 // layout_blueprint_page() (blueprint_page_layout.h), draws the runtime on its canvas,
 // Sources and Primitives at the left, Properties at the right with the side
 // chat under it while the chat is open, and the blueprint text under the canvas,
-// and its other items (⌘T Text, ⌘Z Undo, ⇧⌘Z Redo, ⌘S Save) follow Build in
-// the page bar, before ⌘L Chat and ⌘K Command at the right end. The focused
+// and its other items (Text, ⌘Z Undo, ⇧⌘Z Redo, ⌘S Save) follow Build in
+// the page bar, before Chat and ⌘K Command at the right end. The focused
 // panel is the page's in both modes, so ⌘K opens the inline prompt on the
 // panel focused in build mode too. Files dropped on the window reach
 // drop_files(), which turns build mode on and imports them from the ui
@@ -82,15 +82,14 @@ class PanelRenderSeam;
 // each. ⌘K opens the command input of the page: with a panel focused, the
 // inline prompt inside that panel, which is the widget agent's surface;
 // with none, the page's own command input, as ⌘K opens the landing screen's.
-// Escape first gives the panel's focus up, and goes Home only when no panel
-// has it. A text field that has the keyboard, such as an open prompt, takes
+// Escape clears the panel's focus. A text field that has the keyboard, such as an open prompt, takes
 // Escape before the page does (the app's Escape test leaves it alone then).
 // A click inside a panel focuses it, and the page draws its frame in bronze.
-enum class BlueprintKeyAction { none, panel_prompt, page_command, unfocus, home };
+enum class BlueprintKeyAction { none, panel_prompt, page_command, unfocus };
 
 inline BlueprintKeyAction blueprint_key_action(bool command_key, bool escape, bool panel_focused) {
     if (command_key) return panel_focused ? BlueprintKeyAction::panel_prompt : BlueprintKeyAction::page_command;
-    if (escape) return panel_focused ? BlueprintKeyAction::unfocus : BlueprintKeyAction::home;
+    if (escape && panel_focused) return BlueprintKeyAction::unfocus;
     return BlueprintKeyAction::none;
 }
 
@@ -167,9 +166,11 @@ public:
     bool enter_file(AppSession& session, const std::string& blueprint_path, std::string* error);
     // One frame of the page, inside an ImGui frame the caller opened.
     // `escape`: Escape was pressed and nothing else of the app takes it.
-    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false, SavePrompt* prompt = nullptr);
+    // ImGui can close a popup before draw(), so include the previous frame's state.
+    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false,
+                SavePrompt* prompt = nullptr, bool popup_open_prev = false);
 
-    // After all page and overlay inputs have taken focus, apply a click or a numbered shortcut.
+    // After all page and overlay inputs have taken focus, apply a tab click.
     void finish_tab_input(AppSession& session, SavePrompt& prompt);
 
     // What ⌘K opens (blueprint_key_action): the inline prompt inside the focused
@@ -205,7 +206,7 @@ public:
     // its API token; the next ⌘K makes it again from the settings. The page
     // listens until shutdown(). Null: no settings.
     void set_agent_settings(AgentSettings* settings);
-    // ⌘O Open in browser in the page bar: the saved dashboard the page shows,
+    // Open in browser in the page bar: the saved dashboard the page shows,
     // in the person's default browser, at the blueprint page of Caliper API with
     // a viewer token (api_server.h, THE BLUEPRINT PAGE). The app does the opening
     // (src/main.cpp): `open` gets the dashboard's workspace id and returns ""
@@ -267,7 +268,7 @@ public:
     // For the hidden app's input driver: a named rectangle of the page's own
     // ("page:browser"), in window points, as the last frame drew it.
     bool item_rect(const std::string& name, float rect[4]) const;
-    // What the page says about ⌘O Open in browser in its status bar: that
+    // What the page says about Open in browser in its status bar: that
     // the browser shows the saved dashboard, once a link was given out while
     // the open blueprint has unsaved changes; "" otherwise. For the input driver.
     std::string browser_note() const;
